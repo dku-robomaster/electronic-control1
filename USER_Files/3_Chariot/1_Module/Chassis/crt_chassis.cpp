@@ -692,30 +692,22 @@ void Class_Chassis::Velocity_Ramp_Update()
     return;
     }
 
-    // 斜率限制 (控制周期 2 ms, 单步量 × 500 = m/s²)
-    //   加速 0.01/步 = 5 m/s²：起步不冲, 免得一推杆就打滑
-    //   减速 0.015/步 = 7.5 m/s²：松手要停得住。原来统一 5 m/s², 3 m/s 松手要 0.6 s、
-    //     走 0.9 m, 加上外层 Slope_Speed 的 3 m/s² 实际要溜 1.5 m。
-    //   ⚠ 减速上限由地面摩擦决定 (μ·g ≈ 6~7 m/s²), 再往上轮子打滑, 打滑后反而停得更远
-    //   三个步长都在 USER_Files/params.yaml 的 chassis.ramp_step_* 下面
-    const float max_step_lin_up   = Params::chassis_ramp_step_lin_up;
-    const float max_step_lin_down = Params::chassis_ramp_step_lin_down;
-    const float max_step_ang      = Params::chassis_ramp_step_ang;
+    // 斜率限制 (控制周期 2 ms): 线速度统一一个步长, 角速度单独一个步长。
+    //   ramp_step_lin = 0.035 m/s / 2 ms -> 17.5 m/s², 加减速、正反转共用。
+    //   ramp_step_ang = 0.08 rad/s / 2 ms -> 40 rad/s², 加减速、正反转共用。
+    const float max_step_lin = Params::chassis_ramp_step_lin;
+    const float max_step_ang = Params::chassis_ramp_step_ang;
 
     float dvx = Target_Velocity_X - Target_Velocity_X_Smooth;
     float dvy = Target_Velocity_Y - Target_Velocity_Y_Smooth;
     float dw  = Target_Omega      - Target_Omega_Smooth;
 
-    // 目标的绝对值比当前平滑值小 = 在减速(包括反向跨越), 用更快的斜率
-    const float step_x = (fabsf(Target_Velocity_X) < fabsf(Target_Velocity_X_Smooth))
-                         ? max_step_lin_down : max_step_lin_up;
-    const float step_y = (fabsf(Target_Velocity_Y) < fabsf(Target_Velocity_Y_Smooth))
-                         ? max_step_lin_down : max_step_lin_up;
-
-    if      (dvx >  step_x) dvx =  step_x;
-    else if (dvx < -step_x) dvx = -step_x;
-    if      (dvy >  step_y) dvy =  step_y;
-    else if (dvy < -step_y) dvy = -step_y;
+    // 若本拍完整走一个步长会越过 Target, 则 abs(dvx)<step, 不截到 step,
+    // 而是保留这个更小的差值, 下一行直接加到 Target, 不会过冲。
+    if      (dvx >  max_step_lin) dvx =  max_step_lin;
+    else if (dvx < -max_step_lin) dvx = -max_step_lin;
+    if      (dvy >  max_step_lin) dvy =  max_step_lin;
+    else if (dvy < -max_step_lin) dvy = -max_step_lin;
     if      (dw  >  max_step_ang) dw  =  max_step_ang;
     else if (dw  < -max_step_ang) dw  = -max_step_ang;
 

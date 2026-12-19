@@ -117,13 +117,10 @@ void Class_Robot::Init()
     //PID_Referee_Chassis_Power.Init(0.05f, 1.5f, 0.0f, 0.0f, 120.0f, 120.0f, 0.1f, 0.0f, 0.0f, 0.0f, 45.0f);
 
     // 底盘斜坡函数初始化
-    // 底盘斜坡函数：加速 2.5 m/s²（起步不冲），减速 6.0 m/s²（松手要停得住）。
-    // 原来是 3.0 / 5.0，X 轴比 Y 轴还慢，3 m/s 松手要 1 秒、走出 1.5 m。
-    // ⚠ 6.0 已接近地面摩擦极限（μ·g ≈ 6~7 m/s²），再往上会打滑，打滑后反而溜更远。
-    // 加速保持 2.5 m/s²; 减速从 10 提到 15 m/s², 配合 chassis.ramp_step_lin_down=0.03(15 m/s²)
-    // 让平移松杆后的速度目标更快归零(旋转的 Slope_Omega/ramp_step_ang 不再加码)。
-    Slope_Speed_X.Init(2.5f / 1000.0f, 15.0f / 1000.0f);
-    Slope_Speed_Y.Init(2.5f / 1000.0f, 15.0f / 1000.0f);
+    // 外层斜坡: 加速从 2.5 提到 5 m/s²(否则内层统一 10 m/s² 的加速被外层拖住);
+    // 减速保留下层 15 m/s², 内层统一 ramp_step_lin=0.02(10 m/s²) 时由内层限住。
+    Slope_Speed_X.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
+    Slope_Speed_Y.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
     // 角速度斜坡: 加速仍为 12.57 rad/s²; 减速单独加到 80 rad/s²,
     // 配合 chassis.ramp_step_ang=0.08(40 rad/s²) 让满角速度目标约 0.31 s 归零。
     Slope_Omega.Init(4.0f * PI / 1000.0f, 80.0f / 1000.0f);

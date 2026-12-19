@@ -53,8 +53,7 @@ namespace Params
     constexpr float chassis_stop_brake_omega_deadband = 0.8f;
     constexpr float chassis_stop_brake_translation_gain = 0.1f;
     constexpr float chassis_stop_brake_translation_current_max = 2.5f;
-    constexpr float chassis_ramp_step_lin_up = 0.01f;
-    constexpr float chassis_ramp_step_lin_down = 0.03f;
+    constexpr float chassis_ramp_step_lin = 0.035f;
     constexpr float chassis_ramp_step_ang = 0.08f;
     constexpr float chassis_static_resistance_0 = 0.0f;
     constexpr float chassis_static_resistance_1 = 0.0f;

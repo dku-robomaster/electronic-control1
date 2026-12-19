@@ -111,10 +111,9 @@ chassis:
   # 平移时反向电流上限从 1.5 加到 2.5 A、每 rad/s 增益从 0.06 加到 0.10。
   stop_brake_translation_gain: 0.10
   stop_brake_translation_current_max: 2.5
-  # 直线加速步长, m/s per 2 ms
-  ramp_step_lin_up: 0.01
-  # 直线减速步长, m/s per 2 ms（0.03/2ms = 15 m/s²；平移停车再加快, 旋转参数不动）
-  ramp_step_lin_down: 0.03
+  # 直线速度统一变化步长, m/s per 2 ms。加减速共用同一个斜率: 0.035/2ms = 17.5 m/s²。
+  # 比原来的加速0.01和减速0.03都大; 当前外层 Slope_Speed 仍分别限在5 m/s²(加)/15 m/s²(减)。
+  ramp_step_lin: 0.035
   # 自转角速度步长, rad/s per 2 ms
   # 原 0.01(仅 5 rad/s²) 使满指令 12.57 rad/s 的目标角速度要 2.5 s 才降到 0,
   # 摇杆回中后仍维持正转目标近 2 s; 加到 0.06(30 rad/s²), 约 0.42 s 降完。
