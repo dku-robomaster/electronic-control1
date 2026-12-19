@@ -1,0 +1,606 @@
+# Infantry_v1 整车可调参数
+#
+# 改这里，重新编译就生效。USER_Files/params_generated.h 由 gen_params.py 生成，别手改。
+# 生成的 C++ 名字 = 段名 + '_' + 键名：
+#   chassis.pid_velocity_x_kp  对应  Params::chassis_pid_velocity_x_kp
+# 每条注释写清楚"这段在干什么"和单位。
+#
+# ⚠ 改这个文件别用 PowerShell 的 Set-Content —— 它按系统 ANSI 解码 UTF-8，
+#   会把中文注释和部分行吃掉。用编辑器，或者让脚本显式按 utf-8 读写。
+
+# ──────────────────────────────────────────────────────────────────
+# 电机功率模型
+# P = k0*I*w + k1*w^2 + k2*I^2 + a，w 是转子侧角速度 rad/s。
+# c620 是底盘 M3508 + C620 电调，gm6020 是云台直驱。
+# ──────────────────────────────────────────────────────────────────
+motor:
+  # 功率模型 k0, W/(A·rad/s)
+  c620_power_k0: 0.0171687401695532
+  # 功率模型 k1, W/(rad/s)^2
+  c620_power_k1: 4.319062337601348e-05
+  # 功率模型 k2, W/A^2
+  c620_power_k2: 0.12785662198126574
+  # 功率模型常数项, W
+  c620_power_a: 1.598658371452403
+  # C620 电流权限, A（必须与输出编码满量程一致）
+  c620_current_max: 20.0
+  # 功率模型 k0（直驱）, W/(A·rad/s)
+  gm6020_power_k0: 0.813
+  # 功率模型 k1（直驱）, W/(rad/s)^2
+  gm6020_power_k1: -0.0005
+  # 功率模型 k2（直驱）, W/A^2
+  gm6020_power_k2: 6.0021
+  # 功率模型常数项（直驱）, W
+  gm6020_power_a: 1.3715
+
+# ──────────────────────────────────────────────────────────────────
+# 底盘
+# ──────────────────────────────────────────────────────────────────
+chassis:
+  # 底盘功率上限, W（裁判系统在线时以其下发值为准）
+  # 2026-12-19 台架调试临时上限 120 W；正常比赛 45 W 规则值不在固件里做保护。
+  power_limit_max: 120.0
+  # 摩擦阻力连续化的角速度阈值, rad/s
+  wheel_resistance_omega_threshold: 1.0
+  # 单轮超速限幅系数（目标转速的倍数）
+  wheel_speed_limit_factor: 0.5
+  # 四轮轮速闭环的积分修正（只处理四轮之间的快慢不一致, 不整定地面阻力前馈）:
+  # 每个控制周期取 err_i = 目标轮速_i - 实际轮速_i, 先减去四轮平均误差(公共部分交给
+  # 整车 PID/功率限制), 再对剩下的不平衡误差做积分。慢轮积分朝目标方向加电流,
+  # 快轮积分反向减电流; Ki 单位 A/(rad/s·s), I 上限 A, 误差限幅 rad/s。
+  wheel_speed_trim_ki: 0.35
+  wheel_speed_trim_i_max: 0.60
+  wheel_speed_trim_error_max: 8.0
+  # 轮向电机减速比
+  gearbox_rate: 19.203208556149732
+  # 轮组半径, m
+  wheel_radius: 0.076
+  # 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
+  wheel_to_core_distance_0: 0.2758
+  wheel_to_core_distance_1: 0.2758
+  wheel_to_core_distance_2: 0.2758
+  wheel_to_core_distance_3: 0.2758
+  # 底盘重心高度, m（几何量, 不是轮心高度）
+  center_height: 0.15
+  # 轮心位置角, rad。坐标系: +X 车右, +Y 车头, +Z 朝上; 从 +X 向 +Y 逆时针为正。
+  # 实车位置, 俯视车头朝上: 右前 +X+Y, 左前 -X+Y, 左后 -X-Y, 右后 +X-Y。
+  # wheel[0] 右后315°(7π/4), wheel[1] 左后225°(5π/4), wheel[2] 左前135°(3π/4), wheel[3] 右前45°(π/4)
+  # 十进制数取到与迁移前 k*PI/4.0f 的单精度结果逐位一致, 不要按双精度 π 去“化简”。
+  wheel_position_angle_0: 5.4977874755859375
+  wheel_position_angle_1: 3.9269909858703613
+  wheel_position_angle_2: 2.356194496154785
+  wheel_position_angle_3: 0.7853981852531433
+  # 有效滚动/推力方向角（针对电机原始正转/反馈正方向）, rad, 同一坐标系。
+  # 轮型: 右后/左前是 A 轮, 左后/右前是 B 轮。物理前进推力: A 指向右前45°, B 指向左前135°。
+  # Wheel_Direction 已删除: 原左侧电机(左后、左前)的 -1 极性折进角度(+180°), 所以：
+  # wheel[0] 右后 A: 45°; wheel[1] 左后 B: 315°; wheel[2] 左前 A: 225°; wheel[3] 右前 B: 135°
+  wheel_azimuth_0: 0.7853981852531433
+  wheel_azimuth_1: 5.4977874755859375
+  wheel_azimuth_2: 3.9269909858703613
+  wheel_azimuth_3: 2.356194496154785
+  # 小陀螺稳态前馈电流, A（0 = 关闭）
+  omega_stead_ff_current: 0.6
+  # 稳态前馈的起效阈值, rad/s
+  omega_stead_ff_deadband: 0.05
+  # 四轮都低于它就判定车没动, rad/s
+  stop_omega_deadband: 6.0
+  # 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
+  # 架空日志: 断流后右前/左后靠惯性多转约 1s, 残余轮速沿对角线把车往前/后带。
+  stop_brake_gain: 0.06
+  # 零指令刹停电流上限, A
+  stop_brake_current_max: 1.5
+  # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
+  stop_brake_omega_deadband: 0.8
+  # 纯平移零指令刹停单独加强（旋转继续用上面的 gain/max，不改）:
+  # 日志里 22~25 rad/s 的横移松杆后还要约 0.45~0.6 s 才完全归零, 末段有轻微来回。
+  # 平移时反向电流上限从 1.5 加到 2.5 A、每 rad/s 增益从 0.06 加到 0.10。
+  stop_brake_translation_gain: 0.10
+  stop_brake_translation_current_max: 2.5
+  # 直线加速步长, m/s per 2 ms
+  ramp_step_lin_up: 0.01
+  # 直线减速步长, m/s per 2 ms（0.03/2ms = 15 m/s²；平移停车再加快, 旋转参数不动）
+  ramp_step_lin_down: 0.03
+  # 自转角速度步长, rad/s per 2 ms
+  # 原 0.01(仅 5 rad/s²) 使满指令 12.57 rad/s 的目标角速度要 2.5 s 才降到 0,
+  # 摇杆回中后仍维持正转目标近 2 s; 加到 0.06(30 rad/s²), 约 0.42 s 降完。
+  ramp_step_ang: 0.08
+  # 四个轮子的静摩擦电流, A（0 = 未标定）
+  static_resistance_0: 0.0
+  static_resistance_1: 0.0
+  static_resistance_2: 0.0
+  static_resistance_3: 0.0
+  # 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
+  # 2026-12-18 架空日志 telemetry_20261218_221314.csv:
+  #   同样目标下右前 RF、左后 LB 一直转得更快, 对角 A 轮左前(2)、右后(0) 始终最慢,
+  #   松手后 RF/LB 也最后停, 残留速度把车往前左/后右带。先给慢的这对 A 轮(2、0)各补 0.10 A
+  #   顺目标转速方向的驱动电流, 快的右前(3)和左后(1)不补。只是临时试验值, 不是标定值。
+  dynamic_resistance_0: 0.10
+  dynamic_resistance_1: 0.0
+  dynamic_resistance_2: 0.10
+  dynamic_resistance_3: 0.0
+  # 前后速度环比例增益
+  pid_velocity_x_kp: 5.0
+  # 前后速度环积分增益
+  pid_velocity_x_ki: 1.5
+  # 前后速度环微分增益
+  pid_velocity_x_kd: 0.0
+  # 前后速度环前馈增益
+  pid_velocity_x_feedforward: 0.0
+  # 前后速度环积分限幅, A
+  pid_velocity_x_i_out_max: 150.0
+  # 前后速度环输出限幅, A
+  pid_velocity_x_out_max: 3000.0
+  # 前后速度环计算周期, s
+  pid_velocity_x_d_t: 0.002
+  # 左右速度环比例增益
+  pid_velocity_y_kp: 5.0
+  # 左右速度环积分增益
+  pid_velocity_y_ki: 1.5
+  # 左右速度环微分增益
+  pid_velocity_y_kd: 0.0
+  # 左右速度环前馈增益
+  pid_velocity_y_feedforward: 0.0
+  # 左右速度环积分限幅, A
+  pid_velocity_y_i_out_max: 150.0
+  # 左右速度环输出限幅, A
+  pid_velocity_y_out_max: 3000.0
+  # 左右速度环计算周期, s
+  pid_velocity_y_d_t: 0.002
+  # 自转角速度环比例增益
+  pid_omega_kp: 0.3
+  # 自转角速度环积分增益
+  pid_omega_ki: 0.0
+  # 自转角速度环微分增益
+  pid_omega_kd: 0.0
+  # 自转角速度环前馈增益
+  pid_omega_feedforward: 0.0
+  # 自转角速度环积分限幅, A
+  pid_omega_i_out_max: 10.0
+  # 自转角速度环输出限幅, A
+  pid_omega_out_max: 10.0
+  # 自转角速度环计算周期, s
+  pid_omega_d_t: 0.002
+  # 纯平移时的偏航角速度积分(I): 只在目标自转≈0且确有平移目标时工作。
+  # 平移中若存在恒定扰动矩, 纯 P 偏航环会留下稳态偏航角速度, 车头角度随时间累加；
+  # 小积分把稳态角速度拉回 0。输出是偏航电流 A, 上限 A。旋转/停车时清零。
+  translation_yaw_ki: 0.80
+  translation_yaw_i_max: 0.30
+  translation_yaw_freeze_omega: 1.0
+# ──────────────────────────────────────────────────────────────────
+# 云台
+# 键名对应 gimbal_test_config.h 里的 GIMBAL_TEST_* 宏。
+# 按功能分组，组内从上到下就是使用顺序。
+# gyro_compensation_enable / pitch_home_enable 是 #if 用的，
+# 生成不出来，仍然留在头文件里。
+# ──────────────────────────────────────────────────────────────────
+gimbal:
+  # yaw 电流极性, +1 / -1
+  yaw_current_sign: 1.0
+  # pitch 电流极性, +1 / -1
+  pitch_current_sign: 1.0
+  # yaw 电机电流权限, A
+  yaw_current_max: 2.0
+  # pitch 电机电流权限, A
+  pitch_current_max: 1.5
+  # 慢速估计的加速度限幅, rad/s^2
+  encoder_omega_accel_limit: 200.0
+  # 慢速估计低通时间常数, s（两轴共用，只给破断/堵转判据用）
+  speed_fb_filter_tau: 0.008
+  # 快速速度估计窗口拍数, 1 ms 一拍（两轴共用）
+  speed_fb_fast_window_ticks: 3
+  # 快速速度估计低通时间常数, s（两轴共用）
+  speed_fb_fast_filter_tau: 0.003
+  # yaw 最小二乘滑窗速度估计的窗口拍数, 1 ms 一拍。
+  # 窗口越长单计数跳变越小、群延迟越大（(N-1)/2 拍）。
+  yaw_speed_lsq_window_ticks: 10
+  # pitch 速度估计的最小二乘滑窗拍数
+  pitch_speed_lsq_window_ticks: 24
+  # pitch 角度测量的带限时间常数, s
+  pitch_angle_fb_filter_tau: 0.015
+  # pitch 软件限位下限, rad
+  pitch_min_angle: -0.12
+  # pitch 软件限位上限, rad
+  pitch_max_angle: 2.05
+  # pitch 操作窗口下限, rad（真实水平 -30°）
+  pitch_op_min_angle: 0.673
+  # pitch 操作窗口上限, rad（真实水平 +30°）
+  pitch_op_max_angle: 1.721
+  # 回正触发的迟滞带, rad
+  pitch_recover_margin: 0.15
+  # pitch 限位的越界余量, rad
+  pitch_limit_margin: 0.05
+  # pitch 限位减速量, rad/s
+  pitch_limit_decel: 13.0
+  # 限位前馈的斜率, rad/s per rad
+  pitch_limit_ff_gain: 8.0
+  # pitch 软件角零点偏置, rad
+  pitch_zero_offset: 0.0
+  # 上电/回正的目标角, rad（真实水平）
+  pitch_home_angle: 1.2
+  # 回正到位死区, rad
+  pitch_home_band: 0.05
+  # 回正速度, rad/s
+  pitch_home_rate: 0.8
+  # 回正斜坡的近目标减速带, rad
+  pitch_home_slow_band: 0.15
+  # 回正尾段的到位死区, rad
+  pitch_home_tail_band: 0.005
+  # 回正尾段的判定拍数, 1 ms 一拍
+  pitch_home_tail_ticks: 1000
+  # 上电回正斜坡速率, rad/s
+  pitch_home_ramp_rate: 1.5
+  # B 键复位斜坡速率, rad/s
+  pitch_reset_ramp_rate: 2.2
+  # 归位整段的位置环比例增益, rad/s per rad
+  pitch_home_angle_kp: 8.0
+  # 回正分级切换的角距离, rad
+  pitch_home_fast_band: 0.6
+  # 远距离回正的速度, rad/s
+  pitch_home_recover_rate: 1.5
+  # 回正结束后的冷却拍数, 1 ms 一拍
+  pitch_home_cooldown_ticks: 300
+  # 越界回拉的比例增益, rad/s per rad
+  pitch_wall_recover_gain: 8.0
+  # 越界回拉的速度上限, rad/s
+  pitch_wall_recover_max: 2.0
+  # 角度环比例增益, rad/s per rad
+  angle_kp: 7.0
+  # 角度环积分增益, rad/s per rad
+  angle_ki: 1.5
+  # 角度环积分输出限幅, rad/s
+  angle_i_out_max: 0.8
+  # 归位整定用的角度环积分增益, rad/s per rad
+  angle_ki_boost: 1.5
+  # 退回常规积分增益的整定带, rad
+  angle_level_band: 0.02
+  # 角度环输出限幅, rad/s（两轴共用）
+  angle_omega_max: 3.0
+  # pitch 位置环阻尼增益（源为速度反馈）, 无量纲。
+  # 阻尼通路比位置环本身快就会自激，增益必须压在位置环带宽以下。
+  pitch_angle_damp: 0.35
+  # 位置环阻尼项限幅, rad/s
+  pitch_angle_damp_max: 1.0
+  # 阻尼增量的低通时间常数, s
+  angle_damp_tau: 0.02
+  # pitch 速度环比例增益, A/(rad/s)
+  pitch_speed_kp: 0.25
+  # yaw 速度环比例增益, A/(rad/s)
+  yaw_speed_kp: 0.32
+  # 速度环积分增益, A/(rad/s)（两轴共用）
+  speed_ki: 0.08
+  # 速度环积分限幅, A（两轴共用）
+  speed_i_out_max: 0.25
+  # 速度环积分分离阈值, rad/s（两轴共用，0 = 关闭）
+  speed_i_separate: 0.0
+  # 速度环积分的反向泄放速率, A/s（两轴共用）
+  speed_i_reverse_decay_rate: 10.0
+  # 积分反向泄放的起效阈值, rad/s（两轴共用）
+  speed_i_reverse_freeze: 0.1
+  # yaw 速度环 PID 输出限幅, A
+  yaw_speed_pid_out_max: 1.1
+  # pitch 速度环 PID 输出限幅, A
+  pitch_speed_pid_out_max: 0.85
+  # pitch 速度环总电流权限, A
+  pitch_speed_correction_max: 1.3
+  # pitch 重力补偿电流, A
+  pitch_gravity_ff: 0.265
+  # pitch 重力补偿电流上限, A
+  pitch_gravity_ff_max: 0.6
+  # pitch 重力补偿符号, +1 / -1
+  pitch_gravity_ff_sign: -1.0
+  # pitch 重力模型零点偏置, rad
+  pitch_gravity_ff_angle_offset: 0.8701
+  # yaw 前馈底值, A
+  yaw_speed_ff_base: 0.05
+  # yaw 前馈斜率, A/(rad/s)
+  yaw_speed_ff_slope: 0.2
+  # pitch 前馈底值, A
+  pitch_speed_ff_base: 0.05
+  # pitch 前馈斜率, A/(rad/s)
+  pitch_speed_ff_slope: 0.06
+  # 前馈 tanh 平滑的拐点, rad/s（两轴共用）
+  speed_ff_smooth_omega: 0.3
+  # 车头基准：枪口指向车头时的单圈绝对角, rad（0 = 未标定）
+  yaw_heading_raw: 4.4025
+  # 回车头的到位死区, rad
+  yaw_home_band: 0.02
+  # 回车头斜坡的近目标减速带, rad
+  yaw_home_slow_band: 0.2
+  # 上电回车头的斜坡速率, rad/s
+  yaw_home_ramp_rate: 1.5
+  # B 键复位回车头的斜坡速率, rad/s
+  yaw_reset_ramp_rate: 2.2
+  # yaw 零目标反向制动增益, A/(rad/s)（松杆滑行时补阻尼力矩）
+  yaw_zero_brake_gain: 0.4
+  # yaw 零目标反向制动的电流上限, A（必须小于 yaw_current_max）
+  yaw_zero_brake_current_max: 0.3
+  # 零目标反向制动的最高介入速度, rad/s（两轴共用）
+  zero_brake_max_omega: 0.85
+  # 真实水平处的单圈绝对角, rad
+  pitch_abs_home_raw: 0.0023009711
+  # 真实水平对应的软件角, rad
+  pitch_level_software: 1.197
+  # yaw 摇杆给出的最大角速度, rad/s
+  yaw_max_omega: 3.5
+  # pitch 摇杆给出的最大角速度, rad/s
+  pitch_max_omega: 2.0
+  # 两轴总速度目标上限, rad/s
+  max_omega_total: 9.0
+  # 反向补偿在 yaw 总速度目标里能占的份额上限, rad/s
+  gyro_comp_omega_max: 6.0
+  # 超速保护阈值, rad/s（两轴共用）
+  overspeed_limit: 18.0
+  # 超速刹车连续命中拍数, 1 ms 一拍（两轴共用）
+  overspeed_persist_ticks: 30
+  # 静摩擦破断门槛, A（顶摩擦的电流补到这个值）
+  pitch_breakaway_current: 0.18
+  # yaw 静摩擦破断门槛, A（顶摩擦的电流补到这个值）
+  yaw_breakaway_current: 0.20
+  # 破断电流的最长持续拍数, 1 ms 一拍
+  breakaway_timeout_ticks: 150
+  # 破断检测的编码器窗口拍数, 1 ms 一拍
+  breakaway_enc_window_ticks: 10
+  # 破断武装门限, rad/s（必须等于 1 线/窗口）
+  breakaway_stuck_omega: 0.0767
+  # 破断撤除门限, rad/s（必须等于 6 线/窗口）
+  breakaway_moving_omega: 0.4602
+  # 破断撤除门限取需求的比例
+  breakaway_release_ratio: 0.5
+  # 破断撤除确认拍数, 1 ms 一拍
+  breakaway_release_ticks: 20
+  # 破断重新武装的冷却拍数, 1 ms 一拍
+  breakaway_rearm_cooldown_ticks: 80
+  # 破断超时后的重试冷却拍数, 1 ms 一拍
+  breakaway_retry_cooldown_ticks: 300
+  # 判定有速度需求的指令阈值, rad/s
+  breakaway_trigger: 0.2
+  # 破断超时判为卡死的电流门槛, A
+  breakaway_fault_current: 0.8
+  # 判定转子没转的角速度阈值, rad/s
+  stuck_omega_limit: 0.15
+  # 堵转判定的持续拍数, 1 ms 一拍
+  stuck_ticks: 300
+  # 判定真堵转的电流门槛, A
+  stuck_freeze_current: 0.45
+  # 堵转卸力的触发门槛, 各轴速度环输出上限的比例
+  stall_relay_trigger_ratio: 0.9
+  # 堵转卸力后的电流上限, A
+  stall_relay_current: 0.2
+  # 堵转卸力的判定持续拍数, 1 ms 一拍
+  stall_relay_ticks: 300
+  # 交付失配判据的指令电流门槛, A
+  delivery_check_current: 0.06
+  # 反馈电流占指令电流的比例下限
+  delivery_check_ratio: 0.2
+  # 交付失配判定的持续拍数, 1 ms 一拍
+  delivery_check_ticks: 200
+  # 交付失效快速判据的拍数, 1 ms 一拍
+  delivery_fast_ticks: 20
+  # 超速制动的电流底值, A（两轴共用）
+  overspeed_brake_base: 0.2
+  # 超速制动的比例增益, A/(rad/s)（两轴共用）
+  overspeed_brake_gain: 0.03
+  # 超速制动的电流上限, A（两轴共用）
+  overspeed_brake_current: 0.65
+  # 陀螺反向补偿增益, 无量纲
+  gyro_gain: 1.0
+  # 陀螺补偿死区, rad/s
+  gyro_deadzone: 0.05
+  # 反向补偿角度误差积分增益, rad/s per rad
+  gyro_angle_int_ki: 0.8
+  # 反向补偿角度误差积分上限, rad
+  gyro_angle_int_max: 0.6
+  # 角度误差积分的衰减速率, 1/s
+  gyro_angle_int_decay: 2.0
+  # 超过它就不累积误差积分, rad/s
+  gyro_angle_int_err_max: 2.0
+  # 角度误差积分的变化率上限, rad/s
+  gyro_angle_int_slew: 1.5
+  # 角度误差积分对补偿量的贡献上限, rad/s
+  gyro_angle_int_contrib_max: 0.2
+  # 角度误差积分的泄漏速率, 1/s
+  gyro_angle_int_leak: 0.05
+  # 底盘 Z 角速度与反向补偿量自身的幅值上限, rad/s
+  gyro_max_comp_omega: 13.0
+  # 陀螺补偿的一阶低通系数, 每周期
+  gyro_lpf_alpha: 0.25
+  # 陀螺补偿量的变化率上限, rad/s per s
+  gyro_comp_slew_rate: 100.0
+  # 摇杆角速度的斜坡, rad/s per s
+  omega_slew_rate: 120.0
+  # 电流指令的斜坡, A/s
+  current_slew_rate: 1200.0
+  # 停机带, rad/s（目标速度低于它就撤流并清积分）
+  stop_band: 0.1
+  # 编码器线数（硬件常数，编译期校验用）
+  encoder_lines_per_rev: 8192
+# ──────────────────────────────────────────────────────────────────
+# 发射机构
+# jam_ 开头的是卡弹判据，feeder_ 是拨弹盘，friction_ 是摩擦轮。
+# ──────────────────────────────────────────────────────────────────
+booster:
+  # 卡弹判据的电流阈值, A
+  jam_driver_torque_threshold: 0.6
+  # 判定卡弹时允许的最大转速, rad/s（输出轴）
+  jam_driver_speed_threshold: 0.5
+  # 位置无进展的判定阈值, rad
+  jam_driver_position_stall_threshold: 0.03
+  # 位置无进展的判定时长, ms
+  jam_jamming_stall_time_threshold: 120
+  # 卡弹判据里的速度目标下限, rad/s
+  jam_jamming_target_omega_min: 1.0
+  # 嫌疑期内允许的位置变化量, rad
+  jam_driver_position_progress_threshold: 0.03
+  # 卡弹判定的持续时长, ms
+  jam_jamming_suspect_time_threshold: 120
+  # 卡弹处理的持续时长, ms
+  jam_jamming_solving_time_threshold: 600
+  # 卡弹处理时的回退角度, rad
+  jam_driver_back_angle: 0.7853981633974483
+  # 拨弹盘一圈的子弹数
+  ammo_num_per_round: 8.0
+  # 拨盘角度环比例增益, rad/s per rad
+  feeder_angle_kp: 4.0
+  # 拨盘角度环输出限幅, rad/s
+  feeder_angle_out_max: 4.0
+  # 拨盘速度环比例增益, A/(rad/s)
+  feeder_speed_kp: 0.5
+  # 拨盘速度环输出限幅, A
+  feeder_speed_out_max: 3.0
+  # 拨盘电机电流权限, A
+  feeder_current_max: 3.0
+  # 拨盘失控保护阈值, rad/s（输出轴）
+  feeder_max_omega: 40.0
+  # 拨盘超速保护的反向制动电流, A
+  feeder_overspeed_brake_current: 3.0
+  # 单发到位角度容差, rad（输出轴）
+  feeder_shot_angle_tolerance: 0.01
+  # 单发超时, ms
+  feeder_shot_timeout: 600
+  # 单发的巡航速度, rad/s
+  feeder_shot_cruise_omega: 5.0
+  # 单发起步段的加速度上限, rad/s^2
+  feeder_shot_accel: 45.0
+  # 速度环的等效时间常数, s
+  feeder_shot_servo_tau: 0.048
+  # 减速到该转速以下这一发才算结束, rad/s
+  feeder_shot_stop_omega: 0.4
+  # 拨弹盘目标射速, 发/s
+  target_ammo_shoot_frequency: 12.0
+  # 速度规划的上限, rad/s
+  feeder_plan_max_omega: 12.0
+  # 速度规划的斜坡限制, rad/s^2
+  feeder_plan_accel: 300.0
+  # 单次连发的最长时长, ms
+  feeder_continuous_max_durationms: 30000
+  # 停火时的制动速度目标, rad/s
+  feeder_brake_omega: 0.6
+  # 低于该转速判定已刹停, rad/s
+  feeder_brake_stop_omega: 0.3
+  # 堵转助推电流, A
+  feeder_stall_boost_current: 1.5
+  # 助推生效所需的最低速度目标, rad/s
+  feeder_stall_boost_min_omega: 1.0
+  # 位置推进判定阈值, rad
+  feeder_stall_advance_threshold: 0.03
+  # 位置无进展多久闩锁助推, ms
+  feeder_stall_advance_timeout: 60
+  # 单次助推的最长时长, ms
+  feeder_stall_boost_max_duration: 300
+  # 摩擦轮目标角速度, rad/s
+  friction_omega: 700.0
+  # 摩擦轮目标转速的斜坡, rad/s^2
+  friction_omega_slew_rate: 300.0
+  # 摩擦轮速度环的电流前馈, A/(rad/s)
+  friction_speed_ff: 0.00055
+  # 拖曳曲线的库仑项, A
+  friction_speed_ff_base: 0.045
+  # 加速度前馈增益, A/(rad/s^2)
+  friction_accel_ff: 0.0014
+  # 摩擦轮速度环比例增益, A/(rad/s)
+  friction_speed_kp: 0.02
+  # 摩擦轮速度环积分增益, A/(rad/s)
+  friction_speed_ki: 0.05
+  # 摩擦轮速度环积分分离阈值, rad/s
+  friction_speed_i_separate: 0.0
+  # 摩擦轮速度环积分限幅, A
+  friction_speed_i_out_max: 0.05
+  # 摩擦轮速度环输出限幅, A
+  friction_speed_out_max: 1.2
+  # 摩擦轮电流硬上限, A
+  friction_current_max: 1.2
+  # 摩擦轮主动制动增益, A per (rad/s)
+  friction_brake_gain: 0.02
+  # 摩擦轮主动制动的零速锁存阈值, rad/s
+  friction_brake_zero_omega: 1.0
+  # 摩擦轮就绪的转速允许偏差（目标转速的比例）
+  friction_ready_tolerance: 0.25
+  # 静摩擦起动补偿电流, A（0 = 关闭）
+  friction_breakaway_current: 0.55
+  # 起动补偿的速度退出阈值, rad/s
+  friction_breakaway_exit_omega: 4.0
+  # 起动补偿的重新武装阈值, rad/s
+  friction_breakaway_rearm_omega: 1.5
+  # 起动补偿的最长持续时间, ms
+  friction_breakaway_timeout_ms: 120
+  # 起动补偿的上升斜率, A/ms
+  friction_breakaway_attack_a_per_ms: 0.01
+  # 起动补偿的下降斜率, A/ms
+  friction_breakaway_release_a_per_ms: 0.05
+  # 判定轮子已转起来的转速阈值, rad/s
+  friction_breakaway_omega: 3.0
+  # 超速比例刹车增益, A/(rad/s)
+  friction_overspeed_brake_gain: 0.006
+  # 超速阈值 = 该系数 x 目标转速
+  friction_overspeed_limit_factor: 1.35
+  # 超速制动的电流上限, A
+  friction_overspeed_brake_max: 0.6
+  # ESC 故障判据的指令电流门槛, mA
+  friction_esc_fault_command_ma: 250.0
+  # ESC 故障判据的反馈电流门槛, mA
+  friction_esc_fault_feedback_ma: 50.0
+  # ESC 故障判据的转速门槛, rad/s
+  friction_esc_fault_omega: 1.0
+  # ESC 故障判据的持续时间, ms
+  friction_esc_fault_timeout_ms: 300
+  # 热量到这条线就停火, 热量单位
+  heat_limit_ceasefire_threshold: 60.0
+  # 热量到这条线开始降频, 热量单位
+  heat_limit_slowdown_threshold: 40.0
+  # 停火后的恢复线（迟滞）, 热量单位
+  heat_limit_resume_threshold: 50.0
+
+# ──────────────────────────────────────────────────────────────────
+# 交互层
+# ──────────────────────────────────────────────────────────────────
+interaction:
+  # 手柄摇杆中点原始值
+  dr16_rocker_offset: 1024.0
+  # 手柄摇杆半行程刻度
+  dr16_rocker_num: 660.0
+  # 手柄摇杆死区, 0~1
+  dr16_rocker_dead_zone: 0.03
+  # 手柄 X 轴到 yaw 角速度的系数, rad/s per 计数
+  dr16_rocker_yaw_resolution: 0.0031415929552167654
+  # 手柄 Y 轴到 pitch 角速度的系数, rad/s per 计数
+  dr16_rocker_pitch_resolution: 0.0015707964776083827
+  # 鼠标 X 轴到 yaw 角的系数, rad per 计数
+  dr16_mouse_yaw_angle_resolution: 1.0
+  # 鼠标 Y 轴到 pitch 角的系数, rad per 计数
+  dr16_mouse_pitch_angle_resolution: 0.6
+  # 滚轮到摩擦轮转速的系数, rad/s per 计数
+  dr16_mouse_friction_omega_resolution: 500.0
+  # 底盘 yaw 角速度前馈增益（来自陀螺）
+  ahrs_chassis_omega_feedforward: 0.07
+  # 云台跟随底盘的前馈系数
+  chassis_omega_feedforward: 0.1
+  # 缓冲能量低于它才允许重新开超容, J
+  restrict_enable_buffer_energy: 20
+  # 缓冲能量高于它就断开超容, J
+  restrict_disable_buffer_energy: 55
+  # 自瞄时底盘跟随的前馈系数
+  autoaiming_chassis_omega_feedforward: 0.016
+  # 机器人等级（裁判系统掉线时的默认值）
+  robot_level: 1
+  # 功率优先模式各等级的底盘功率上限, W（0 级为当前默认等级；调试临时 120 W）
+  power_first_0: 120.0
+  power_first_1: 60.0
+  power_first_2: 65.0
+  power_first_3: 70.0
+  power_first_4: 75.0
+  power_first_5: 80.0
+  power_first_6: 85.0
+  power_first_7: 90.0
+  power_first_8: 95.0
+  power_first_9: 100.0
+  # 血量优先模式各等级的底盘功率上限, W（Robot_Chassis_Type 默认 HP，0 级临时 120 W）
+  hp_first_0: 120.0
+  hp_first_1: 50.0
+  hp_first_2: 55.0
+  hp_first_3: 60.0
+  hp_first_4: 65.0
+  hp_first_5: 70.0
+  hp_first_6: 75.0
+  hp_first_7: 80.0
+  hp_first_8: 90.0
+  hp_first_9: 100.0

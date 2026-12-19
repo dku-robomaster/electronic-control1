@@ -1,0 +1,1534 @@
+/**
+ * @file dvc_manifold.h
+ * @author yssickjgd (1345578933@qq.com)   原始 Manifold 驱动
+ * @brief 视觉链路桥接：Jetson ↔ C 板
+ * @version 2.0
+ * @date 2023-08-29 0.1 23赛季定稿
+ * @date 2024-01-18 1.1 新协议
+ * @date 2024-07-11 1.2 新协议
+ * @date 2026-11-13 2.0 换成视觉框架 protocol.yaml 的帧格式
+ *
+ * @copyright USTC-RoboWalker (c) 2023-2024
+ *
+ */
+
+/**
+ * @brief 2.0 相对 1.2 的变化（重要，先读这段）
+ *
+ * 1) **线上格式整个换掉了**
+ *    旧：0xCDAB 帧头 + 12 字节定长载荷，无校验。
+ *    新：SOF(0xA5) | CMD | VER | LEN(u16 LE) | PAYLOAD | CRC16(CCITT-FALSE)
+ *    —— 和 Jetson 端 `jetson/config/protocol.yaml` 逐字节一致。
+ *
+ * 2) **方向反过来了**
+ *    旧：视觉给"角度增量"，电控给"敌方颜色/优先级/底盘速度"。
+ *    新：视觉给"云台绝对角指令 + 目标信息"（cmd 1），电控给"弹速/热量/拨弹/
+ *        真实云台角"（cmd 2），另外视觉还发一路"给操作手的标记坐标"（cmd 3）。
+ *
+ * 3) **字段表不再手写**
+ *    字段表在 `dvc_manifold_proto.h`，那个文件由
+ *    `视觉框架/tools/gen_c_header.py` 从 protocol.yaml 生成。
+ *    加字段 = 改 yaml + 跑一次生成器，C 板代码一行都不用动。
+ *
+ * 4) **旧接口保留但语义变了**，见下面 @deprecated 注释。
+ *    上层（ita_robot.cpp）不用改就能编译，但云台那部分迟早要按新语义重写。
+ *
+ * @brief 坐标定义
+ * 前x左y上z, 右手系决定旋转, ypr旋转顺序
+ */
+
+#ifndef DVC_MANIFOLD_H
+#define DVC_MANIFOLD_H
+
+/* Includes ------------------------------------------------------------------*/
+
+#include "1_Middleware/1_Driver/Math/drv_math.h"
+#include "1_Middleware/1_Driver/UART/drv_uart.h"
+#include "dvc_manifold_proto.h"
+
+/* Exported macros -----------------------------------------------------------*/
+
+/**
+ * @brief 视觉链路总开关
+ *
+ *   1 = 接上了 Jetson（当前状态）
+ *   0 = 关掉（代码会被 --gc-sections 摘掉，不进 Flash）
+ *
+ * 硬件：J29（USART6，3 线口）↔ Jetson 的 USB-TTL。
+ *   USART6 在 CubeMX 里已经配好：**115200 8N1，收发都走 DMA**。
+ *   **不需要再动 CubeMX** —— 原来这个口是 serialplot 的，
+ *   serialplot 已经并到 USART1 的发送方向了（见 dvc_dr16.h 的说明）。
+ *
+ * ⚠ 打开之前要确认 main.cpp 里有：
+ *     UART_Init(&huart6, UART_Manifold_Call_Back, UART_BUFFER_SIZE);
+ *   并且它在 robot.Init() 之前调用（UART_Init 负责把 handler 挂到
+ *   UART6_Manage_Object 上，Manifold.Init 靠它找得到串口）。
+ *
+ * 接线细节见同目录 README.md。
+ */
+
+/**
+ * @brief 接收缓冲区大小（字节）
+ *
+ * 正常情况下每次 UART 空闲中断就把数据解掉了，缓冲区只用来跨中断拼半帧。
+ * 512 字节够放十几帧，余量留给噪声。
+ */
+#define MANIFOLD_RX_BUFFER_SIZE 512
+
+/* 缓冲必须放得下一个"最大合法帧"，否则那种帧永远拼不齐、会一直占着缓冲头
+ * （RM_PROTO_MAX_PAYLOAD 在 dvc_manifold_proto.h 里，加帧加字段时它可能会变大） */
+static_assert(MANIFOLD_RX_BUFFER_SIZE >= RM_PROTO_MAX_PAYLOAD + 7,
+              "MANIFOLD_RX_BUFFER_SIZE 太小，放不下最大合法帧（帧头 5 + 载荷 + CRC 2）");
+
+/* Exported types ------------------------------------------------------------*/
+
+/**
+ * @brief 视觉Manifold状态
+ *
+ */
+enum Enum_Manifold_Status
+{
+    Manifold_Status_DISABLE = 0,
+    Manifold_Status_ENABLE,
+};
+
+/**
+ * @brief 视觉Manifold自家颜色
+ *
+ * @deprecated 新协议里没有这个字段了（视觉端从 rm_config.yaml 的 aimer.ours 拿）。
+ *             Set_Enemy_Color() 仍然保留，值会存下来，但**不会被发出去**。
+ */
+enum Enum_Manifold_Enemy_Color : uint8_t
+{
+    Manifold_Enemy_Color_RED = 0,
+    Manifold_Enemy_Color_BLUE,
+};
+
+/**
+ * @brief 敌方机器人ID
+ *
+ * @deprecated 保留给旧上层代码用。新的原始值用 Get_Vision_Target_ID()（1~7，255=无）。
+ */
+enum Enum_Manifold_Enemy_ID : uint8_t
+{
+    Manifold_Enemy_ID_NONE_0 = 0,
+    Manifold_Enemy_ID_HERO_1,
+    Manifold_Enemy_ID_ENGINEER_2,
+    Manifold_Enemy_ID_INFANTRY_3,
+    Manifold_Enemy_ID_INFANTRY_4,
+    Manifold_Enemy_ID_INFANTRY_5,
+    Manifold_Enemy_ID_SENTRY_7,
+    Manifold_Enemy_ID_OUTPOST,
+    Manifold_Enemy_ID_RUNE,
+    Manifold_Enemy_ID_UNKNOWN,
+};
+
+/**
+ * @brief 自瞄算法优先级
+ *
+ * @deprecated 新协议里没有这个字段。Set_Aiming_Priority() 保留但不发送。
+ */
+enum Enum_Manifold_Aiming_Priority : uint8_t
+{
+    Manifold_Aiming_Priority_ARMOR = 0,
+    Manifold_Aiming_Priority_RUNE,
+};
+
+/**
+ * @brief 视觉输出模式（位置环 / 速度环）
+ *
+ * ⚠ **这个必须和 Jetson 端 rm_config.yaml 的 transport.ec.output_mode 一致**，
+ *   不一致的话 C 板会拿错那一组数去驱动云台。
+ *
+ * Jetson 端在 position 模式下发 yaw_deg/pitch_deg（角速度那组填 0），
+ * 在 velocity 模式下发 yaw_rate_deg_s/pitch_rate_deg_s（角度那组填 0）。
+ */
+enum Enum_Manifold_Output_Mode : uint8_t
+{
+    Manifold_Output_Mode_POSITION = 0,   /**< 用 yaw_deg / pitch_deg */
+    Manifold_Output_Mode_VELOCITY = 1,   /**< 用 yaw_rate_deg_s / pitch_rate_deg_s */
+};
+
+/**
+ * @brief Specialized, 单独自瞄接口
+ *
+ */
+class Class_Manifold
+{
+public:
+    /**
+     * @brief 初始化
+     *
+     * @param __huart 绑定的 UART（一般用 USART3 接 Jetson）
+     * @param __Frame_Header @deprecated 旧协议的帧头标，新协议固定 0xA5，这个参数不再使用
+     */
+    void Init(UART_HandleTypeDef *__huart, uint16_t __Frame_Header = 0xcdab);
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  链路状态与统计
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief 获取视觉链路在线状态（1 秒内收到过有效帧 = 在线）
+     */
+    inline Enum_Manifold_Status Get_Status();
+
+    /**
+     * @brief 收到过的有效帧总数
+     */
+    inline uint32_t Get_Rx_Frame_Count();
+
+    /**
+     * @brief 发出去的帧总数
+     */
+    inline uint32_t Get_Tx_Frame_Count();
+
+    /**
+     * @brief CRC 校验失败的帧数（链路质量的第一指标）
+     */
+    inline uint32_t Get_Crc_Error_Count();
+
+    /**
+     * @brief 重同步次数（发现垃圾字节、挪位置重新找帧头的次数）
+     */
+    inline uint32_t Get_Resync_Count();
+
+    /**
+     * @brief 视觉帧丢包数（按 seq 跳变统计）
+     */
+    inline uint32_t Get_Lost_Frame_Count();
+
+    /**
+     * @brief 载荷长度和预期不符的次数
+     *
+     * 比预期短 → 字段不全，这一帧被丢掉（对方可能是旧版本）
+     * 比预期长 → 对方是更新版本（字段加在末尾），多出来的已忽略
+     *
+     * ⚠ 这个数不为 0 就说明**两边的协议文件没同步**，
+     *   或者对方改了字段宽度（那种情况 CRC 照样通过，但字段会错位）。
+     */
+    inline uint32_t Get_Length_Mismatch_Count();
+
+    /**
+     * @brief 因为 UART 忙而没能发出去的帧数
+     *
+     * 正常应该一直是 0。一直涨说明发送跟不上（波特率不够 / DMA 被卡住）。
+     */
+    inline uint32_t Get_Tx_Skipped_Count();
+
+    /**
+     * @brief 最近一次收到有效帧的时刻（HAL tick，毫秒）
+     */
+    inline uint32_t Get_Last_Rx_Tick();
+
+    /**
+     * @brief 设置发送周期（毫秒）。默认 20 ms（50 Hz）。
+     *
+     * @param __ms 周期，0 = 不发送
+     */
+    inline void Set_Tx_Interval_Ms(uint16_t __ms);
+
+    /**
+     * @brief 获取发送周期（毫秒）
+     */
+    inline uint16_t Get_Tx_Interval_Ms();
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  视觉 → 电控（cmd 1，vision_to_ec）
+     *
+     *  ⚠ 角度单位是**度**，不是弧度。视觉内部算弧度，发帧前乘 57.29578。
+     *    这条踩过坑：按弧度理解的话云台会疯狂空转。
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief 云台偏航指令（度，右为正）
+     */
+    inline float Get_Vision_Yaw_Command();
+
+    /**
+     * @brief 云台俯仰指令（度，上为正）
+     */
+    inline float Get_Vision_Pitch_Command();
+
+    /**
+     * @brief 云台偏航角速度指令（度/秒）—— 只在速度环模式下有意义
+     */
+    inline float Get_Vision_Yaw_Rate_Command();
+
+    /**
+     * @brief 云台俯仰角速度指令（度/秒）—— 只在速度环模式下有意义
+     */
+    inline float Get_Vision_Pitch_Rate_Command();
+
+    /**
+     * @brief 到目标板心的水平距离（米）
+     */
+    inline float Get_Vision_Target_Distance();
+
+    /**
+     * @brief 目标绕竖直轴的角速度估计（度/秒，EKF 出的）
+     *
+     * 电控可以用它判"是不是小陀螺"，决定要不要进反陀螺射击。
+     */
+    inline float Get_Vision_Target_Omega();
+
+    /**
+     * @brief 视觉是否认为有有效目标（1 = 有）
+     *
+     * ⚠ 别无条件信它 —— 电控侧自己也要校验（距离是否合理、角度是否跳变）。
+     */
+    inline uint8_t Get_Vision_Target_Valid();
+
+    /**
+     * @brief 视觉建议的档位（0=MANUAL 1=ASSIST 2=AUTO）
+     *
+     * 这只是建议，实际档位由电控/操作手决定。
+     */
+    inline uint8_t Get_Vision_Mode();
+
+    /**
+     * @brief 目标装甲板编号（1~7，255 = 无目标）
+     *
+     * ⚠ 这是**装甲板编号**，不是裁判系统的机器人 ID：
+     *     1~5 = 数字板，6 = 大装甲 BO，7 = 小装甲 BS。
+     *   要机器人 ID（1=英雄 2=工程 3/4/5=步兵 7=哨兵）请用裁判系统那边。
+     */
+    inline uint8_t Get_Vision_Target_ID();
+
+    /**
+     * @brief 状态位：bit0 = 灰板（阵亡机器人）/ bit1 = 疑似小陀螺 / bit2 = 相机自运动未补偿
+     *
+     * 2026-11-20：**暂不参与任何决策**，只保留数据。等裁判系统到位后，把这几位移进
+     * 官方 0x0310 帧发送给操作手端（同一个出口顺带把 fire_ready 也送过去）。
+     * 现在的状态是"收下来，别扔，也别拿它做判断"。
+     */
+    inline uint8_t Get_Vision_Target_Flags();
+
+    /**
+     * @brief 视觉对"这一枪有没有把握"的**提示**（1 = 有，0 = 没把握）
+     *
+     * 条件由视觉那边算：有目标、距离在 1.2~7 m、目标转速收敛到可预测、不是纯外推帧。
+     *
+     * ⚠ **这不是许可，C 板不拿它裁决开火。** 2026-11-20 起明确：
+     *   开火只由扳机（右拨杆 / 鼠标左键）、自瞄空闲状态、摩擦轮与拨弹状态决定，
+     *   跟这个字段无关。理由是视觉看不到热量和卡弹，让它参与裁决只会多一个误判源。
+     *
+     * 它的用处是**给操作手看**：以后由 C 板包进官方 0x0310 帧，经图传链路送到
+     * 操作手端，操作手屏幕上显示"视觉：可打 / 别打"。PC 端已经在 debug 帧里能看到。
+     *
+     * ⚠ 也别无条件相信它 —— 视觉掉线时这几位是上一帧的残留，
+     *   配合 Get_Status() 一起判。
+     */
+    inline uint8_t Get_Vision_Fire_Ready();
+
+    /**
+     * @brief 视觉帧序号（每帧 +1，回绕）
+     */
+    inline uint16_t Get_Vision_Seq();
+
+    /**
+     * @brief 视觉侧时间戳（毫秒，单调时钟）
+     */
+    inline uint32_t Get_Vision_Timestamp();
+
+    /**
+     * @brief 最近一次收到 cmd 1 的时刻（HAL tick，毫秒）
+     */
+    inline uint32_t Get_Vision_Last_Tick();
+
+    /**
+     * @brief 取一份视觉指令的快照（在关中断的短临界区里整体拷贝）
+     *
+     * @param out 输出结构体
+     *
+     * @note 视觉帧是在 UART 中断里写的，主循环直接读结构体成员有可能读到
+     *       "新的 yaw + 旧的 pitch"这种**撕裂**的一帧。
+     *       要一组自洽的数据就用这个 —— 拷贝只有 34 字节，临界区极短。
+     */
+    inline void Get_Vision_Snapshot(Struct_RM_VisionToEc *out);
+
+    /**
+     * @brief 收到的 cmd 1 的协议版本号
+     *
+     * 跟 Jetson 端 protocol.yaml 里那一帧的 ver 对比，
+     * 不一致说明两边协议文件没同步（字段会错位）。
+     */
+    inline uint8_t Get_Vision_Version();
+
+    /**
+     * @brief 收到的 cmd 3 的协议版本号
+     */
+    inline uint8_t Get_Assist_Version();
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  操作手提示（cmd 3，assist_to_ec）
+     *
+     *  这一路是给"操作手端自定义终端程序"用的：像素坐标 + 数字，
+     *  C 板之后要把它塞进官方 0x0310 帧转发到图传链路。
+     *  这一步只负责**收下并解析**，转发是下一步的事。
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief 提示帧是否有效（1 = 有目标，坐标可用）
+     */
+    inline uint8_t Get_Assist_Valid();
+
+    /**
+     * @brief 提示帧的目标板编号（1~7，255 = 无）
+     */
+    inline uint8_t Get_Assist_Target_ID();
+
+    /**
+     * @brief 提示帧的目标距离（米，数字播报用）
+     */
+    inline float Get_Assist_Distance();
+
+    /**
+     * @brief 绿环（建议命中点）像素 x
+     */
+    inline float Get_Assist_Aim_Px_X();
+
+    /**
+     * @brief 绿环（建议命中点）像素 y
+     */
+    inline float Get_Assist_Aim_Px_Y();
+
+    /**
+     * @brief 十字（当前炮口落点）像素 x
+     */
+    inline float Get_Assist_Drop_Px_X();
+
+    /**
+     * @brief 十字（当前炮口落点）像素 y
+     */
+    inline float Get_Assist_Drop_Px_Y();
+
+    /**
+     * @brief 预测命中点像素 x
+     */
+    inline float Get_Assist_Target_Px_X();
+
+    /**
+     * @brief 预测命中点像素 y
+     */
+    inline float Get_Assist_Target_Px_Y();
+
+    /**
+     * @brief 上面那些像素坐标对应的图像宽度
+     */
+    inline uint16_t Get_Assist_Image_Width();
+
+    /**
+     * @brief 上面那些像素坐标对应的图像高度
+     */
+    inline uint16_t Get_Assist_Image_Height();
+
+    /**
+     * @brief 弹丸飞行时间（毫秒，数字播报用）
+     */
+    inline float Get_Assist_Flight_Time();
+
+    /**
+     * @brief 提示帧里的当前云台偏航（度）
+     */
+    inline float Get_Assist_Yaw();
+
+    /**
+     * @brief 提示帧里的当前云台俯仰（度）
+     */
+    inline float Get_Assist_Pitch();
+
+    /**
+     * @brief 像素坐标在哪台相机的画面坐标系里
+     *
+     * 0 = 视觉相机（工业相机 1440×1080，现在发的就是这个）
+     * 1 = 图传相机（官方 720P，要做完双目外参标定才用）
+     *
+     * 两台相机位置不同，要把标记画在图传画面上，得先用
+     * 「视觉相机→图传相机」的相对位姿 + 图传相机内参把点投影过去。
+     */
+    inline uint8_t Get_Assist_Px_Frame();
+
+    /**
+     * @brief 提示帧序号
+     */
+    inline uint16_t Get_Assist_Seq();
+
+    /**
+     * @brief 提示帧时间戳（毫秒）
+     */
+    inline uint32_t Get_Assist_Timestamp();
+
+    /**
+     * @brief 最近一次收到 cmd 3 的时刻（HAL tick，毫秒）
+     */
+    inline uint32_t Get_Assist_Last_Tick();
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  输出模式（位置环 / 速度环）
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief 设定视觉输出模式，**必须和 Jetson 端 output_mode 一致**
+     */
+    inline void Set_Output_Mode(Enum_Manifold_Output_Mode __mode);
+
+    /**
+     * @brief 视觉输出模式（位置环 / 速度环）
+     */
+    inline Enum_Manifold_Output_Mode Get_Output_Mode();
+
+    /**
+     * @brief 云台偏航指令（**按当前输出模式取**）
+     *
+     *   位置环 → yaw_deg（度）
+     *   速度环 → yaw_rate_deg_s（度/秒）
+     *
+     * ⚠ 返回值的**单位随模式变**，调用点必须知道当前是哪种模式
+     *   （Get_Output_Mode()），或者干脆在配置里固定一种模式。
+     *   存在这个函数的意义是"不会拿错那一组"——
+     *   拿错的话，要么云台不动（角度恒为 0），要么疯狂空转（把角速度当角度使）。
+     */
+    inline float Get_Gimbal_Yaw_Command();
+
+    /**
+     * @brief 云台俯仰指令（**按当前输出模式取**）
+     *
+     *   位置环 → pitch_deg（度）
+     *   速度环 → pitch_rate_deg_s（度/秒）
+     *
+     * ⚠ 同 Get_Gimbal_Yaw_Command()：单位随模式变。
+     */
+    inline float Get_Gimbal_Pitch_Command();
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  电控 → 视觉（cmd 2，ec_to_vision）—— 写接口
+     *
+     *  默认全是 0：v0=0 表示"电控没测弹速"（视觉端 ≤1.0 不覆盖配置），
+     *  其余字段等裁判系统 / 发射机构 / 云台做完再填。
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief 设定实测弹丸初速（米/秒）。>1.0 时视觉端会用它覆盖配置里的 v0。
+     */
+    inline void Set_Bullet_Speed(float __v0);
+
+    /**
+     * @brief 设定拨弹机构就绪标志（1 = 有弹、没卡弹）
+     */
+    inline void Set_Dial_Ready(uint8_t __dial_ready);
+
+    /**
+     * @brief 设定 C 板当前档位（0=MANUAL 1=ASSIST 2=AUTO）
+     */
+    inline void Set_Mode(uint8_t __mode);
+
+    /**
+     * @brief 设定累计发射数
+     */
+    inline void Set_Shoot_Count(uint16_t __shoot_count);
+
+    /**
+     * @brief 设定云台真实偏航角（度，编码器读数）
+     *
+     * 这是标定"相机→枪口"外参最关键的数据：让云台转到几个已知角度，
+     * 对比视觉算出的角度，差值就是外参误差。
+     */
+    inline void Set_Gun_Yaw(float __deg);
+
+    /**
+     * @brief 设定云台真实俯仰角（度，编码器读数）
+     */
+    inline void Set_Gun_Pitch(float __deg);
+
+    /**
+     * @brief 设定底盘自转角速度（度/秒）
+     *
+     * **这是给视觉做"相机自运动补偿"用的**：视觉只能测目标在相机系里的运动，
+     * 相机自己动的那一份只能由电控给（底盘陀螺仪直接给，不用解算绝对朝向）。
+     *
+     * 正方向与云台 yaw 一致。
+     */
+    inline void Set_Chassis_Yaw_Rate(float __deg_per_s);
+
+    /**
+     * @brief 设定相机（云台）的平动速度在**相机系**里的 x 分量（米/秒，向右为正）
+     *
+     * ⚠ 必须是**已经旋到相机系**的。电控那边是按云台 yaw 旋转过的，
+     *    视觉直接拿去算补偿，**不要再转一次**。
+     */
+    inline void Set_Chassis_Velocity_X(float __vx);
+
+    /**
+     * @brief 设定相机（云台）的平动速度在**相机系**里的 y 分量（米/秒，向下为正）
+     *
+     * ⚠ 相机系的 y 是**竖直向下**（OpenCV 约定），不是左右。
+     */
+    inline void Set_Chassis_Velocity_Y(float __vy);
+
+    /**
+     * @brief 设定相机（云台）的平动速度在**相机系**里的 z 分量（米/秒，向前为正）
+     *
+     * ⚠ 前进方向的这一项最容易漏 —— 斜着打的时候它才是主要误差来源。
+     */
+    inline void Set_Chassis_Velocity_Z(float __vz);
+
+    /**
+     * @brief 设定摩擦轮**实测**角速度（弧度/秒）
+     *
+     * 用 `Booster.Motor_Friction_Left.Get_Now_Filter_Omega()` 那个**实测**值，
+     * 不要用 `Booster.Get_Friction_Omega()`（那个是设定值）。
+     *
+     * **弹速 v0 由视觉端算**：v0 = ω × 摩擦轮半径 × 滑动系数。
+     * 两个常数都在视觉的 rm_config.yaml 里（ballistics 段），
+     * 电控这边不用再维护一份换算常数 —— 换弹道只改一处。
+     */
+    inline void Set_Friction_Omega(float __rad_per_s);
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  旧接口兼容层（@deprecated）
+     *
+     *  ⚠ 语义和新协议对不上的，这里都做了明确的降级处理并写在注释里。
+     *     云台那部分代码重新启用之前，请按上面的新接口重写一遍。
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief 获取发射状态
+     *
+     * @deprecated 新协议没有独立的"发射标志"字段，这里退化成返回 valid（有目标）。
+     */
+    inline uint8_t Get_Shoot_Flag();
+
+    /**
+     * @brief 获取云台Pitch角度增量
+     *
+     * @deprecated **语义变了**：新协议给的是**绝对角指令**，不是增量。
+     *             这里恒返回 0，请改用 Get_Vision_Pitch_Command()。
+     */
+    inline float Get_Gimbal_Pitch_Angle_Increment();
+
+    /**
+     * @brief 获取云台Yaw角度增量
+     *
+     * @deprecated **语义变了**：新协议给的是**绝对角指令**，不是增量。
+     *             这里恒返回 0，请改用 Get_Vision_Yaw_Command()。
+     */
+    inline float Get_Gimbal_Yaw_Angle_Increment();
+
+    /**
+     * @brief 获取云台Pitch角速度前馈
+     *
+     * @deprecated 新协议的 omega_deg_s 是**目标**角速度，不是云台角速度前馈。
+     *             这里恒返回 0。
+     */
+    inline float Get_Gimbal_Pitch_Omega_FeedForward();
+
+    /**
+     * @brief 获取云台Yaw角速度前馈
+     *
+     * @deprecated 同上，恒返回 0。
+     */
+    inline float Get_Gimbal_Yaw_Omega_FeedForward();
+
+    /**
+     * @brief 获取瞄准的敌方机器人信息
+     *
+     * @deprecated 改用 Get_Vision_Target_ID()（原始装甲板编号 1~7）。
+     *
+     *             ⚠ 注意语义差别：视觉端的 target_id 是**装甲板编号**
+     *               （1~5 = 数字板，6 = 大装甲 BO，7 = 小装甲 BS，255 = 无），
+     *               不是裁判系统的机器人 ID（1=英雄 2=工程 3/4/5=步兵 7=哨兵）。
+     *               两套编号不是一回事，所以这里只翻译有把握的那几条：
+     *                 · 步兵 3/4/5 号机器人的装甲板数字确实是 1/2/3 → 能翻译
+     *                 · 其余（4/5/6/7）各赛季编号约定有出入，不猜，返回 UNKNOWN
+     *               要权威的机器人 ID，请用裁判系统那边（Referee.Get_Robot_ID()）。
+     */
+    inline Enum_Manifold_Enemy_ID Get_Enemy_ID();
+
+    /**
+     * @brief 获取算法置信度
+     *
+     * @deprecated 新协议没有置信度字段，恒返回 0。
+     */
+    inline uint16_t Get_Confidence_Level();
+
+    /**
+     * @brief 获取目标云台偏航角（**弧度**）
+     *
+     * @deprecated 旧协议是"当前角 + 增量"，新协议直接给绝对角，语义等价。
+     *             这里做 度→弧度 转换，保持旧调用点不用改单位。
+     */
+    inline float Get_Target_Gimbal_Yaw();
+
+    /**
+     * @brief 获取目标云台俯仰角（**弧度**）
+     *
+     * @deprecated 同 Get_Target_Gimbal_Yaw()。
+     */
+    inline float Get_Target_Gimbal_Pitch();
+
+    /**
+     * @brief 获取敌方颜色
+     *
+     * @deprecated 新协议没这个字段，返回的是 Set_Enemy_Color() 存下来的值。
+     */
+    inline Enum_Manifold_Enemy_Color Get_Enemy_Color();
+
+    /**
+     * @brief 设定自瞄算法优先级
+     *
+     * @deprecated 新协议没这个字段，值不会发出去。
+     */
+    inline void Set_Aiming_Priority(Enum_Manifold_Aiming_Priority __Aiming_Priority);
+
+    /**
+     * @brief 设定速度vx
+     *
+     * @deprecated **协议缺口**：新协议里没有底盘速度字段，视觉端的反陀螺
+     *             现在拿不到底盘角速度。要用得往 protocol.yaml 的
+     *             ec_to_vision 里加字段（见 Manifold/README.md 的"协议缺口"一节）。
+     *             这里只把值存下来，不发送。
+     */
+    inline void Set_Velocity_X(float __Velocity_X);
+
+    /**
+     * @brief 设定速度vy
+     *
+     * @deprecated 同 Set_Velocity_X()，协议缺口，值不会发出去。
+     */
+    inline void Set_Velocity_Y(float __Velocity_Y);
+
+    /**
+     * @brief 设定敌方颜色
+     *
+     * @deprecated 新协议没这个字段（视觉端从配置读），值不会发出去。
+     */
+    inline void Set_Enemy_Color(Enum_Manifold_Enemy_Color __Enemy_Color);
+
+    /**
+     * @brief 设定当前云台角度
+     *
+     * @deprecated 旧协议用"当前角 + 增量"算绝对角，新协议直接给绝对角，
+     *             不需要了。这里保留空实现。
+     */
+    inline void Set_Now_Gimbal_Yaw(float __Now_Gimbal_Yaw);
+
+    /**
+     * @brief 设定当前云台角度
+     *
+     * @deprecated 同 Set_Now_Gimbal_Yaw()。
+     */
+    inline void Set_Now_Gimbal_Pitch(float __Now_Gimbal_Pitch);
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  中断回调（由上层 / main.cpp 挂接）
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
+     * @brief UART 接收回调（收到一段字节就调一次，可能是半帧）
+     *
+     * @param Rx_Data 收到的数据
+     * @param Length  长度
+     */
+    void UART_RxCpltCallback(uint8_t *Rx_Data, uint16_t Length);
+
+    /**
+     * @brief 1 秒定时：判断视觉是否还活着，掉了就重初始化 UART
+     */
+    void TIM_1000ms_Alive_PeriodElapsedCallback();
+
+    /**
+     * @brief 10ms 定时：按周期把电控的数据（cmd 2）发给视觉
+     */
+    void TIM_10ms_Send_PeriodElapsedCallback();
+
+protected:
+    // 初始化相关常量
+
+    // 绑定的UART
+    Struct_UART_Manage_Object *UART_Manage_Object = nullptr;
+    // 数据包头标（保留字段，新协议固定 0xA5，不使用）
+    uint16_t Frame_Header = 0xcdab;
+
+    // 常量
+
+    // 内部变量
+
+    // ── 接收 ──
+    // 跨中断拼接用的字节缓冲
+    uint8_t Rx_Buffer[MANIFOLD_RX_BUFFER_SIZE];
+    uint16_t Rx_Buffer_Length = 0;
+    // 视觉 → 电控（cmd 1）
+    Struct_RM_VisionToEc Vision_Data;
+    // 操作手提示（cmd 3）
+    Struct_RM_AssistToEc Assist_Data;
+    // 收到的 cmd 1 的协议版本
+    uint8_t Vision_Ver = 0;
+    // 收到的 cmd 3 的协议版本
+    uint8_t Assist_Ver = 0;
+    // 上一个 cmd 1 的 seq（用来算丢包）
+    uint16_t Vision_Seq_Previous = 0;
+    bool Vision_Seq_Valid = false;
+
+    // ── 统计 ──
+    uint32_t Rx_Frame_Count = 0;
+    uint32_t Tx_Frame_Count = 0;
+    uint32_t Crc_Error_Count = 0;
+    uint32_t Resync_Count = 0;
+    uint32_t Lost_Frame_Count = 0;
+    uint32_t Length_Mismatch_Count = 0;
+    uint32_t Tx_Skipped_Count = 0;
+    uint32_t Vision_Frame_Count = 0;
+    uint32_t Assist_Frame_Count = 0;
+    uint32_t Last_Rx_Tick = 0;
+    uint32_t Last_Vision_Tick = 0;
+    uint32_t Last_Assist_Tick = 0;
+    // 上一秒的收帧计数（用来判断链路还活着没有）
+    uint32_t Pre_Rx_Frame_Count = 0;
+
+    // ── 发送 ──
+    // 电控 → 视觉（cmd 2）
+    Struct_RM_EcToVision Ec_Data;
+    // 发送周期（毫秒），默认 20 ms = 50 Hz
+    uint16_t Tx_Interval_Ms = 20;
+    // 下次允许发送的时刻（HAL tick）
+    uint32_t Next_Tx_Tick = 0;
+    // 是否已经发过（用来判断"第一次调用"）
+    bool Tx_Started = false;
+
+    // ── 配置 ──
+    // 视觉输出模式（位置环 / 速度环）
+    Enum_Manifold_Output_Mode Output_Mode = Manifold_Output_Mode_POSITION;
+    // 旧接口保留的设置
+    Enum_Manifold_Enemy_Color Enemy_Color = Manifold_Enemy_Color_RED;
+    Enum_Manifold_Aiming_Priority Aiming_Priority = Manifold_Aiming_Priority_ARMOR;
+    float Velocity_X = 0.0f;
+    float Velocity_Y = 0.0f;
+    float Now_Gimbal_Yaw = 0.0f;
+    float Now_Gimbal_Pitch = 0.0f;
+
+    // 视觉Manifold状态
+    Enum_Manifold_Status Manifold_Status = Manifold_Status_DISABLE;
+
+    // 读写变量
+
+    // 内部函数
+
+    /**
+     * @brief 从接收缓冲里拆出所有完整帧
+     */
+    void Parse_Frames();
+
+    /**
+     * @brief 处理一帧
+     *
+     * @param cmd     命令字
+     * @param ver     协议版本
+     * @param payload 载荷
+     * @param length  载荷长度
+     */
+    void Handle_Frame(uint8_t cmd, uint8_t ver, const uint8_t *payload, uint16_t length);
+
+    /**
+     * @brief 从 from 开始，找下一个能解出**完整且 CRC 通过**的帧的位置
+     *
+     * @param from    起始位置
+     * @param out_pos 找到时写入帧的起始位置
+     * @return true = 找到了
+     */
+    bool Find_Next_Valid_Frame(uint16_t from, uint16_t *out_pos);
+};
+
+/* Exported variables --------------------------------------------------------*/
+
+/* Exported function declarations --------------------------------------------*/
+
+/**
+ * @brief 获取Manifold在线状态
+ *
+ * @return Enum_Manifold_Status Manifold在线状态
+ */
+inline Enum_Manifold_Status Class_Manifold::Get_Status()
+{
+    return (Manifold_Status);
+}
+
+/**
+ * @brief 收到过的有效帧总数
+ */
+inline uint32_t Class_Manifold::Get_Rx_Frame_Count()
+{
+    return (Rx_Frame_Count);
+}
+
+/**
+ * @brief 发出去的帧总数
+ */
+inline uint32_t Class_Manifold::Get_Tx_Frame_Count()
+{
+    return (Tx_Frame_Count);
+}
+
+/**
+ * @brief CRC 校验失败的帧数
+ */
+inline uint32_t Class_Manifold::Get_Crc_Error_Count()
+{
+    return (Crc_Error_Count);
+}
+
+/**
+ * @brief 重同步次数
+ */
+inline uint32_t Class_Manifold::Get_Resync_Count()
+{
+    return (Resync_Count);
+}
+
+/**
+ * @brief 视觉帧丢包数
+ */
+inline uint32_t Class_Manifold::Get_Lost_Frame_Count()
+{
+    return (Lost_Frame_Count);
+}
+
+/**
+ * @brief 载荷长度和预期不符的次数
+ */
+inline uint32_t Class_Manifold::Get_Length_Mismatch_Count()
+{
+    return (Length_Mismatch_Count);
+}
+
+/**
+ * @brief 因为 UART 忙而没能发出去的帧数
+ */
+inline uint32_t Class_Manifold::Get_Tx_Skipped_Count()
+{
+    return (Tx_Skipped_Count);
+}
+
+/**
+ * @brief 最近一次收到有效帧的时刻
+ */
+inline uint32_t Class_Manifold::Get_Last_Rx_Tick()
+{
+    return (Last_Rx_Tick);
+}
+
+/**
+ * @brief 设置发送周期
+ */
+inline void Class_Manifold::Set_Tx_Interval_Ms(uint16_t __ms)
+{
+    Tx_Interval_Ms = __ms;
+}
+
+/**
+ * @brief 获取发送周期
+ */
+inline uint16_t Class_Manifold::Get_Tx_Interval_Ms()
+{
+    return (Tx_Interval_Ms);
+}
+
+/**
+ * @brief 云台偏航指令（度）
+ */
+inline float Class_Manifold::Get_Vision_Yaw_Command()
+{
+    return (Vision_Data.yaw_deg);
+}
+
+/**
+ * @brief 云台俯仰指令（度）
+ */
+inline float Class_Manifold::Get_Vision_Pitch_Command()
+{
+    return (Vision_Data.pitch_deg);
+}
+
+/**
+ * @brief 云台偏航角速度指令（度/秒）
+ */
+inline float Class_Manifold::Get_Vision_Yaw_Rate_Command()
+{
+    return (Vision_Data.yaw_rate_deg_s);
+}
+
+/**
+ * @brief 云台俯仰角速度指令（度/秒）
+ */
+inline float Class_Manifold::Get_Vision_Pitch_Rate_Command()
+{
+    return (Vision_Data.pitch_rate_deg_s);
+}
+
+/**
+ * @brief 到目标板心的水平距离（米）
+ */
+inline float Class_Manifold::Get_Vision_Target_Distance()
+{
+    return (Vision_Data.distance);
+}
+
+/**
+ * @brief 目标角速度估计（度/秒）
+ */
+inline float Class_Manifold::Get_Vision_Target_Omega()
+{
+    return (Vision_Data.omega_deg_s);
+}
+
+/**
+ * @brief 是否有效目标
+ */
+inline uint8_t Class_Manifold::Get_Vision_Target_Valid()
+{
+    return (Vision_Data.valid);
+}
+
+/**
+ * @brief 视觉建议档位
+ */
+inline uint8_t Class_Manifold::Get_Vision_Mode()
+{
+    return (Vision_Data.mode);
+}
+
+/**
+ * @brief 目标板编号
+ */
+inline uint8_t Class_Manifold::Get_Vision_Target_ID()
+{
+    return (Vision_Data.target_id);
+}
+
+/**
+ * @brief 状态位
+ */
+inline uint8_t Class_Manifold::Get_Vision_Target_Flags()
+{
+    return (Vision_Data.flags);
+}
+
+/**
+ * @brief 视觉帧序号
+ */
+inline uint16_t Class_Manifold::Get_Vision_Seq()
+{
+    return (Vision_Data.seq);
+}
+
+/**
+ * @brief 视觉给的开火许可（1 = 几何上现在可以打）
+ */
+inline uint8_t Class_Manifold::Get_Vision_Fire_Ready()
+{
+    return (Vision_Data.fire_ready);
+}
+
+/**
+ * @brief 视觉侧时间戳
+ */
+inline uint32_t Class_Manifold::Get_Vision_Timestamp()
+{
+    return (Vision_Data.ts_ms);
+}
+
+/**
+ * @brief 最近一次收到 cmd 1 的时刻
+ */
+inline uint32_t Class_Manifold::Get_Vision_Last_Tick()
+{
+    return (Last_Vision_Tick);
+}
+
+/**
+ * @brief 取一份视觉指令的快照（在关中断的短临界区里整体拷贝）
+ */
+inline void Class_Manifold::Get_Vision_Snapshot(Struct_RM_VisionToEc *out)
+{
+    if (out == nullptr)
+    {
+        return;
+    }
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+    *out = Vision_Data;
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+}
+
+/**
+ * @brief 收到的 cmd 1 的协议版本号
+ */
+inline uint8_t Class_Manifold::Get_Vision_Version()
+{
+    return (Vision_Ver);
+}
+
+/**
+ * @brief 收到的 cmd 3 的协议版本号
+ */
+inline uint8_t Class_Manifold::Get_Assist_Version()
+{
+    return (Assist_Ver);
+}
+
+/**
+ * @brief 提示帧是否有效
+ */
+inline uint8_t Class_Manifold::Get_Assist_Valid()
+{
+    return (Assist_Data.valid);
+}
+
+/**
+ * @brief 提示帧目标板编号
+ */
+inline uint8_t Class_Manifold::Get_Assist_Target_ID()
+{
+    return (Assist_Data.target_id);
+}
+
+/**
+ * @brief 提示帧目标距离
+ */
+inline float Class_Manifold::Get_Assist_Distance()
+{
+    return (Assist_Data.dist_m);
+}
+
+/**
+ * @brief 绿环像素 x
+ */
+inline float Class_Manifold::Get_Assist_Aim_Px_X()
+{
+    return (Assist_Data.aim_px_x);
+}
+
+/**
+ * @brief 绿环像素 y
+ */
+inline float Class_Manifold::Get_Assist_Aim_Px_Y()
+{
+    return (Assist_Data.aim_px_y);
+}
+
+/**
+ * @brief 十字像素 x
+ */
+inline float Class_Manifold::Get_Assist_Drop_Px_X()
+{
+    return (Assist_Data.drop_px_x);
+}
+
+/**
+ * @brief 十字像素 y
+ */
+inline float Class_Manifold::Get_Assist_Drop_Px_Y()
+{
+    return (Assist_Data.drop_px_y);
+}
+
+/**
+ * @brief 预测命中点像素 x
+ */
+inline float Class_Manifold::Get_Assist_Target_Px_X()
+{
+    return (Assist_Data.target_px_x);
+}
+
+/**
+ * @brief 预测命中点像素 y
+ */
+inline float Class_Manifold::Get_Assist_Target_Px_Y()
+{
+    return (Assist_Data.target_px_y);
+}
+
+/**
+ * @brief 图像宽度
+ */
+inline uint16_t Class_Manifold::Get_Assist_Image_Width()
+{
+    return (Assist_Data.img_w);
+}
+
+/**
+ * @brief 图像高度
+ */
+inline uint16_t Class_Manifold::Get_Assist_Image_Height()
+{
+    return (Assist_Data.img_h);
+}
+
+/**
+ * @brief 弹丸飞行时间
+ */
+inline float Class_Manifold::Get_Assist_Flight_Time()
+{
+    return (Assist_Data.flight_ms);
+}
+
+/**
+ * @brief 提示帧里的当前云台偏航
+ */
+inline float Class_Manifold::Get_Assist_Yaw()
+{
+    return (Assist_Data.yaw_deg);
+}
+
+/**
+ * @brief 提示帧里的当前云台俯仰
+ */
+inline float Class_Manifold::Get_Assist_Pitch()
+{
+    return (Assist_Data.pitch_deg);
+}
+
+/**
+ * @brief 像素坐标所属的相机坐标系
+ */
+inline uint8_t Class_Manifold::Get_Assist_Px_Frame()
+{
+    return (Assist_Data.px_frame);
+}
+
+/**
+ * @brief 提示帧序号
+ */
+inline uint16_t Class_Manifold::Get_Assist_Seq()
+{
+    return (Assist_Data.seq);
+}
+
+/**
+ * @brief 提示帧时间戳
+ */
+inline uint32_t Class_Manifold::Get_Assist_Timestamp()
+{
+    return (Assist_Data.ts_ms);
+}
+
+/**
+ * @brief 最近一次收到 cmd 3 的时刻
+ */
+inline uint32_t Class_Manifold::Get_Assist_Last_Tick()
+{
+    return (Last_Assist_Tick);
+}
+
+/**
+ * @brief 设定视觉输出模式
+ */
+inline void Class_Manifold::Set_Output_Mode(Enum_Manifold_Output_Mode __mode)
+{
+    Output_Mode = __mode;
+}
+
+/**
+ * @brief 获取视觉输出模式
+ */
+inline Enum_Manifold_Output_Mode Class_Manifold::Get_Output_Mode()
+{
+    return (Output_Mode);
+}
+
+/**
+ * @brief 云台偏航指令（按当前输出模式取）
+ */
+inline float Class_Manifold::Get_Gimbal_Yaw_Command()
+{
+    if (Output_Mode == Manifold_Output_Mode_VELOCITY)
+    {
+        return (Vision_Data.yaw_rate_deg_s);
+    }
+    return (Vision_Data.yaw_deg);
+}
+
+/**
+ * @brief 云台俯仰指令（按当前输出模式取）
+ */
+inline float Class_Manifold::Get_Gimbal_Pitch_Command()
+{
+    if (Output_Mode == Manifold_Output_Mode_VELOCITY)
+    {
+        return (Vision_Data.pitch_rate_deg_s);
+    }
+    return (Vision_Data.pitch_deg);
+}
+
+/**
+ * @brief 设定实测弹丸初速
+ */
+inline void Class_Manifold::Set_Bullet_Speed(float __v0)
+{
+    Ec_Data.v0 = __v0;
+}
+
+/**
+ * @brief 设定拨弹机构就绪标志
+ */
+inline void Class_Manifold::Set_Dial_Ready(uint8_t __dial_ready)
+{
+    Ec_Data.dial_ready = __dial_ready;
+}
+
+/**
+ * @brief 设定档位
+ */
+inline void Class_Manifold::Set_Mode(uint8_t __mode)
+{
+    Ec_Data.mode = __mode;
+}
+
+/**
+ * @brief 设定累计发射数
+ */
+inline void Class_Manifold::Set_Shoot_Count(uint16_t __shoot_count)
+{
+    Ec_Data.shoot_count = __shoot_count;
+}
+
+/**
+ * @brief 设定云台真实偏航角
+ */
+inline void Class_Manifold::Set_Gun_Yaw(float __deg)
+{
+    Ec_Data.gun_yaw_deg = __deg;
+}
+
+/**
+ * @brief 设定云台真实俯仰角
+ */
+inline void Class_Manifold::Set_Gun_Pitch(float __deg)
+{
+    Ec_Data.gun_pitch_deg = __deg;
+}
+
+/**
+ * @brief 设定底盘自转角速度（度/秒）
+ */
+inline void Class_Manifold::Set_Chassis_Yaw_Rate(float __deg_per_s)
+{
+    Ec_Data.chassis_yaw_rate_deg_s = __deg_per_s;
+}
+
+/**
+ * @brief 设定相机平动速度（相机系的 x 分量，米/秒）
+ */
+inline void Class_Manifold::Set_Chassis_Velocity_X(float __vx)
+{
+    Ec_Data.chassis_vx = __vx;
+}
+
+/**
+ * @brief 设定相机平动速度（相机系的 y 分量，米/秒）
+ */
+inline void Class_Manifold::Set_Chassis_Velocity_Y(float __vy)
+{
+    Ec_Data.chassis_vy = __vy;
+}
+
+/**
+ * @brief 设定相机平动速度（相机系的 z 分量，米/秒）
+ */
+inline void Class_Manifold::Set_Chassis_Velocity_Z(float __vz)
+{
+    Ec_Data.chassis_vz = __vz;
+}
+
+/**
+ * @brief 设定摩擦轮实测角速度（弧度/秒）
+ */
+inline void Class_Manifold::Set_Friction_Omega(float __rad_per_s)
+{
+    Ec_Data.friction_omega_rad_s = __rad_per_s;
+}
+
+/**
+ * @brief 获取发射状态
+ *
+ * @deprecated 退化成返回 valid
+ */
+inline uint8_t Class_Manifold::Get_Shoot_Flag()
+{
+    return (Vision_Data.valid);
+}
+
+/**
+ * @brief 获取云台Pitch角度增量
+ *
+ * @deprecated 恒返回 0
+ */
+inline float Class_Manifold::Get_Gimbal_Pitch_Angle_Increment()
+{
+    return (0.0f);
+}
+
+/**
+ * @brief 获取云台Yaw角度增量
+ *
+ * @deprecated 恒返回 0
+ */
+inline float Class_Manifold::Get_Gimbal_Yaw_Angle_Increment()
+{
+    return (0.0f);
+}
+
+/**
+ * @brief 获取云台Pitch角速度前馈
+ *
+ * @deprecated 恒返回 0
+ */
+inline float Class_Manifold::Get_Gimbal_Pitch_Omega_FeedForward()
+{
+    return (0.0f);
+}
+
+/**
+ * @brief 获取云台Yaw角速度前馈
+ *
+ * @deprecated 恒返回 0
+ */
+inline float Class_Manifold::Get_Gimbal_Yaw_Omega_FeedForward()
+{
+    return (0.0f);
+}
+
+/**
+ * @brief 获取瞄准的敌方机器人信息
+ *
+ * @deprecated 板号 → 旧枚举的翻译。翻译不出来的返回 UNKNOWN。
+ */
+inline Enum_Manifold_Enemy_ID Class_Manifold::Get_Enemy_ID()
+{
+    // ⚠ 视觉端给的是**装甲板编号**（1~5 数字板 / 6 大装甲 / 7 小装甲 / 255 无），
+    //   不是裁判系统的机器人 ID（1=英雄 2=工程 3/4/5=步兵 7=哨兵）。
+    //   两套编号不是一回事，这里只翻译有把握的：
+    //     · 步兵 3/4/5 号机器人的装甲板数字确实是 1/2/3 → 能翻译
+    //     · 其余各赛季编号约定有出入，不猜，返回 UNKNOWN
+    switch (Vision_Data.target_id)
+    {
+    case 0:
+    case 255:
+        return (Manifold_Enemy_ID_NONE_0);
+    case 1:
+        return (Manifold_Enemy_ID_INFANTRY_3);
+    case 2:
+        return (Manifold_Enemy_ID_INFANTRY_4);
+    case 3:
+        return (Manifold_Enemy_ID_INFANTRY_5);
+    default:
+        return (Manifold_Enemy_ID_UNKNOWN);
+    }
+}
+
+/**
+ * @brief 获取算法置信度
+ *
+ * @deprecated 恒返回 0
+ */
+inline uint16_t Class_Manifold::Get_Confidence_Level()
+{
+    return (0);
+}
+
+/**
+ * @brief 获取目标云台偏航角（弧度）
+ *
+ * @deprecated 新协议给的是绝对角，这里做 度→弧度 转换
+ */
+inline float Class_Manifold::Get_Target_Gimbal_Yaw()
+{
+    return (Vision_Data.yaw_deg * DEG_TO_RAD);
+}
+
+/**
+ * @brief 获取目标云台俯仰角（弧度）
+ *
+ * @deprecated 新协议给的是绝对角，这里做 度→弧度 转换
+ */
+inline float Class_Manifold::Get_Target_Gimbal_Pitch()
+{
+    return (Vision_Data.pitch_deg * DEG_TO_RAD);
+}
+
+/**
+ * @brief 获取敌方颜色
+ *
+ * @deprecated 返回 Set_Enemy_Color() 存下来的值
+ */
+inline Enum_Manifold_Enemy_Color Class_Manifold::Get_Enemy_Color()
+{
+    return (Enemy_Color);
+}
+
+/**
+ * @brief 设定自瞄算法优先级
+ *
+ * @deprecated 值不会发出去
+ */
+inline void Class_Manifold::Set_Aiming_Priority(Enum_Manifold_Aiming_Priority __Aiming_Priority)
+{
+    Aiming_Priority = __Aiming_Priority;
+}
+
+/**
+ * @brief 设定速度vx
+ *
+ * @deprecated 协议缺口，值不会发出去
+ */
+inline void Class_Manifold::Set_Velocity_X(float __Velocity_X)
+{
+    Velocity_X = __Velocity_X;
+}
+
+/**
+ * @brief 设定速度vy
+ *
+ * @deprecated 协议缺口，值不会发出去
+ */
+inline void Class_Manifold::Set_Velocity_Y(float __Velocity_Y)
+{
+    Velocity_Y = __Velocity_Y;
+}
+
+/**
+ * @brief 设定敌方颜色
+ *
+ * @deprecated 值不会发出去
+ */
+inline void Class_Manifold::Set_Enemy_Color(Enum_Manifold_Enemy_Color __Enemy_Color)
+{
+    Enemy_Color = __Enemy_Color;
+}
+
+/**
+ * @brief 设定当前云台角度
+ *
+ * @deprecated 空实现
+ */
+inline void Class_Manifold::Set_Now_Gimbal_Yaw(float __Now_Gimbal_Yaw)
+{
+    Now_Gimbal_Yaw = __Now_Gimbal_Yaw;
+}
+
+/**
+ * @brief 设定当前云台角度
+ *
+ * @deprecated 空实现
+ */
+inline void Class_Manifold::Set_Now_Gimbal_Pitch(float __Now_Gimbal_Pitch)
+{
+    Now_Gimbal_Pitch = __Now_Gimbal_Pitch;
+}
+
+#endif
+
+/************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

@@ -1,0 +1,591 @@
+/**
+ * @file crt_gimbal.cpp
+ * @author yssickjgd (1345578933@qq.com)
+ * @brief 云台电控
+ * @version 0.1
+ * @copyright USTC-RoboWalker (c) 2023
+ */
+
+/**
+ * @brief 云台陀螺仪对应关系
+ *
+ * x pitch
+ * z yaw
+ */
+
+/* 头文件包含 ---- */
+
+#include "crt_gimbal.h"
+
+// 俯仰轴重力前馈的实际下发值, A。
+volatile float Gimbal_Pitch_Gravity_FF = 0.0f;
+
+// pitch 的堵转标志, 0/1。
+// 1 = 电机有电流但角度 200 ms 内没变⇒ 顶住了（机械干涉 / 机构卡死）。
+volatile uint8_t Gimbal_Pitch_Stall_Flag = 0U;
+
+/* Private macros ------------------------------------------------------------*/
+
+/* 私有类型 ---- */
+
+/* 私有变量 ------ */
+
+/* Private function declarations ---------------------------------------------*/
+
+/* 函数原型声明 -- */
+
+/**
+ * @brief pitch 限位对速度前馈的修正
+ *
+ * 队友的实现里，限位只做了 `Math_Constrain(&Target_Pitch_Angle, Min, Max)`
+ * —— 那只是把目标角钳住。但摇杆角速度是作为速度前馈直接送进
+ */
+static float Gimbal_Pitch_Limit_Feedforward(float ff_sw, float sw_now,
+                                            float min_sw, float max_sw)
+{
+    if (ff_sw > 0.0f)
+    {
+        // 摇杆在往上推
+        const float d = max_sw - sw_now;  // 距上限还剩多少
+        if (d <= 0.0f)
+        {
+            // 已经越过上沿还在往上推 ⇒ 摇杆前馈归零。
+            return 0.0f;
+        }
+        // 离墙越近，允许的摇杆前馈越小。
+        // 斜率取有限值：sqrt 刹车曲线在墙处斜率无穷，
+        // 摇杆轻推时目标角在墙上下反复穿越，位置环被摇杆前馈和墙的回拉
+        // 来回掰，电机在限位处来回弹。
+        // 物理层面的刹车由总速度限幅（sqrt）负责，这里只管"别一下推太猛"。
+        {
+            const float v_max = GIMBAL_TEST_PITCH_LIMIT_FF_GAIN * d;
+            if (v_max < fabsf(ff_sw))
+            {
+                return v_max;
+            }
+        }
+    }
+    else if (ff_sw < 0.0f)
+    {
+        // 摇杆在往下推
+        const float d = sw_now - min_sw;  // 距下限还剩多少
+        if (d <= 0.0f)
+        {
+            // 与上沿对称
+            return 0.0f;
+        }
+        {
+            const float v_max = GIMBAL_TEST_PITCH_LIMIT_FF_GAIN * d;
+            if (v_max < fabsf(ff_sw))
+            {
+                return -v_max;
+            }
+        }
+    }
+    else
+    {
+        // 摇杆回中（ff_sw == 0）时不在这里回拉。
+    }
+    return ff_sw;
+}
+
+// pitch操作窗口与回正
+static bool  pitch_home_armed    = false;  // 正在回正
+static float pitch_home_target   = 0.0f;  // 回正过程中的绝对目标角（软件角）
+static float pitch_home_goal     = 0.0f;  // 回正目标角（软件角）
+static bool  pitch_home_just_end = false;  // 上一拍刚结束回正
+static uint16_t pitch_home_ticks  = 0U;  // 回正计时（超时保护）
+// 回正结束后的冷却计数（防止立刻重新武装）。
+static uint16_t pitch_home_cooldown = 0U;
+
+// pitch绝对角基准的两个参考量
+static float pitch_abs_acc_po = 0.0f;
+static float pitch_abs_raw_po = 0.0f;
+// "上电归位斜坡进行中"标志（跨文件共享）。
+// 1 = 交互层正在把目标角以斜坡带回水平。
+volatile uint8_t Gimbal_Pitch_Home_Ramp_Active = 0U;
+
+/**
+ * @brief 由单圈绝对编码器算出 pitch 的零点偏移
+ *
+ * 软件角 = -累加角 - Pitch_Angle_Offset
+ * 真实水平处的累加角 = 上电累加角 + d
+ */
+static float Gimbal_Pitch_Abs_Offset(float acc_now, float raw_now, float home_raw)
+{
+    (void)acc_now;
+    float d = home_raw - pitch_abs_raw_po;
+    while (d > PI)  { d -= 2.0f * PI; }
+    while (d < -PI) { d += 2.0f * PI; }
+    return (-(GIMBAL_TEST_PITCH_LEVEL_SOFTWARE + pitch_abs_acc_po + d));
+}
+
+/**
+ * @brief pitch 目标角管理：操作窗口 + 回正
+ *
+ * 核心思想：限位要管住目标角，而不是硬改目标角
+ */
+static float Gimbal_Pitch_Target_Manager(float commanded_target, float sw_now,
+                                         float stick_omega)
+{
+#if GIMBAL_TEST_PITCH_HOME_ENABLE
+    const float op_min  = GIMBAL_TEST_PITCH_OP_MIN_ANGLE;
+    const float op_max  = GIMBAL_TEST_PITCH_OP_MAX_ANGLE;
+    // 触发用回正迟滞带，不是限位余量：
+    const float rec_margin = GIMBAL_TEST_PITCH_RECOVER_MARGIN;
+
+    // 操作者一旦在推摇杆，回正立刻让位
+    const bool user_driving = (Math_Abs(stick_omega) > GIMBAL_TEST_STOP_BAND);
+    if (pitch_home_armed && user_driving)
+    {
+        pitch_home_armed    = false;
+        pitch_home_just_end = false;
+        pitch_home_ticks    = 0U;
+    }
+
+    const bool outside = (sw_now < (op_min - rec_margin)) ||
+                         (sw_now > (op_max + rec_margin));
+    float result = commanded_target;
+
+    // 归位斜坡期间：目标角归交互层斜坡管，回正状态机彻底退出。
+    // 带着上一拍的武装状态回来，会拿陈旧目标角把目标拽回去。
+    if (Gimbal_Pitch_Home_Ramp_Active != 0U)
+    {
+        pitch_home_armed    = false;
+        pitch_home_just_end = false;
+        pitch_home_ticks    = 0U;
+        pitch_home_target   = sw_now;
+        pitch_home_goal     = sw_now;
+        return commanded_target;
+    }
+
+    // 冷却期递减。
+    if (pitch_home_cooldown > 0U)
+    {
+        --pitch_home_cooldown;
+    }
+
+    if ((outside && !user_driving && (pitch_home_cooldown == 0U)) || pitch_home_armed)
+    {
+        if (!pitch_home_armed)
+        {
+            // 开始回正：目标角从当前实际角起步 => 目标角连续，绝不跳变。
+            pitch_home_armed  = true;
+            pitch_home_target = sw_now;
+            pitch_home_ticks  = 0U;
+            // 回正目标：命令目标落在操作窗口内就回它，否则回水平。
+            pitch_home_goal = ((commanded_target < op_min) || (commanded_target > op_max))
+                              ? GIMBAL_TEST_PITCH_HOME_ANGLE : commanded_target;
+        }
+
+        if (pitch_home_ticks < 0xFFFFU)
+        {
+            ++pitch_home_ticks;
+        }
+
+        // 目标角以分级速率斜坡逼近回正目标。
+        float d = pitch_home_goal - pitch_home_target;
+        const float ad = Math_Abs(d);
+        float rate = GIMBAL_TEST_PITCH_HOME_RATE;
+        if (ad < GIMBAL_TEST_PITCH_HOME_SLOW_BAND)
+        {
+            // 近目标：按比例减速，到位时速度接近 0 ⇒ 不过冲。
+            rate = GIMBAL_TEST_PITCH_HOME_RATE * (ad / GIMBAL_TEST_PITCH_HOME_SLOW_BAND);
+        }
+        else if (ad > GIMBAL_TEST_PITCH_HOME_FAST_BAND)
+        {
+            // 远目标：快速率。
+            rate = GIMBAL_TEST_PITCH_HOME_RECOVER_RATE;
+        }
+        float step = rate * 0.001f;
+        // 制动曲线：按剩余距离限制速率（v = sqrt(2*a*d)）。
+        const float v_brake = sqrtf(2.0f * GIMBAL_TEST_PITCH_LIMIT_DECEL * ad);
+        if ((v_brake * 0.001f) < step)
+        {
+            step = v_brake * 0.001f;
+        }
+        if (d > step)       { d = step; }
+        else if (d < -step) { d = -step; }
+        pitch_home_target += d;
+
+        // 所以"实际到位"用 2 倍死区；剩下的静差由位置环继续收敛。
+        const bool actual_arrived =
+            (Math_Abs(pitch_home_goal - sw_now) < (2.0f * GIMBAL_TEST_PITCH_HOME_BAND));
+
+        if (actual_arrived || (pitch_home_ticks > 5000U))
+        {
+            // 到位（或 5 s 超时兜底）：回正结束，之后不再自动回零。
+            pitch_home_target  = pitch_home_goal;
+            pitch_home_armed   = false;
+            pitch_home_just_end = true;
+            // 打断"冲出 → 回正 → 冲出另一端 → 再回正"的快速极限环。
+            pitch_home_cooldown = GIMBAL_TEST_PITCH_HOME_COOLDOWN_TICKS;
+        }
+        result = pitch_home_target;
+    }
+    else
+    {
+        // 不在回正中：命令目标硬钳到操作窗口内 —— 这就是那堵"墙"。
+        Math_Constrain(&commanded_target, op_min, op_max);
+        result = commanded_target;
+    }
+
+    return result;
+#else
+    (void)sw_now;
+    (void)stick_omega;
+    return commanded_target;
+#endif
+}
+
+/**
+ * @brief 墙的越界回拉—— 墙真正的执行器
+ *
+ * t=169.65~170.69：摇杆 0.00、前馈 0.000，但 pitchAng 冲到 1.987，
+ * 超出操作窗口上沿(1.721) 0.27 rad；操作窗口到机械上限(2.050) 只有 0.329 rad。
+ */
+static float Gimbal_Pitch_Wall_Recovery(float sw_now, float min_sw, float max_sw)
+{
+    // 墙 = 接近即预制动+越界即强回拉
+    float v = 0.0f;
+
+    if (sw_now > max_sw)
+    {
+        // 已经越上沿：回拉（朝内 = 软件负 = 低头）
+        v = -GIMBAL_TEST_PITCH_WALL_RECOVER_GAIN * (sw_now - max_sw);
+        if (v < -GIMBAL_TEST_PITCH_WALL_RECOVER_MAX)
+        {
+            v = -GIMBAL_TEST_PITCH_WALL_RECOVER_MAX;
+        }
+    }
+    else if (sw_now < min_sw)
+    {
+        // 已经越下沿：回拉（朝内 = 软件正 = 抬头）
+        v = -GIMBAL_TEST_PITCH_WALL_RECOVER_GAIN * (sw_now - min_sw);
+        if (v > GIMBAL_TEST_PITCH_WALL_RECOVER_MAX)
+        {
+            v = GIMBAL_TEST_PITCH_WALL_RECOVER_MAX;
+        }
+    }
+    // 撤销接近即预制动
+    return v;
+}
+
+/**
+ * @brief 墙的总速度限幅：把"按 decel 还刹得住"的速度上限下发给 pitch 电机
+ *
+ * t=90.12 ang=1.368 tgt=1.437 scmd=-2.556（摇杆推满，向上 2.56 rad/s）
+ * t=90.26 ang=1.679 tgt=1.721 scmd=-0.372（摇杆前馈已被清零）
+ */
+static void Gimbal_Pitch_Apply_Wall_Speed_Limit(
+    Class_Gimbal_Pitch_Motor_DJI_GM6020 &motor, float sw_now)
+{
+    // 抬头方向的上限（软件角域，正 = 抬头）
+    float v_up = GIMBAL_TEST_MAX_OMEGA_TOTAL;
+    // 低头方向的上限（软件角域，负 = 低头，这里存绝对值）
+    float v_dn = GIMBAL_TEST_MAX_OMEGA_TOTAL;
+
+    const float d_up = GIMBAL_TEST_PITCH_OP_MAX_ANGLE - sw_now;
+    if (d_up > 0.0f)
+    {
+        const float v = sqrtf(2.0f * GIMBAL_TEST_PITCH_LIMIT_DECEL * d_up);
+        if (v < v_up)
+        {
+            v_up = v;
+        }
+    }
+    const float d_dn = sw_now - GIMBAL_TEST_PITCH_OP_MIN_ANGLE;
+    if (d_dn > 0.0f)
+    {
+        const float v = sqrtf(2.0f * GIMBAL_TEST_PITCH_LIMIT_DECEL * d_dn);
+        if (v < v_dn)
+        {
+            v_dn = v;
+        }
+    }
+
+    // 电机域：正 = 低头、负 = 抬头（软件角取反）
+    motor.Set_Speed_Limit(-v_up, v_dn, 1U);
+}
+
+/**
+ * @brief 云台初始化
+ */
+void Class_Gimbal::Init()
+{
+    // yaw轴电机初始化
+
+    // PID初始化
+    // yaw 位置环只用比例。
+    Motor_Yaw.PID_Angle.Init(GIMBAL_TEST_ANGLE_KP, 0.0f, 0.0f, 0.0f,
+                              GIMBAL_TEST_ANGLE_OMEGA_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX);
+    // 速度环 = P 修正 + I。
+    Motor_Yaw.PID_Omega.Init(GIMBAL_TEST_YAW_SPEED_KP, GIMBAL_TEST_SPEED_KI, 0.0f, 0.0f,
+                             GIMBAL_TEST_SPEED_I_OUT_MAX, GIMBAL_TEST_YAW_SPEED_PID_OUT_MAX, 0.001f,
+                             0.0f, 0.0f, 0.0f, GIMBAL_TEST_SPEED_I_SEPARATE);
+    Motor_Yaw.PID_Omega.Set_Integral_Anti_Windup(true);
+    // GM6020 physical ID 5: feedback 0x209, 2023 current command group 0x2FE bytes 0-1.
+    // yaw 电调在 CAN1（与底盘同一条总线）；pitch 仍在 CAN2。
+    Motor_Yaw.Init(&hcan1, Motor_DJI_ID_0x209, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_YAW_CURRENT_MAX);
+
+    // pitch轴电机初始化
+
+    // PID初始化
+    Motor_Pitch.PID_Angle.Init(GIMBAL_TEST_ANGLE_KP, GIMBAL_TEST_ANGLE_KI, 0.0f, 0.0f,
+                               GIMBAL_TEST_ANGLE_I_OUT_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX);
+    // 位置环输出饱和时不再攒积分，避免归位结束后把云台甩出去。
+    Motor_Pitch.PID_Angle.Set_Integral_Anti_Windup(true);
+    // 同 Yaw, 速度环 = P 修正 + I。
+    Motor_Pitch.PID_Omega.Init(GIMBAL_TEST_PITCH_SPEED_KP, GIMBAL_TEST_SPEED_KI, 0.0f, 0.0f,
+                               GIMBAL_TEST_SPEED_I_OUT_MAX, GIMBAL_TEST_PITCH_SPEED_PID_OUT_MAX, 0.001f,
+                               0.0f, 0.0f, 0.0f, GIMBAL_TEST_SPEED_I_SEPARATE);
+    Motor_Pitch.PID_Omega.Set_Integral_Anti_Windup(true);
+    // GM6020 physical ID 6: feedback 0x20A, 2023 current command group 0x2FE bytes 2-3.
+    Motor_Pitch.Init(&hcan2, Motor_DJI_ID_0x20A, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_PITCH_CURRENT_MAX);
+}
+
+/**
+ * @brief TIM定时器中断定期检测电机是否存活
+ */
+void Class_Gimbal::TIM_100ms_Alive_PeriodElapsedCallback()
+{
+    Motor_Yaw.TIM_100ms_Alive_PeriodElapsedCallback();
+    Motor_Pitch.TIM_100ms_Alive_PeriodElapsedCallback();
+}
+
+/**
+ * @brief TIM定时器中断解算回调函数
+ */
+void Class_Gimbal::TIM_1ms_Resolution_PeriodElapsedCallback()
+{
+    Self_Resolution();
+}
+
+/**
+ * @brief TIM定时器中断解算回调函数
+ */
+void Class_Gimbal::TIM_1ms_Control_PeriodElapsedCallback()
+{
+    Output();
+
+    Motor_Yaw.TIM_Calculate_PeriodElapsedCallback();
+    Motor_Pitch.TIM_Calculate_PeriodElapsedCallback();
+}
+
+/**
+ * @brief 自身解算
+ */
+void Class_Gimbal::Self_Resolution()
+{
+    Now_Yaw_Angle = Motor_Yaw.Get_Now_Angle();
+
+    // ── yaw 车头基准 ─────────────────────────────────────────────
+    // 车头基准由 Posture 锁定：它要编码器就绪才敢锁。
+    if (Posture != nullptr)
+    {
+        Posture->Update_Heading_Sample(
+            Now_Yaw_Angle,
+            Motor_Yaw.Get_Single_Turn_Angle(),
+            ((Motor_Yaw.Get_Status() == Motor_DJI_Status_ENABLE) &&
+             (Motor_Yaw.Get_Encoder_Ready() != 0U)) ? 1U : 0U);
+    }
+
+    // ── pitch 零点锁存 ─────────────────────────────────────────────
+    // 前提：编码器基准已建立。基准没建立时单圈绝对角是假的，
+    // 锁出来的零点永远错。
+    bool pitch_latched_now = false;
+    if (!Pitch_Angle_Offset_Locked &&
+        (Motor_Pitch.Get_Status() == Motor_DJI_Status_ENABLE) &&
+        (Motor_Pitch.Get_Encoder_Ready() != 0U))
+    {
+        // 零点基准有两种模式
+        pitch_abs_acc_po = Motor_Pitch.Get_Now_Angle();
+        pitch_abs_raw_po = Motor_Pitch.Get_Single_Turn_Angle();
+        if (GIMBAL_TEST_PITCH_ABS_HOME_RAW > 0.0f)
+        {
+            Pitch_Angle_Offset = Gimbal_Pitch_Abs_Offset(
+                pitch_abs_acc_po, pitch_abs_raw_po, GIMBAL_TEST_PITCH_ABS_HOME_RAW);
+        }
+        else
+        {
+            Pitch_Angle_Offset = -Motor_Pitch.Get_Now_Angle() - GIMBAL_TEST_PITCH_ZERO_OFFSET;
+        }
+        Pitch_Angle_Offset_Locked = true;
+        pitch_latched_now = true;
+    }
+
+    // pitch 轴角度：保持编码器累加角的连续域，不做 2π 归一化。
+    // 用带限角度：墙的回拉、窗口判定、重力前馈都必须看干净信号，
+    // 否则原始角度上的噪声会被回拉增益放大成假的速度需求。
+    Now_Pitch_Angle = -Motor_Pitch.Get_Now_Angle_Filtered() - Pitch_Angle_Offset;
+
+    if (pitch_latched_now)
+    {
+        // 软件角刚换域：位置环的目标与积分必须跟着换域。
+        // 不同步的话，锁存那一拍位置误差凭空多出一个零偏（实测约 1 rad），
+        // 位置环满电流把 pitch 顶在墙上 —— 表现就是"上电就转不动"。
+        Target_Pitch_Angle = Now_Pitch_Angle;
+        Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
+        Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+        // 回正状态机里也都是旧域的量，一起清掉。
+        pitch_home_armed    = false;
+        pitch_home_just_end = false;
+        pitch_home_ticks    = 0U;
+        pitch_home_cooldown = 0U;
+        pitch_home_target   = Now_Pitch_Angle;
+        pitch_home_goal     = Now_Pitch_Angle;
+    }
+}
+
+/**
+ * @brief 输出到电机
+ */
+void Class_Gimbal::Output()
+{
+    // pitch 堵转标志：直接取电机层那一套判据（有需求 + 转子没动 + 电流硬顶
+    // 持续够久），门槛与口径只在这里定义一次。
+    Gimbal_Pitch_Stall_Flag = Motor_Pitch.Get_Stuck_Flag();
+
+    // 不再因为模式切换就丢掉位置基准。
+
+    // 失能保持的锁存标志。
+    static bool gimbal_disable_hold_latched = false;
+    if (Gimbal_Control_Type != Gimbal_Control_Type_DISABLE)
+    {
+        gimbal_disable_hold_latched = false;
+    }
+
+    if (Gimbal_Control_Type == Gimbal_Control_Type_DISABLE)
+    {
+        // 失能时位置保持而不是"零电流自由滑行"。
+        Motor_Yaw.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+        Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+
+        // 失能时锁存一次当前角做位置保持。
+        if (!gimbal_disable_hold_latched)
+        {
+            gimbal_disable_hold_latched = true;
+            Motor_Yaw.Set_Target_Angle(Motor_Yaw.Get_Now_Angle());
+            Motor_Pitch.Set_Target_Angle(Motor_Pitch.Get_Now_Angle());
+
+            Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+            Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
+            Motor_Yaw.PID_Current.Set_Integral_Error(0.0f);
+            Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
+            Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+            Motor_Pitch.PID_Current.Set_Integral_Error(0.0f);
+        }
+
+        Motor_Yaw.Set_Target_Current(0.0f);
+        Motor_Yaw.Set_Target_Omega(0.0f);
+        Motor_Yaw.Set_Feedforward_Omega(0.0f);
+        Motor_Yaw.Set_Feedforward_Current(0.0f);
+        Motor_Pitch.Set_Target_Current(0.0f);
+        Motor_Pitch.Set_Target_Omega(0.0f);
+        Motor_Pitch.Set_Feedforward_Omega(0.0f);
+        // 失能时保留重力前馈：
+        {
+            float gravity_ff = GIMBAL_TEST_PITCH_GRAVITY_FF_SIGN * GIMBAL_TEST_PITCH_GRAVITY_FF *
+                              arm_sin_f32(Now_Pitch_Angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
+            Math_Constrain(&gravity_ff, -GIMBAL_TEST_PITCH_GRAVITY_FF_MAX,
+                           GIMBAL_TEST_PITCH_GRAVITY_FF_MAX);
+            Motor_Pitch.Set_Feedforward_Current(gravity_ff);
+        }
+    }
+    else if ((Gimbal_Control_Type == Gimbal_Control_Type_ANGLE) ||
+             (Gimbal_Control_Type == Gimbal_Control_Type_OMEGA))
+    {
+        // pitch 永远位控；yaw 按控制类型走位控或速控。
+        const bool yaw_speed_only =
+            (Gimbal_Control_Type == Gimbal_Control_Type_OMEGA);
+        Motor_Yaw.Set_Control_Method(yaw_speed_only ? Motor_DJI_Control_Method_OMEGA
+                                                    : Motor_DJI_Control_Method_ANGLE);
+        Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+
+        // ⚠ 这里不能调 _Motor_Nearest_Transposition()。
+        {
+            // 零点没锁存前软件角没有物理意义，一律不动目标。
+            if (Pitch_Angle_Offset_Locked)
+            {
+                if (pitch_home_just_end)
+                {
+                    // 下一拍才交回命令目标 => 目标角连续。
+                    pitch_home_just_end = false;
+                    Target_Pitch_Angle = pitch_home_goal;
+                }
+                Target_Pitch_Angle = Gimbal_Pitch_Target_Manager(Target_Pitch_Angle,
+                                                                 Now_Pitch_Angle,
+                                                                 Target_Pitch_Omega);
+            }
+            const float lim_margin = GIMBAL_TEST_PITCH_LIMIT_MARGIN;
+            const bool over_max = (Now_Pitch_Angle >
+                                   (GIMBAL_TEST_PITCH_OP_MAX_ANGLE + lim_margin));
+            const bool over_min = (Now_Pitch_Angle <
+                                   (GIMBAL_TEST_PITCH_OP_MIN_ANGLE - lim_margin));
+            // 归位斜坡期间不清积分：
+            if ((over_max || over_min) && (Gimbal_Pitch_Home_Ramp_Active == 0U))
+            {
+                // (1) 清零位置环积分 —— 消除"历史错误方向"的累积
+                Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
+                Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+            }
+            // 机械防撞窗口兜底（操作窗口 ⊂ 机械窗口，平时不生效）。
+            Math_Constrain(&Target_Pitch_Angle, Min_Pitch_Angle, Max_Pitch_Angle);
+        }
+
+
+        if (yaw_speed_only)
+        {
+            // 速控：摇杆角速度直接进速度环，没有位置环。
+            Motor_Yaw.Set_Target_Omega(Target_Yaw_Omega);
+            Motor_Yaw.Set_Feedforward_Omega(0.0f);
+            // 位置环不在跑，积分必须清掉，否则切回位控时会顶一下。
+            Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+        }
+        else
+        {
+            Motor_Yaw.Set_Target_Angle(Target_Yaw_Angle);
+            // ── 摇杆速度前馈 ────────────────────────────────────────
+            Motor_Yaw.Set_Feedforward_Omega(Target_Yaw_Omega);
+        }
+        Motor_Pitch.Set_Target_Angle(-(Target_Pitch_Angle + Pitch_Angle_Offset));
+        // ── pitch 限位作用在速度前馈上────────────
+        {
+            // 回拉项与摇杆无关，任何时候都加：
+            const float pitch_ff_sw = (pitch_home_armed
+                ? 0.0f
+                : Gimbal_Pitch_Limit_Feedforward(
+                    Target_Pitch_Omega, Now_Pitch_Angle,
+                    GIMBAL_TEST_PITCH_OP_MIN_ANGLE, GIMBAL_TEST_PITCH_OP_MAX_ANGLE))
+                // 归位斜坡期间墙的回拉不叠加：斜坡本身就在把云台拉回窗口内，
+                // 两项同向相加会把起步速度顶到斜坡速率的两三倍。
+                + ((Gimbal_Pitch_Home_Ramp_Active != 0U)
+                    ? 0.0f
+                    : Gimbal_Pitch_Wall_Recovery(Now_Pitch_Angle,
+                        GIMBAL_TEST_PITCH_OP_MIN_ANGLE, GIMBAL_TEST_PITCH_OP_MAX_ANGLE));
+            // Pitch 的编码器正方向与软件正方向相反 ⇒ 取反。
+            // 归位斜坡的速率也并进来：位置环是纯 P，不给速率前馈就跟不住
+            // 匀速斜坡，斜坡末尾会剩一段位置误差顶着转子慢慢磨。
+            Motor_Pitch.Set_Feedforward_Omega(-(pitch_ff_sw + Pitch_Home_Ramp_Rate));
+            // 墙的总速度限幅（位置环输出 + 摇杆前馈 一起限幅）
+            Gimbal_Pitch_Apply_Wall_Speed_Limit(Motor_Pitch, Now_Pitch_Angle);
+        }
+        Motor_Yaw.Set_Feedforward_Current(0.0f);
+
+        // ── 俯仰轴重力补偿 ───────────────────────────────────────────
+        {
+            // 模型加零点偏置：
+            // I = SIGN * K * sin(软件角 + OFFSET)
+            float gravity_ff = GIMBAL_TEST_PITCH_GRAVITY_FF_SIGN * GIMBAL_TEST_PITCH_GRAVITY_FF *
+                              arm_sin_f32(Now_Pitch_Angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
+            Math_Constrain(&gravity_ff, -GIMBAL_TEST_PITCH_GRAVITY_FF_MAX,
+                           GIMBAL_TEST_PITCH_GRAVITY_FF_MAX);
+            Motor_Pitch.Set_Feedforward_Current(gravity_ff);
+            Gimbal_Pitch_Gravity_FF = gravity_ff;
+        }
+    }
+
+
+}
+
+/************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

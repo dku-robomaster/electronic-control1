@@ -1,0 +1,1607 @@
+/**
+ * @file crt_gimbal_motor.cpp
+ * @author yssickjgd (1345578933@qq.com)
+ * @brief 云台电机
+ * @version 0.1
+ * @copyright USTC-RoboWalker (c) 2024
+ */
+
+/* 头文件包含 ---- */
+
+#include "crt_gimbal_motor.h"
+#include "crt_gimbal_trace.h"
+
+// TIM2 的 1 ms 中断里跑着 gimbal + launcher + chassis 的
+volatile uint32_t Gimbal_Ctrl_Tick_Count = 0U;
+volatile uint32_t Gimbal_Ctrl_Last_Tick = 0U;
+
+// ── 内环不再按 GIMBAL_MECHANISM_READY 分叉 ────────────────────────
+/**
+ * @brief 力矩源语义下的速度目标处理
+ *
+ * 认定 0x2FE 是速度源，据此做了两件事，全部推翻：
+ */
+float Gimbal_Torque_Source_Target(float speed_target, float now_omega, Class_PID &pid)
+{
+    (void)now_omega;
+    if (Math_Abs(speed_target) < GIMBAL_TEST_STOP_BAND)
+    {
+        speed_target = 0.0f;
+    }
+    if (speed_target == 0.0f)
+    {
+        // 目标为 0 时必须清积分，残留积分会让电机在零点附近被推着走。
+        pid.Set_Integral_Error(0.0f);
+    }
+    return speed_target;
+}
+
+// yaw 轴的振荡检测结果：频率(Hz) 与角度摆幅(rad)。0 = 未检出振荡。
+volatile float Gimbal_Yaw_Osc_Frequency = 0.0f;
+volatile float Gimbal_Yaw_Osc_Amplitude = 0.0f;
+// pitch 轴的振荡检测结果：频率(Hz) 与角度摆幅(rad)。0 = 未检出振荡。
+volatile float Gimbal_Pitch_Osc_Frequency = 0.0f;
+volatile float Gimbal_Pitch_Osc_Amplitude = 0.0f;
+
+namespace
+{
+float Gimbal_Test_Slew_Current(float target_current, float &limited_current)
+{
+    const float max_step = GIMBAL_TEST_CURRENT_SLEW_RATE * 0.001f;
+    const float delta = target_current - limited_current;
+    if (delta > max_step)
+    {
+        limited_current += max_step;
+    }
+    else if (delta < -max_step)
+    {
+        limited_current -= max_step;
+    }
+    else
+    {
+        limited_current = target_current;
+    }
+    return limited_current;
+}
+
+
+
+/**
+ * @brief 速度环电流前馈
+ *
+ * 力矩源（0x2FE = 电流指令）语义下，电机在滚动状态下稳在 w_ref 上需要的
+ * 电流是反电动势拖曳曲线：
+ */
+float Gimbal_Speed_Current_Feedforward(float omega_ref,
+                                       float ff_base, float ff_slope)
+{
+    // 前馈 = 指令侧速度处的拖曳曲线
+    const float u = omega_ref / GIMBAL_TEST_SPEED_FF_SMOOTH_OMEGA;
+    const float soft_sign = u / (1.0f + Math_Abs(u));
+    return ff_slope * omega_ref + ff_base * soft_sign;
+}
+
+/**
+ * @brief 编码器速度估计（破断判据专用）
+ *
+ * 实测:
+ * 编码器说转子 |v| < 0.05 rad/s（基本没动）的帧里,
+ */
+float Gimbal_Encoder_Omega_Window(float now_angle, float &ref_angle,
+                                  float &omega, int32_t &window_count,
+                                  uint8_t &valid, int32_t window_ticks)
+{
+    if (valid == 0U)
+    {
+        ref_angle = now_angle;
+        omega = 0.0f;
+        window_count = 0;
+        valid = 1U;
+        return 0.0f;
+    }
+
+    ++window_count;
+    if (window_count >= window_ticks)
+    {
+        const float delta = now_angle - ref_angle;
+        const float raw_omega = delta / ((float)window_ticks * 0.001f);
+        // 速度估计的加速度限幅
+        const float max_step = GIMBAL_TEST_ENCODER_OMEGA_ACCEL_LIMIT *
+                               ((float)window_ticks * 0.001f);
+        if (raw_omega > (omega + max_step))
+        {
+            omega = omega + max_step;
+        }
+        else if (raw_omega < (omega - max_step))
+        {
+            omega = omega - max_step;
+        }
+        else
+        {
+            omega = raw_omega;
+        }
+        ref_angle = now_angle;
+        window_count = 0;
+    }
+    return omega;
+}
+
+// 10 ms 窗口差分速度估计：破断 / 堵转 / 超速判据用。
+float Gimbal_Breakaway_Encoder_Omega(float now_angle, float &ref_angle,
+                                     float &omega, int32_t &window_count,
+                                     uint8_t &valid)
+{
+    return Gimbal_Encoder_Omega_Window(now_angle, ref_angle, omega, window_count,
+                                        valid, (int32_t)GIMBAL_TEST_BREAKAWAY_ENC_WINDOW_TICKS);
+}
+
+// 3 拍原始差分速度估计：只给诊断缓冲做对照，不进控制环。
+float Gimbal_Encoder_Omega_Window_Fast(float now_angle, float &ref_angle,
+                                       float &omega, int32_t &window_count,
+                                       uint8_t &valid, int32_t window_ticks)
+{
+    if (valid == 0U)
+    {
+        ref_angle = now_angle;
+        omega = 0.0f;
+        window_count = 0;
+        valid = 1U;
+        return 0.0f;
+    }
+
+    ++window_count;
+    if (window_count >= window_ticks)
+    {
+        const float delta = now_angle - ref_angle;
+        omega = delta / ((float)window_ticks * 0.001f);
+        ref_angle = now_angle;
+        window_count = 0;
+    }
+    return omega;
+}
+
+
+/**
+ * @brief 最小二乘滑窗速度估计
+ *
+ * 把窗口内 N 拍角度拟合成一条直线，斜率即角速度。
+ * 速度环反馈、松杆制动与振荡检测都用这一路。
+ */
+float Gimbal_Encoder_Omega_LSQ(float now_angle, float *ring, uint8_t &head,
+                               uint8_t &count, float &omega, uint8_t &valid,
+                               int32_t window_ticks)
+{
+    if (window_ticks < 2)
+    {
+        window_ticks = 2;
+    }
+    if (window_ticks > (int32_t)GIMBAL_TEST_SPEED_LSQ_MAX_TICKS)
+    {
+        window_ticks = (int32_t)GIMBAL_TEST_SPEED_LSQ_MAX_TICKS;
+    }
+
+    if (valid == 0U)
+    {
+        head = 0U;
+        count = 0U;
+        omega = 0.0f;
+        valid = 1U;
+    }
+
+    ring[head] = now_angle;
+    head = (uint8_t)((head + 1U) % (uint8_t)window_ticks);
+    if (count < (uint8_t)window_ticks)
+    {
+        ++count;
+    }
+
+    // 窗口没填满之前不给速度：样本太少时斜率没有意义。
+    if (count < (uint8_t)window_ticks)
+    {
+        omega = 0.0f;
+        return 0.0f;
+    }
+
+    const float tbar = ((float)window_ticks - 1.0f) * 0.5f;
+    float sum_y = 0.0f;
+    for (int32_t k = 0; k < window_ticks; ++k)
+    {
+        sum_y += ring[(uint8_t)((head + (uint8_t)k) % (uint8_t)window_ticks)];
+    }
+    const float mean_y = sum_y / (float)window_ticks;
+
+    float num = 0.0f;
+    float den = 0.0f;
+    for (int32_t k = 0; k < window_ticks; ++k)
+    {
+        const float tk = (float)k - tbar;
+        const float y = ring[(uint8_t)((head + (uint8_t)k) % (uint8_t)window_ticks)];
+        num += tk * (y - mean_y);
+        den += tk * tk;
+    }
+    omega = num / (den * 0.001f);
+    return omega;
+}
+
+/**
+ * @brief 零目标反向制动：操作者松杆后，给还在转的转子补一份纯阻尼力矩
+ *
+ * 速度取速度环的同一路估计；电流自己限幅，给 PID 和前馈留余量。
+ */
+float Gimbal_Zero_Target_Brake_Current(float stick_omega, float now_omega,
+                                       float gain, float max_current, float max_omega)
+{
+    if (gain <= 0.0f)
+    {
+        return 0.0f;
+    }
+    // 操作者还在推杆 => 绝不介入（不跟人抢云台）
+    if (Math_Abs(stick_omega) >= GIMBAL_TEST_STOP_BAND)
+    {
+        return 0.0f;
+    }
+    const float aw = Math_Abs(now_omega);
+    if (aw <= GIMBAL_TEST_STOP_BAND)
+    {
+        return 0.0f;
+    }
+    // 高速段不介入：那一段由速度环自己收。制动在这里只剩开关作用，
+    // 加上反馈延迟就成了自持极限环（松杆后嗡嗡震）。
+    if (aw > max_omega)
+    {
+        return 0.0f;
+    }
+    float mag = gain * (aw - GIMBAL_TEST_STOP_BAND);
+    // 制动自己有上限：别把总指令顶到电流权限上，截断会把阻尼变成开关。
+    if (mag > max_current)
+    {
+        mag = max_current;
+    }
+    return (now_omega > 0.0f) ? (-mag) : mag;
+}
+
+}
+
+/**
+ * @brief 静摩擦破断补偿：把"顶摩擦"的电流补到标定门槛
+ *
+ * 补偿量 = 门槛 - 当前顶摩擦的电流（不够才补），不是固定加一个值：
+ * 固定值在轻载轴上够、在带载轴上不够，两头都对不上。
+ * current_cmd 是速度环自己的电流（只用来顶摩擦），
+ * total_cmd 是含重力前馈的总指令（只用来判是不是真卡死）。
+ */
+float Gimbal_Stiction_Breakaway(float demand, float current_cmd, float total_cmd,
+                                 float omega_slow, float breakaway_threshold,
+                                 uint8_t &armed, uint16_t &arm_ticks,
+                                 uint8_t &inhibited, uint16_t &inhibit_ticks,
+                                 uint16_t &release_ticks, uint16_t &rearm_ticks,
+                                 uint8_t &fault)
+{
+    const bool has_demand = (Math_Abs(demand) > GIMBAL_TEST_BREAKAWAY_TRIGGER);
+    // 破断只在速度环真的有目标时才允许施加。
+    const bool speed_loop_active = (Math_Abs(demand) > GIMBAL_TEST_STOP_BAND);
+    if (!has_demand)
+    {
+        armed = 0U;
+        arm_ticks = 0U;
+        inhibited = 0U;
+        inhibit_ticks = 0U;
+        release_ticks = 0U;
+        rearm_ticks = 0U;
+        fault &= (uint8_t)(~GIMBAL_TEST_FAULT_BREAKAWAY_TIMEOUT);
+        return 0.0f;
+    }
+    if (inhibited != 0U)
+    {
+        // 超时锁存改成冷却后允许重试，不再锁到需求撤销为止。
+        ++inhibit_ticks;
+        if (inhibit_ticks >= (uint16_t)GIMBAL_TEST_BREAKAWAY_RETRY_COOLDOWN_TICKS)
+        {
+            inhibited = 0U;
+            inhibit_ticks = 0U;
+        }
+        return 0.0f;
+    }
+    if (armed == 0U)
+    {
+        // 撤除后的重新武装冷却：
+        if (rearm_ticks > 0U)
+        {
+            --rearm_ticks;
+            return 0.0f;
+        }
+        // "卡住"的判据改成量化精确的一条：
+        if (Math_Abs(omega_slow) >= GIMBAL_TEST_BREAKAWAY_STUCK_OMEGA)
+        {
+            return 0.0f;
+        }
+        if (!speed_loop_active)
+        {
+            return 0.0f;
+        }
+        armed = 1U;
+        arm_ticks = 0U;
+        release_ticks = 0U;
+    }
+    // 已武装：用10 ms 慢窗口判断转子有没有真的滚起来。
+    {
+        // 撤除门限 = 需求 × 比例：判"转子滚起来了"，不判"跑到指令速度"。
+        float exit_omega = GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA;
+        const float demand_abs = Math_Abs(demand);
+        const float demand_gate = demand_abs * GIMBAL_TEST_BREAKAWAY_RELEASE_RATIO;
+        if (demand_gate < exit_omega)
+        {
+            exit_omega = demand_gate;
+        }
+        // 撤除门限最少是"转子动了"（一个编码器线）。
+        const float exit_floor = GIMBAL_TEST_BREAKAWAY_STUCK_OMEGA;
+        if (exit_omega < exit_floor)
+        {
+            exit_omega = exit_floor;
+        }
+        if (Math_Abs(omega_slow) >= exit_omega)
+        {
+            if (release_ticks < 0xFFFFU)
+            {
+                ++release_ticks;
+            }
+            if (release_ticks >= (uint16_t)GIMBAL_TEST_BREAKAWAY_RELEASE_TICKS)
+            {
+                armed = 0U;
+                arm_ticks = 0U;
+                release_ticks = 0U;
+                rearm_ticks = (uint16_t)GIMBAL_TEST_BREAKAWAY_REARM_COOLDOWN_TICKS;
+                return 0.0f;
+            }
+        }
+        else
+        {
+            release_ticks = 0U;
+        }
+    }
+    ++arm_ticks;
+    if (arm_ticks >= (uint16_t)GIMBAL_TEST_BREAKAWAY_TIMEOUT_TICKS)
+    {
+        arm_ticks = 0U;
+        // 只有转子真的没动才算堵死。
+        // 转子还在慢速加速时，补偿本来就该持续到释放门限。
+        const bool rotor_stuck =
+            (Math_Abs(omega_slow) < GIMBAL_TEST_BREAKAWAY_STUCK_OMEGA);
+        if (rotor_stuck &&
+            (Math_Abs(demand) > (GIMBAL_TEST_BREAKAWAY_STUCK_OMEGA * 2.0f)) &&
+            (Math_Abs(total_cmd) >= GIMBAL_TEST_BREAKAWAY_FAULT_CURRENT))
+        {
+            inhibited = 1U;
+            inhibit_ticks = 0U;
+            fault |= GIMBAL_TEST_FAULT_BREAKAWAY_TIMEOUT;
+            armed = 0U;
+            return 0.0f;
+        }
+        // 没到硬顶就继续补：撤掉补偿会形成"给一阵、停一阵"的脉冲，
+        // 转子被顶一下又黏回去，看着就是一点一点地磨。
+    }
+    // 补偿量 = 把顶摩擦的电流补到门槛。
+    // 电流与需求反向时是速度环在刹车，不顶。
+    const float have = Math_Abs(current_cmd);
+    float assist = 0.0f;
+    if ((have < breakaway_threshold) && ((current_cmd * demand) >= 0.0f))
+    {
+        assist = breakaway_threshold - have;
+    }
+    return (demand > 0.0f) ? assist : -assist;
+}
+
+
+// 极性开关在云台头文件里定义，没定义就直接编译报错。
+#ifndef GIMBAL_MECHANISM_READY
+#error "GIMBAL_MECHANISM_READY must be defined for gimbal motor polarity selection"
+#endif
+
+/* Private macros ------------------------------------------------------------*/
+
+/* 私有类型 ---- */
+
+/* 私有变量 ------ */
+
+/* Private function declarations ---------------------------------------------*/
+
+/* 函数原型声明 -- */
+
+/**
+ * @brief TIM定时器中断定期检测电机是否存活
+ */
+void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_100ms_Alive_PeriodElapsedCallback()
+{
+    // 判断该时间段内是否接收过电机数据
+    if (Flag == Pre_Flag)
+    {
+        // 电机断开连接
+        Motor_DJI_Status = Motor_DJI_Status_DISABLE;
+        PID_Angle.Set_Integral_Error(0.0f);
+        PID_Omega.Set_Integral_Error(0.0f);
+        PID_Current.Set_Integral_Error(0.0f);
+    }
+    else
+    {
+        // 电机保持连接
+        Motor_DJI_Status = Motor_DJI_Status_ENABLE;
+    }
+    Pre_Flag = Flag;
+}
+
+/**
+ * @brief TIM定时器中断计算回调函数，计算周期取决于电机反馈周期
+ */
+void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
+{
+    // 堵转卸力的状态：掉线时必须清掉，
+    // 否则重新使能时还压着电流。
+    static float    relay_ang_ref = 0.0f;
+    static float    relay_omega = 0.0f;
+    static uint16_t relay_period = 0U;
+    static uint16_t relay_ticks = 0U;
+    static uint8_t  relay_init = 0U;
+    static uint8_t  relay_latched = 0U;
+
+    // 控制环执行频率探针（见文件顶部的说明）。
+    ++Gimbal_Ctrl_Tick_Count;
+    Gimbal_Ctrl_Last_Tick = HAL_GetTick();
+
+    // 电机掉线：不驱动、不累计故障，输出归零。
+    // 掉线的那台由这一层自己停住 —— 云台层不为它连坐另一台。
+    if (Motor_DJI_Status != Motor_DJI_Status_ENABLE)
+    {
+        Target_Current = 0.0f;
+        Feedforward_Current = 0.0f;
+        Target_Omega = 0.0f;
+        Feedforward_Omega = 0.0f;
+        Speed_Target = 0.0f;
+        Demand_Omega = 0.0f;
+        PID_Angle.Set_Integral_Error(0.0f);
+        PID_Omega.Set_Integral_Error(0.0f);
+        PID_Current.Set_Integral_Error(0.0f);
+        Gimbal_Fault = 0U;
+        // 堵转卸力的锁存也要清：重新使能时不能还压着电流。
+        relay_ang_ref = Rx_Data.Now_Angle;
+        relay_omega = 0.0f;
+        relay_period = 0U;
+        relay_ticks = 0U;
+        relay_init = 0U;
+        relay_latched = 0U;
+        Out = 0;
+        Output();
+        return;
+    }
+
+    // 编码器速度估计在 PID_Calculate() 之前算好：
+    Gimbal_Breakaway_Encoder_Omega(Rx_Data.Now_Angle, Breakaway_Enc_Angle_Ref,
+                                   Breakaway_Enc_Omega, Breakaway_Enc_Window_Count,
+                                   Breakaway_Enc_Valid);
+    // 慢估计的一阶低通。
+    {
+        const float fb_alpha = 0.001f / (GIMBAL_TEST_SPEED_FB_FILTER_TAU + 0.001f);
+        Speed_Fb_Filtered += (Breakaway_Enc_Omega - Speed_Fb_Filtered) * fb_alpha;
+    }
+    // 3 拍原始差分：只给诊断缓冲做对照，不进控制环。
+    Gimbal_Encoder_Omega_Window_Fast(Rx_Data.Now_Angle, Speed_Fb_Fast_Angle_Ref,
+                                     Speed_Fb_Fast, Speed_Fb_Fast_Window_Count,
+                                     Speed_Fb_Fast_Valid,
+                                     (int32_t)GIMBAL_TEST_SPEED_FB_FAST_WINDOW_TICKS);
+    // 最小二乘滑窗速度估计：速度环反馈用这一路。
+    Gimbal_Encoder_Omega_LSQ(Rx_Data.Now_Angle, Speed_Lsq_Ring, Speed_Lsq_Head,
+                             Speed_Lsq_Count, Speed_Lsq, Speed_Lsq_Valid,
+                             (int32_t)GIMBAL_TEST_SPEED_LSQ_WINDOW_TICKS);
+    // 振荡检测：1 kHz 统计转子速度的完整半周期数与速度峰值。
+    // 遥测是 150 ms 采样，对几十赫兹的振荡是严重混叠，
+    // 串口波特率也撑不起提速 —— 所以在这里算成标量再上报。
+    {
+        static uint16_t s_half_cnt = 0U;
+        static uint16_t s_win = 0U;
+        static int8_t s_dir = 0;
+        static float s_w_peak = 0.0f;
+        static float s_ang_min = 0.0f;
+        static float s_ang_max = 0.0f;
+
+        const float w = Speed_Lsq;
+        // 迟滞过零：必须越过【另一侧】门限才算一次完整半周期，
+        // 速度在零附近抖动不会被反复计数。
+        if ((s_dir >= 0) && (w < -GIMBAL_TEST_OSC_MIN_OMEGA))
+        {
+            s_dir = -1;
+            ++s_half_cnt;
+        }
+        else if ((s_dir <= 0) && (w > GIMBAL_TEST_OSC_MIN_OMEGA))
+        {
+            s_dir = 1;
+            ++s_half_cnt;
+        }
+        if (Math_Abs(w) > s_w_peak)
+        {
+            s_w_peak = Math_Abs(w);
+        }
+
+        if (s_win == 0U)
+        {
+            s_ang_min = Rx_Data.Now_Angle;
+            s_ang_max = Rx_Data.Now_Angle;
+        }
+        else
+        {
+            if (Rx_Data.Now_Angle < s_ang_min) { s_ang_min = Rx_Data.Now_Angle; }
+            if (Rx_Data.Now_Angle > s_ang_max) { s_ang_max = Rx_Data.Now_Angle; }
+        }
+        ++s_win;
+
+        if (s_win >= (uint16_t)GIMBAL_TEST_OSC_WINDOW_TICKS)
+        {
+            const float span = s_ang_max - s_ang_min;
+            // 位置基本没动、而速度反复换向 —— 那是振荡，不是正常运动。
+            const bool detected =
+                (span < GIMBAL_TEST_OSC_MAX_SPAN) &&
+                (s_half_cnt >= (uint16_t)GIMBAL_TEST_OSC_MIN_ZERO_COUNT);
+            if (detected)
+            {
+                const float freq = 0.5f * (float)s_half_cnt;
+                Gimbal_Yaw_Osc_Frequency = freq;
+                // 摆幅由速度峰值折算：角度摆幅 = 速度峰值 / 角频率。
+                // 报的是纯振荡幅度，不含窗口内的漂移。
+                Gimbal_Yaw_Osc_Amplitude = s_w_peak / (6.2831853f * freq);
+            }
+            else
+            {
+                Gimbal_Yaw_Osc_Frequency = 0.0f;
+                Gimbal_Yaw_Osc_Amplitude = 0.0f;
+            }
+#if GIMBAL_TRACE_ENABLE
+            Gimbal_Trace_Report_Oscillation(detected);
+#endif
+            s_half_cnt = 0U;
+            s_win = 0U;
+            s_w_peak = 0.0f;
+        }
+    }
+
+    // 积分状态的"冻结基准"。
+    const float gimbal_integral_before = PID_Omega.Get_Integral_Error();
+
+    PID_Calculate();
+
+    if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+    {
+        float tmp_value = Target_Voltage + Feedforward_Voltage;
+        Math_Constrain(&tmp_value, -Voltage_Max, Voltage_Max);
+        Out = tmp_value * Voltage_To_Out;
+    }
+    else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+    {
+        float tmp_value = Target_Current + Feedforward_Current;
+        // 速度电流前馈已经移到 PID_Calculate 里做
+
+        // 起动补偿：裸电机静摩擦破断电流实测在 (90,100] mA（见 gimbal_test_config.h）。
+        if (Delivery_Failed != 0U)
+        {
+            Breakaway_Armed = 0U;
+            Breakaway_Arm_Ticks = 0U;
+            Breakaway_Inhibited = 0U;
+            Breakaway_Inhibit_Ticks = 0U;
+            Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_BREAKAWAY_TIMEOUT);
+            Breakaway_Level = 0.0f;
+        }
+        else
+        {
+            Breakaway_Level = Gimbal_Stiction_Breakaway(Demand_Omega, Target_Current,
+                                                         tmp_value, Breakaway_Enc_Omega,
+                                                         GIMBAL_TEST_YAW_BREAKAWAY_CURRENT,
+                                                         Breakaway_Armed,
+                                                         Breakaway_Arm_Ticks, Breakaway_Inhibited,
+                                                         Breakaway_Inhibit_Ticks,
+                                                         Breakaway_Release_Ticks,
+                                                         Breakaway_Rearm_Ticks,
+                                                         Gimbal_Fault);
+        }
+        // 破断状态机的状态位。
+        Breakaway_State = (uint8_t)((Breakaway_Armed != 0U ? 0x01U : 0x00U) |
+                                    (Breakaway_Inhibited != 0U ? 0x02U : 0x00U) |
+                                    (Delivery_Failed != 0U ? 0x04U : 0x00U));
+        if ((Breakaway_Level != 0.0f) && (Target_Current * Demand_Omega >= 0.0f))
+        {
+            tmp_value += Breakaway_Level;
+        }
+        // 速度环抗积分饱和(Yaw)。
+        {
+            static uint16_t stuck_ticks = 0U;
+            const bool demand_present = (Math_Abs(Demand_Omega) > GIMBAL_TEST_STOP_BAND);
+            const bool rotor_stalled = (Math_Abs(Breakaway_Enc_Omega) < GIMBAL_TEST_STUCK_OMEGA_LIMIT);
+            // 新增电流门槛：只有"已经在硬顶"才算真堵转。
+            // 只看速度环自己的电流：重力前馈是静态挂机电流，不算硬顶。
+            const bool current_high =
+                (Math_Abs(Target_Current) >= GIMBAL_TEST_STUCK_FREEZE_CURRENT);
+            if (demand_present && rotor_stalled && current_high)
+            {
+                if (stuck_ticks < (uint16_t)GIMBAL_TEST_STUCK_TICKS)
+                {
+                    ++stuck_ticks;
+                }
+            }
+            else
+            {
+                stuck_ticks = 0U;
+            }
+            if (stuck_ticks >= (uint16_t)GIMBAL_TEST_STUCK_TICKS)
+            {
+                PID_Omega.Set_Integral_Error(gimbal_integral_before);
+            }
+        }
+        // 抗积分冻结：只在速度误差不反映有效信息时冻结。
+        // 破断武装不冻结：破断恰恰是"要动却动不了"的时候，
+        // 冻住积分就是冻住唯一能把电流攒到破断门槛以上的手段。
+        if (Delivery_Failed != 0U)
+        {
+            PID_Omega.Set_Integral_Error(gimbal_integral_before);
+        }
+        // 超速保护：超过阈值后施加反向制动力矩。
+        if (Motor_DJI_Control_Method == Motor_DJI_Control_Method_OMEGA ||
+            Motor_DJI_Control_Method == Motor_DJI_Control_Method_ANGLE)
+        {
+            // 超速保护改成比例制动。
+            const float overspeed = Math_Abs(Breakaway_Enc_Omega) - GIMBAL_TEST_OVERSPEED_LIMIT;
+            static uint16_t overspeed_persist_ticks = 0U;
+            if (overspeed > 0.0f)
+            {
+                if (overspeed_persist_ticks < 0xFFFFU)
+                {
+                    ++overspeed_persist_ticks;
+                }
+            }
+            else
+            {
+                overspeed_persist_ticks = 0U;
+            }
+            if ((overspeed > 0.0f) &&
+                (overspeed_persist_ticks >= (uint16_t)GIMBAL_TEST_OVERSPEED_PERSIST_TICKS))
+            {
+                // 反向制动力矩：正转超速给负电流，反转超速给正电流。
+                Speed_Target = 0.0f;
+                PID_Omega.Set_Integral_Error(0.0f);
+                // 刹车电流改成加性：BASE + GAIN * 超速量。
+                float brake_current = GIMBAL_TEST_OVERSPEED_BRAKE_BASE +
+                                      GIMBAL_TEST_OVERSPEED_BRAKE_GAIN * overspeed;
+                if (brake_current > GIMBAL_TEST_OVERSPEED_BRAKE_CURRENT)
+                {
+                    brake_current = GIMBAL_TEST_OVERSPEED_BRAKE_CURRENT;
+                }
+                // 叠加一个【与转速反向】的制动力矩。
+                // 叠加一个与转速反向的制动力矩。
+                // 只减不换：总电流仍是【叠加】出来的，方向由叠加结果决定。
+                if (Breakaway_Enc_Omega > 0.0f)
+                {
+                    tmp_value -= brake_current;
+                }
+                else
+                {
+                    tmp_value += brake_current;
+                }
+            }
+        }
+        // 堵转卸力：电机在硬顶而转子不动，就把电流压下来。
+        // 撞机械极限时位置环会把速度目标顶满、电流顶到权限，
+        // 不卸力就是拿电机去磨机械极限。
+        {
+            // "转子动没动"要看一段距离：10 ms 差分上的编码器噪声就有 ±0.3 rad/s。
+            if (relay_init == 0U)
+            {
+                relay_ang_ref = Rx_Data.Now_Angle;
+                relay_init = 1U;
+            }
+            else
+            {
+                ++relay_period;
+                if (relay_period >= 100U)
+                {
+                    relay_period = 0U;
+                    relay_omega = (Rx_Data.Now_Angle - relay_ang_ref) / 0.1f;
+                    relay_ang_ref = Rx_Data.Now_Angle;
+                }
+            }
+            const bool demand_present = (Math_Abs(Demand_Omega) > GIMBAL_TEST_STOP_BAND);
+            const bool rotor_stalled = (Math_Abs(relay_omega) < GIMBAL_TEST_STUCK_OMEGA_LIMIT);
+            // 门槛挂在各轴速度环的权限上：堵死时电流命令会顶到速度环上限，
+            // 门槛必须落在上限之内，否则卸力永远不会触发。
+            const bool pushing_hard =
+                (Math_Abs(Target_Current) >=
+                 (GIMBAL_TEST_STALL_RELAY_TRIGGER_RATIO * GIMBAL_TEST_YAW_SPEED_PID_OUT_MAX));
+            if (demand_present && rotor_stalled && pushing_hard)
+            {
+                if (relay_ticks < (uint16_t)GIMBAL_TEST_STALL_RELAY_TICKS)
+                {
+                    ++relay_ticks;
+                }
+            }
+            else
+            {
+                relay_ticks = 0U;
+            }
+            if (relay_ticks >= (uint16_t)GIMBAL_TEST_STALL_RELAY_TICKS)
+            {
+                relay_latched = 1U;
+            }
+            // 需求撤了或者转子动了，就放开。
+            if (!demand_present || !rotor_stalled)
+            {
+                relay_latched = 0U;
+            }
+            if (relay_latched != 0U)
+            {
+                if (tmp_value > GIMBAL_TEST_STALL_RELAY_CURRENT)
+                {
+                    tmp_value = GIMBAL_TEST_STALL_RELAY_CURRENT;
+                }
+                else if (tmp_value < -GIMBAL_TEST_STALL_RELAY_CURRENT)
+                {
+                    tmp_value = -GIMBAL_TEST_STALL_RELAY_CURRENT;
+                }
+                PID_Omega.Set_Integral_Error(gimbal_integral_before);
+            }
+        }
+        Math_Constrain(&tmp_value, -Current_Max, Current_Max);
+        static float limited_current = 0.0f;
+        tmp_value = Gimbal_Test_Slew_Current(tmp_value, limited_current);
+        Out = GIMBAL_TEST_YAW_CURRENT_SIGN * tmp_value * Current_To_Out;
+        // 交付失配判据。
+        if ((Math_Abs(tmp_value) > GIMBAL_TEST_DELIVERY_CHECK_CURRENT) &&
+            (Math_Abs(Rx_Data.Now_Current) <
+             (Math_Abs(tmp_value) * GIMBAL_TEST_DELIVERY_CHECK_RATIO)))
+        {
+            ++Delivery_Mismatch_Ticks;
+            if (Delivery_Mismatch_Ticks >= (uint16_t)GIMBAL_TEST_DELIVERY_CHECK_TICKS)
+            {
+                Gimbal_Fault |= GIMBAL_TEST_FAULT_DELIVERY_MISMATCH;
+            }
+            // 快速判据(20 ms): 电调当前没有在执行。
+            ++Delivery_Fast_Ticks;
+            if (Delivery_Fast_Ticks >= (uint16_t)GIMBAL_TEST_DELIVERY_FAST_TICKS)
+            {
+                Delivery_Failed = 1U;
+                Gimbal_Fault |= GIMBAL_TEST_FAULT_DELIVERY_FAST;
+                PID_Omega.Set_Integral_Error(0.0f);
+            }
+        }
+        else
+        {
+            Delivery_Mismatch_Ticks = 0U;
+            Delivery_Fast_Ticks = 0U;
+            Delivery_Failed = 0U;
+            Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_DELIVERY_FAST);
+        }
+    }
+
+    Output();
+
+    if (Power_Limit_Status == Motor_DJI_Power_Limit_Status_DISABLE)
+    {
+        Feedforward_Voltage = 0.0f;
+        Feedforward_Current = 0.0f;
+        Feedforward_Omega = 0.0f;
+    }
+
+#if GIMBAL_TRACE_ENABLE
+    // 诊断缓冲：1 kHz 记一拍，检测到振荡后由主循环分片导出。
+    Gimbal_Trace_Push((float)Rx_Data.Pre_Encoder, Speed_Fb_Fast, Breakaway_Enc_Omega,
+                      Speed_Lsq, Speed_Fb_Filtered, Target_Angle, Rx_Data.Now_Angle,
+                      (Target_Angle - Rx_Data.Now_Angle), Speed_Target,
+                      Target_Current, Rx_Data.Now_Current, Rx_Data.Now_Omega);
+#endif
+}
+
+/**
+ * @brief 计算PID
+ */
+void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
+{
+    // 速度环反馈：最小二乘滑窗估计（窗口拍数见 yaw_speed_lsq_window_ticks）。
+    const float speed_feedback = Speed_Lsq;
+
+    // 陀螺仪离线，则使用电机原本的编码器数据进行反馈
+    switch (Motor_DJI_Control_Method)
+    {
+    case (Motor_DJI_Control_Method_VOLTAGE):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            Target_Voltage = 0.0f;
+            Target_Current = 0.0f;
+            // 电流/电压模式下没有速度目标，电流前馈必须为 0,
+            Speed_Target = 0.0f;
+        }
+
+        break;
+    }
+    case (Motor_DJI_Control_Method_CURRENT):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+
+            PID_Current.Set_Target(Target_Current + Feedforward_Current);
+            PID_Current.Set_Now(Rx_Data.Now_Current);
+            PID_Current.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Voltage = PID_Current.Get_Out();
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            // 电流模式下没有速度目标，速度前馈必须为 0,
+            Speed_Target = 0.0f;
+        }
+
+        break;
+    }
+    case (Motor_DJI_Control_Method_OMEGA):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            PID_Omega.Set_Target(Target_Omega + Feedforward_Omega);
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+
+
+            PID_Current.Set_Target(Target_Current + Feedforward_Current);
+            PID_Current.Set_Now(Rx_Data.Now_Current);
+            PID_Current.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Voltage = PID_Current.Get_Out();
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            // 原始需求单独留一份：超速保护会清零 Speed_Target,
+            Demand_Omega = Target_Omega + Feedforward_Omega;
+            // 纯速度模式下，总速度目标就是 Target_Omega + 前馈。
+            Speed_Target = Demand_Omega;
+            // 停机带 + 停机时清积分（超速处理改到 TIM 回调里做反向制动）。
+            Speed_Target = Gimbal_Torque_Source_Target(Speed_Target, speed_feedback,
+                                                       PID_Omega);
+            PID_Omega.Set_Target(Speed_Target);
+            // 恢复有符号误差。取 min（实际，目标） 是"速度源"
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+            // 电流前馈拖曳摩擦工作点前馈 + PI 残差（重新标定）。
+            Speed_Feedforward_Current = Gimbal_Speed_Current_Feedforward(
+                Speed_Target, GIMBAL_TEST_YAW_SPEED_FF_BASE,
+                GIMBAL_TEST_YAW_SPEED_FF_SLOPE);
+            Target_Current += Speed_Feedforward_Current;
+            // 零目标反向制动（松杆滑行）。速度取速度环同一路估计：延迟最小，且没有量化台阶。
+            Target_Current += Gimbal_Zero_Target_Brake_Current(
+                Demand_Omega, speed_feedback,
+                GIMBAL_TEST_YAW_ZERO_BRAKE_GAIN, GIMBAL_TEST_YAW_ZERO_BRAKE_CURRENT_MAX,
+                GIMBAL_TEST_ZERO_BRAKE_MAX_OMEGA);
+        }
+
+        break;
+    }
+    case (Motor_DJI_Control_Method_ANGLE):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            PID_Angle.Set_Target(Target_Angle);
+            PID_Angle.Set_Now(Rx_Data.Now_Angle);
+            PID_Angle.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Omega = PID_Angle.Get_Out();
+
+            PID_Omega.Set_Target(Target_Omega + Feedforward_Omega);
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+
+
+            PID_Current.Set_Target(Target_Current + Feedforward_Current);
+            PID_Current.Set_Now(Rx_Data.Now_Current);
+            PID_Current.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Voltage = PID_Current.Get_Out();
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            PID_Angle.Set_Target(Target_Angle);
+            PID_Angle.Set_Now(Rx_Data.Now_Angle);
+            PID_Angle.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Omega = PID_Angle.Get_Out();
+
+            // 总速度目标 = 角度环纠偏 + 摇杆角速度前馈。
+            float speed_target = Target_Omega + Feedforward_Omega;
+            // 钳位改用总速度上限。
+            Math_Constrain(&speed_target, -GIMBAL_TEST_MAX_OMEGA_TOTAL,
+                           GIMBAL_TEST_MAX_OMEGA_TOTAL);
+            // 原始需求单独留一份（见 OMEGA 分支的说明）。
+            Demand_Omega = speed_target;
+            // 位置环的纠偏量原样通过；速度环积分改成反号才清。
+            const float ff_speed_target =
+                (Math_Abs(Feedforward_Omega) < GIMBAL_TEST_STOP_BAND)
+                    ? 0.0f
+                    : Feedforward_Omega;
+            speed_target = Target_Omega + ff_speed_target;
+            Math_Constrain(&speed_target, -GIMBAL_TEST_MAX_OMEGA_TOTAL,
+                           GIMBAL_TEST_MAX_OMEGA_TOTAL);
+            // 反向迟滞保护：不再一步归零。
+            {
+                const float k_i = PID_Omega.Get_K_I();
+                const float i_out_now = PID_Omega.Get_Integral_Error() * k_i;
+                if ((k_i > 0.0f) && ((speed_target * i_out_now) < 0.0f))
+                {
+                    // 判据从总速度目标改成前馈：
+                    if (Math_Abs(ff_speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
+                    {
+                        const float max_step =
+                            GIMBAL_TEST_SPEED_I_REVERSE_DECAY_RATE * 0.001f;
+                        float i_out_next =
+                            i_out_now + ((i_out_now > 0.0f) ? -max_step : max_step);
+                        if ((i_out_next * i_out_now) <= 0.0f) { i_out_next = 0.0f; }
+                        PID_Omega.Set_Integral_Error(i_out_next / k_i);
+                    }
+                }
+            }
+            Speed_Target = speed_target;
+            PID_Omega.Set_Target(speed_target);
+            // 恢复有符号误差。取 min（实际，目标） 会让误差恒
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+            // 电流前馈拖曳摩擦工作点前馈 + PI 残差（重新标定）。
+            Speed_Feedforward_Current = Gimbal_Speed_Current_Feedforward(
+                speed_target, GIMBAL_TEST_YAW_SPEED_FF_BASE,
+                GIMBAL_TEST_YAW_SPEED_FF_SLOPE);
+            Target_Current += Speed_Feedforward_Current;
+            // 位控模式不加零目标反向制动：回位靠位置环，阻尼靠速度环比例项。
+            // 再叠一条速度反馈阻尼会抬高速度环增益，延迟反馈环就会自持振荡。
+        }
+
+        break;
+    }
+    default:
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            Target_Voltage = 0.0f;
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            Target_Current = 0.0f;
+        }
+
+        break;
+    }
+    }
+
+}
+
+/**
+ * @brief TIM定时器中断定期检测电机是否存活
+ */
+void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_100ms_Alive_PeriodElapsedCallback()
+{
+    // 判断该时间段内是否接收过电机数据
+    if (Flag == Pre_Flag)
+    {
+        // 电机断开连接
+        Motor_DJI_Status = Motor_DJI_Status_DISABLE;
+        PID_Angle.Set_Integral_Error(0.0f);
+        PID_Omega.Set_Integral_Error(0.0f);
+        PID_Current.Set_Integral_Error(0.0f);
+    }
+    else
+    {
+        // 电机保持连接
+        Motor_DJI_Status = Motor_DJI_Status_ENABLE;
+    }
+    Pre_Flag = Flag;
+}
+
+/**
+ * @brief TIM定时器中断计算回调函数，计算周期取决于电机反馈周期
+ */
+void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
+{
+    // 堵转卸力的状态：掉线时必须清掉，
+    // 否则重新使能时还压着电流。
+    static float    relay_ang_ref = 0.0f;
+    static float    relay_omega = 0.0f;
+    static uint16_t relay_period = 0U;
+    static uint16_t relay_ticks = 0U;
+    static uint8_t  relay_init = 0U;
+    static uint8_t  relay_latched = 0U;
+
+    // 电机掉线：不驱动、不累计故障，输出归零。
+    // 掉线的那台由这一层自己停住 —— 云台层不为它连坐另一台。
+    if (Motor_DJI_Status != Motor_DJI_Status_ENABLE)
+    {
+        Target_Current = 0.0f;
+        Feedforward_Current = 0.0f;
+        Target_Omega = 0.0f;
+        Feedforward_Omega = 0.0f;
+        Speed_Target = 0.0f;
+        Demand_Omega = 0.0f;
+        PID_Angle.Set_Integral_Error(0.0f);
+        PID_Omega.Set_Integral_Error(0.0f);
+        PID_Current.Set_Integral_Error(0.0f);
+        Gimbal_Fault = 0U;
+        // 堵转卸力的锁存也要清：重新使能时不能还压着电流。
+        relay_ang_ref = Rx_Data.Now_Angle;
+        relay_omega = 0.0f;
+        relay_period = 0U;
+        relay_ticks = 0U;
+        relay_init = 0U;
+        relay_latched = 0U;
+        Out = 0;
+        Output();
+        return;
+    }
+
+    // 角度测量带限：两阶一阶低通。编码器读数里的高频成分不能直接进
+    // 位置环和速度估计 —— 位置环比例增益 7、速度环比例增益 0.25 会把
+    // 它放大成满幅电流，转子变成高频嗡嗡响，电流预算也被吃光。
+    {
+        const float fb_alpha = 0.001f / (GIMBAL_TEST_PITCH_ANGLE_FB_FILTER_TAU + 0.001f);
+        if (Angle_Fb_Filtered_Valid == 0U)
+        {
+            // 编码器基准还没建立时原始角度没有意义，等第一帧再起带限。
+            if (Rx_Data.Encoder_Ready != 0U)
+            {
+                Angle_Fb_Filtered      = Rx_Data.Now_Angle;
+                Angle_Fb_Filtered_2nd  = Rx_Data.Now_Angle;
+                Angle_Fb_Filtered_Valid = 1U;
+            }
+        }
+        else
+        {
+            Angle_Fb_Filtered     += (Rx_Data.Now_Angle - Angle_Fb_Filtered) * fb_alpha;
+            Angle_Fb_Filtered_2nd += (Angle_Fb_Filtered - Angle_Fb_Filtered_2nd) * fb_alpha;
+        }
+    }
+    // 快速速度估计（理由同 Yaw）：也走带限角度，超速保护才不会被噪声误触发。
+    Gimbal_Encoder_Omega_Window_Fast(Angle_Fb_Filtered_2nd, Speed_Fb_Fast_Angle_Ref,
+                                     Speed_Fb_Fast, Speed_Fb_Fast_Window_Count,
+                                     Speed_Fb_Fast_Valid,
+                                     (int32_t)GIMBAL_TEST_SPEED_FB_FAST_WINDOW_TICKS);
+    {
+        const float fb_alpha = 0.001f / (GIMBAL_TEST_SPEED_FB_FAST_FILTER_TAU + 0.001f);
+        Speed_Fb_Fast_Filtered += (Speed_Fb_Fast - Speed_Fb_Fast_Filtered) * fb_alpha;
+    }
+    // 破断/堵转判据的速度估计：吃带限角。
+    // 原始角里的高频成分在 10 ms 差分上会变成假速度，
+    // "转子到底动没动"就成了随机的。
+    {
+        const float brk_angle = (Angle_Fb_Filtered_Valid != 0U) ? Angle_Fb_Filtered_2nd
+                                                                 : Rx_Data.Now_Angle;
+        Gimbal_Breakaway_Encoder_Omega(brk_angle, Breakaway_Enc_Angle_Ref,
+                                       Breakaway_Enc_Omega, Breakaway_Enc_Window_Count,
+                                       Breakaway_Enc_Valid);
+        // 慢估计的一阶低通（只给破断/堵转判据用）。
+        const float fb_alpha = 0.001f / (GIMBAL_TEST_SPEED_FB_FILTER_TAU + 0.001f);
+        Speed_Fb_Filtered += (Breakaway_Enc_Omega - Speed_Fb_Filtered) * fb_alpha;
+    }
+    // 最小二乘滑窗速度估计：速度环反馈用这一路（与 Yaw 同款）。
+    Gimbal_Encoder_Omega_LSQ(Angle_Fb_Filtered_2nd, Speed_Lsq_Ring, Speed_Lsq_Head,
+                             Speed_Lsq_Count, Speed_Lsq, Speed_Lsq_Valid,
+                             (int32_t)GIMBAL_TEST_PITCH_SPEED_LSQ_WINDOW_TICKS);
+    // 振荡检测：1 kHz 统计转子速度的完整半周期数与速度峰值。
+    // 遥测 150 ms 采样对几十赫兹的振荡是严重混叠，所以在这里算成标量再上报。
+    {
+        static uint16_t s_half_cnt = 0U;
+        static uint16_t s_win = 0U;
+        static int8_t s_dir = 0;
+        static float s_w_peak = 0.0f;
+        static float s_ang_min = 0.0f;
+        static float s_ang_max = 0.0f;
+
+        const float w = Speed_Lsq;
+        // 迟滞过零：必须越过另一侧门限才算一次完整半周期。
+        if ((s_dir >= 0) && (w < -GIMBAL_TEST_OSC_MIN_OMEGA))
+        {
+            s_dir = -1;
+            ++s_half_cnt;
+        }
+        else if ((s_dir <= 0) && (w > GIMBAL_TEST_OSC_MIN_OMEGA))
+        {
+            s_dir = 1;
+            ++s_half_cnt;
+        }
+        if (Math_Abs(w) > s_w_peak)
+        {
+            s_w_peak = Math_Abs(w);
+        }
+        if (s_win == 0U)
+        {
+            s_ang_min = Rx_Data.Now_Angle;
+            s_ang_max = Rx_Data.Now_Angle;
+        }
+        else
+        {
+            if (Rx_Data.Now_Angle < s_ang_min) { s_ang_min = Rx_Data.Now_Angle; }
+            if (Rx_Data.Now_Angle > s_ang_max) { s_ang_max = Rx_Data.Now_Angle; }
+        }
+        ++s_win;
+
+        if (s_win >= (uint16_t)GIMBAL_TEST_OSC_WINDOW_TICKS)
+        {
+            const float span = s_ang_max - s_ang_min;
+            // 位置基本没动、而速度反复换向 —— 那是振荡，不是正常运动。
+            const bool detected =
+                (span < GIMBAL_TEST_PITCH_OSC_MAX_SPAN) &&
+                (s_half_cnt >= (uint16_t)GIMBAL_TEST_OSC_MIN_ZERO_COUNT);
+            if (detected)
+            {
+                const float freq = 0.5f * (float)s_half_cnt;
+                Gimbal_Pitch_Osc_Frequency = freq;
+                // 摆幅由速度峰值折算：角度摆幅 = 速度峰值 / 角频率。
+                Gimbal_Pitch_Osc_Amplitude = s_w_peak / (6.2831853f * freq);
+            }
+            else
+            {
+                Gimbal_Pitch_Osc_Frequency = 0.0f;
+                Gimbal_Pitch_Osc_Amplitude = 0.0f;
+            }
+            s_half_cnt = 0U;
+            s_win = 0U;
+            s_w_peak = 0.0f;
+        }
+    }
+    // 积分状态的"冻结基准"。
+    const float gimbal_integral_before = PID_Omega.Get_Integral_Error();
+
+    PID_Calculate();
+
+    if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+    {
+        float tmp_value = Target_Voltage + Feedforward_Voltage;
+        Math_Constrain(&tmp_value, -Voltage_Max, Voltage_Max);
+        Out = tmp_value * Voltage_To_Out;
+    }
+    else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+    {
+        float tmp_value = Target_Current + Feedforward_Current;
+        // 速度电流前馈已经移到 PID_Calculate 里做（理由同 Yaw）:
+
+        // 起动补偿：裸电机静摩擦破断电流实测在 (90,100] mA（理由同 Yaw）。
+        if (Delivery_Failed != 0U)
+        {
+            Breakaway_Armed = 0U;
+            Breakaway_Arm_Ticks = 0U;
+            Breakaway_Inhibited = 0U;
+            Breakaway_Inhibit_Ticks = 0U;
+            Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_BREAKAWAY_TIMEOUT);
+            Breakaway_Level = 0.0f;
+        }
+        else
+        {
+            Breakaway_Level = Gimbal_Stiction_Breakaway(Demand_Omega, Target_Current,
+                                                         tmp_value, Breakaway_Enc_Omega,
+                                                         GIMBAL_TEST_PITCH_BREAKAWAY_CURRENT,
+                                                         Breakaway_Armed,
+                                                         Breakaway_Arm_Ticks, Breakaway_Inhibited,
+                                                         Breakaway_Inhibit_Ticks,
+                                                         Breakaway_Release_Ticks,
+                                                         Breakaway_Rearm_Ticks,
+                                                         Gimbal_Fault);
+        }
+        // 破断状态机的状态位。
+        Breakaway_State = (uint8_t)((Breakaway_Armed != 0U ? 0x01U : 0x00U) |
+                                    (Breakaway_Inhibited != 0U ? 0x02U : 0x00U) |
+                                    (Delivery_Failed != 0U ? 0x04U : 0x00U));
+        if ((Breakaway_Level != 0.0f) && (Target_Current * Demand_Omega >= 0.0f))
+        {
+            tmp_value += Breakaway_Level;
+        }
+        // 速度环抗积分饱和（Pitch, 同 Yaw）。
+        {
+            static uint16_t stuck_ticks = 0U;
+            const bool demand_present = (Math_Abs(Demand_Omega) > GIMBAL_TEST_STOP_BAND);
+            const bool rotor_stalled = (Math_Abs(Breakaway_Enc_Omega) < GIMBAL_TEST_STUCK_OMEGA_LIMIT);
+            // 新增电流门槛：只有"已经在硬顶"才算真堵转。
+            // 只看速度环自己的电流：重力前馈是静态挂机电流，不算硬顶。
+            const bool current_high =
+                (Math_Abs(Target_Current) >= GIMBAL_TEST_STUCK_FREEZE_CURRENT);
+            if (demand_present && rotor_stalled && current_high)
+            {
+                if (stuck_ticks < (uint16_t)GIMBAL_TEST_STUCK_TICKS)
+                {
+                    ++stuck_ticks;
+                }
+            }
+            else
+            {
+                stuck_ticks = 0U;
+            }
+            // 真堵转标志对外可见（遥测第 44 路 bit0）。
+            Stuck_Flag = (stuck_ticks >= (uint16_t)GIMBAL_TEST_STUCK_TICKS) ? 1U : 0U;
+            if (stuck_ticks >= (uint16_t)GIMBAL_TEST_STUCK_TICKS)
+            {
+                PID_Omega.Set_Integral_Error(gimbal_integral_before);
+            }
+        }
+        // 抗积分冻结：只在速度误差不反映有效信息时冻结。
+        // 破断武装不冻结：破断恰恰是"要动却动不了"的时候，
+        // 冻住积分就是冻住唯一能把电流攒到破断门槛以上的手段。
+        if (Delivery_Failed != 0U)
+        {
+            PID_Omega.Set_Integral_Error(gimbal_integral_before);
+        }
+        // 超速保护 （同 Yaw）: 施加反向制动力矩。
+        if (Motor_DJI_Control_Method == Motor_DJI_Control_Method_OMEGA ||
+            Motor_DJI_Control_Method == Motor_DJI_Control_Method_ANGLE)
+        {
+            // 同 Yaw, 超速保护改成比例制动。
+            const float overspeed = Math_Abs(Speed_Fb_Fast_Filtered) - GIMBAL_TEST_OVERSPEED_LIMIT;
+            static uint16_t overspeed_persist_ticks = 0U;
+            if (overspeed > 0.0f)
+            {
+                if (overspeed_persist_ticks < 0xFFFFU)
+                {
+                    ++overspeed_persist_ticks;
+                }
+            }
+            else
+            {
+                overspeed_persist_ticks = 0U;
+            }
+            if ((overspeed > 0.0f) &&
+                (overspeed_persist_ticks >= (uint16_t)GIMBAL_TEST_OVERSPEED_PERSIST_TICKS))
+            {
+                Speed_Target = 0.0f;
+                PID_Omega.Set_Integral_Error(0.0f);
+                // 刹车电流改成加性：BASE + GAIN * 超速量。
+                float brake_current = GIMBAL_TEST_OVERSPEED_BRAKE_BASE +
+                                      GIMBAL_TEST_OVERSPEED_BRAKE_GAIN * overspeed;
+                if (brake_current > GIMBAL_TEST_OVERSPEED_BRAKE_CURRENT)
+                {
+                    brake_current = GIMBAL_TEST_OVERSPEED_BRAKE_CURRENT;
+                }
+                // 叠加一个【与转速反向】的制动力矩。
+                // 叠加一个与转速反向的制动力矩。
+                // 只减不换：总电流仍是【叠加】出来的，方向由叠加结果决定。
+                if (Speed_Fb_Fast_Filtered > 0.0f)
+                {
+                    tmp_value -= brake_current;
+                }
+                else
+                {
+                    tmp_value += brake_current;
+                }
+            }
+        }
+        // 堵转卸力：电机在硬顶而转子不动，就把电流压下来。
+        // 撞机械极限时位置环会把速度目标顶满、电流顶到权限，
+        // 不卸力就是拿电机去磨机械极限。
+        {
+            // "转子动没动"要看一段距离：10 ms 差分上的编码器噪声就有 ±0.3 rad/s。
+            if (relay_init == 0U)
+            {
+                relay_ang_ref = Angle_Fb_Filtered_2nd;
+                relay_init = 1U;
+            }
+            else
+            {
+                ++relay_period;
+                if (relay_period >= 100U)
+                {
+                    relay_period = 0U;
+                    relay_omega = (Angle_Fb_Filtered_2nd - relay_ang_ref) / 0.1f;
+                    relay_ang_ref = Angle_Fb_Filtered_2nd;
+                }
+            }
+            const bool demand_present = (Math_Abs(Demand_Omega) > GIMBAL_TEST_STOP_BAND);
+            const bool rotor_stalled = (Math_Abs(relay_omega) < GIMBAL_TEST_STUCK_OMEGA_LIMIT);
+            // 门槛挂在各轴速度环的权限上：堵死时电流命令会顶到速度环上限，
+            // 门槛必须落在上限之内，否则卸力永远不会触发。
+            // 只看速度环自己的电流，不含重力前馈：重力前馈静止挂机时也在。
+            const bool pushing_hard =
+                (Math_Abs(Target_Current) >=
+                 (GIMBAL_TEST_STALL_RELAY_TRIGGER_RATIO * GIMBAL_TEST_PITCH_SPEED_PID_OUT_MAX));
+            if (demand_present && rotor_stalled && pushing_hard)
+            {
+                if (relay_ticks < (uint16_t)GIMBAL_TEST_STALL_RELAY_TICKS)
+                {
+                    ++relay_ticks;
+                }
+            }
+            else
+            {
+                relay_ticks = 0U;
+            }
+            if (relay_ticks >= (uint16_t)GIMBAL_TEST_STALL_RELAY_TICKS)
+            {
+                relay_latched = 1U;
+            }
+            // 需求撤了或者转子动了，就放开。
+            if (!demand_present || !rotor_stalled)
+            {
+                relay_latched = 0U;
+            }
+            if (relay_latched != 0U)
+            {
+                if (tmp_value > GIMBAL_TEST_STALL_RELAY_CURRENT)
+                {
+                    tmp_value = GIMBAL_TEST_STALL_RELAY_CURRENT;
+                }
+                else if (tmp_value < -GIMBAL_TEST_STALL_RELAY_CURRENT)
+                {
+                    tmp_value = -GIMBAL_TEST_STALL_RELAY_CURRENT;
+                }
+                PID_Omega.Set_Integral_Error(gimbal_integral_before);
+            }
+        }
+        Math_Constrain(&tmp_value, -Current_Max, Current_Max);
+        // 俯仰速度环的总电流权限, A：比电流权限更紧，先到这里就削平。
+        if (Motor_DJI_Control_Method == Motor_DJI_Control_Method_OMEGA ||
+            Motor_DJI_Control_Method == Motor_DJI_Control_Method_ANGLE)
+        {
+            Math_Constrain(&tmp_value, -GIMBAL_TEST_PITCH_SPEED_CORRECTION_MAX,
+                           GIMBAL_TEST_PITCH_SPEED_CORRECTION_MAX);
+        }
+        static float limited_current = 0.0f;
+        tmp_value = Gimbal_Test_Slew_Current(tmp_value, limited_current);
+        Out = GIMBAL_TEST_PITCH_CURRENT_SIGN * tmp_value * Current_To_Out;
+        // 交付失配判据，与 Yaw 相同。
+        if ((Math_Abs(tmp_value) > GIMBAL_TEST_DELIVERY_CHECK_CURRENT) &&
+            (Math_Abs(Rx_Data.Now_Current) <
+             (Math_Abs(tmp_value) * GIMBAL_TEST_DELIVERY_CHECK_RATIO)))
+        {
+            ++Delivery_Mismatch_Ticks;
+            if (Delivery_Mismatch_Ticks >= (uint16_t)GIMBAL_TEST_DELIVERY_CHECK_TICKS)
+            {
+                Gimbal_Fault |= GIMBAL_TEST_FAULT_DELIVERY_MISMATCH;
+            }
+            // 快速判据(20 ms): 电调当前没有在执行。
+            ++Delivery_Fast_Ticks;
+            if (Delivery_Fast_Ticks >= (uint16_t)GIMBAL_TEST_DELIVERY_FAST_TICKS)
+            {
+                Delivery_Failed = 1U;
+                Gimbal_Fault |= GIMBAL_TEST_FAULT_DELIVERY_FAST;
+                PID_Omega.Set_Integral_Error(0.0f);
+            }
+        }
+        else
+        {
+            Delivery_Mismatch_Ticks = 0U;
+            Delivery_Fast_Ticks = 0U;
+            Delivery_Failed = 0U;
+            Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_DELIVERY_FAST);
+        }
+    }
+
+    Output();
+
+    // 先留一份副本再清零：
+    Feedforward_Omega_Last = Feedforward_Omega;
+
+    if (Power_Limit_Status == Motor_DJI_Power_Limit_Status_DISABLE)
+    {
+        Feedforward_Voltage = 0.0f;
+        Feedforward_Current = 0.0f;
+        Feedforward_Omega = 0.0f;
+    }
+}
+
+/**
+ * @brief 计算PID
+ */
+void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
+{
+    // 速度环反馈用最小二乘滑窗估计：与 yaw 同款，量化噪声小一个量级。
+    const float speed_feedback = Speed_Lsq;
+    // 位置环阻尼源：速度反馈。误差差分带基线再加低通后相位滞后太大，
+    // 在振荡频段阻尼会变成负阻尼。
+
+    // 陀螺仪离线，则使用电机原本的编码器数据进行反馈
+    switch (Motor_DJI_Control_Method)
+    {
+    case (Motor_DJI_Control_Method_VOLTAGE):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            Target_Voltage = 0.0f;
+            Target_Current = 0.0f;
+            // 电流/电压模式下没有速度目标，电流前馈必须为 0,
+            Speed_Target = 0.0f;
+        }
+
+        break;
+    }
+    case (Motor_DJI_Control_Method_CURRENT):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            PID_Current.Set_Target(Target_Current + Feedforward_Current);
+            PID_Current.Set_Now(Rx_Data.Now_Current);
+            PID_Current.TIM_Calculate_PeriodElapsedCallback();
+
+            Out = PID_Current.Get_Out();
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            // 电流模式下没有速度目标，速度前馈必须为 0,
+            Speed_Target = 0.0f;
+        }
+
+        break;
+    }
+    case (Motor_DJI_Control_Method_OMEGA):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            PID_Omega.Set_Target(Target_Omega + Feedforward_Omega);
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+
+            PID_Current.Set_Target(Target_Current + Feedforward_Current);
+            PID_Current.Set_Now(Rx_Data.Now_Current);
+            PID_Current.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Voltage = PID_Current.Get_Out();
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            // 原始需求单独留一份：超速保护会清零 Speed_Target,
+            Demand_Omega = Target_Omega + Feedforward_Omega;
+            // 纯速度模式下，总速度目标就是 Target_Omega + 前馈。
+            Speed_Target = Demand_Omega;
+            // 停机带 + 停机时清积分（超速处理改到 TIM 回调里做反向制动）。
+            Speed_Target = Gimbal_Torque_Source_Target(Speed_Target, speed_feedback,
+                                                       PID_Omega);
+            PID_Omega.Set_Target(Speed_Target);
+            // 恢复有符号误差。取 min（实际，目标） 是"速度源"
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+            // 电流前馈拖曳摩擦工作点前馈 + PI 残差（重新标定）。
+            Speed_Feedforward_Current = Gimbal_Speed_Current_Feedforward(
+                Speed_Target, GIMBAL_TEST_PITCH_SPEED_FF_BASE,
+                GIMBAL_TEST_PITCH_SPEED_FF_SLOPE);
+            Target_Current += Speed_Feedforward_Current;
+            // 松杆后的收停交给位置环，这里不叠加速器。
+        }
+
+        break;
+    }
+    case (Motor_DJI_Control_Method_ANGLE):
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            PID_Angle.Set_Target(Target_Angle);
+            PID_Angle.Set_Now(Rx_Data.Now_Angle);
+            PID_Angle.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Omega = PID_Angle.Get_Out();
+
+            PID_Omega.Set_Target(Target_Omega + Feedforward_Omega);
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+
+            PID_Current.Set_Target(Target_Current + Feedforward_Current);
+            PID_Current.Set_Now(Rx_Data.Now_Current);
+            PID_Current.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Voltage = PID_Current.Get_Out();
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            PID_Angle.Set_Target(Target_Angle);
+            PID_Angle.Set_Now(Angle_Fb_Filtered_2nd);
+            PID_Angle.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Omega = PID_Angle.Get_Out();
+
+            // 位置环阻尼：把"误差变化率"反馈进位置环（PD 里的 D 项）。
+            // 用误差差分而不是目标角差分：目标角每拍都被交互层重写，
+            // 它的差分里混着交互层的跳变；误差差分与位置环同源同相位。
+            // 误差差分含编码器量化噪声，先低通再进环。
+            {
+                const float damp_raw =
+                    -GIMBAL_TEST_PITCH_ANGLE_DAMP * speed_feedback;
+                // 阻尼增量本身的低通：避免量化噪声一步一抖。
+                Angle_Damp_Filtered += (damp_raw - Angle_Damp_Filtered) *
+                                       (0.001f / (GIMBAL_TEST_ANGLE_DAMP_TAU + 0.001f));
+                float damp = Angle_Damp_Filtered;
+                Math_Constrain(&damp, -GIMBAL_TEST_PITCH_ANGLE_DAMP_MAX,
+                               GIMBAL_TEST_PITCH_ANGLE_DAMP_MAX);
+                Target_Omega += damp;
+            }
+
+            // 总速度目标 = 角度环纠偏 + 摇杆角速度前馈。
+            float speed_target = Target_Omega + Feedforward_Omega;
+            // 钳位改用总速度上限。
+            Math_Constrain(&speed_target, -GIMBAL_TEST_MAX_OMEGA_TOTAL,
+                           GIMBAL_TEST_MAX_OMEGA_TOTAL);
+            // 墙的总速度限幅（只对 Pitch 生效）
+            if (Speed_Limit_Enable != 0U)
+            {
+                Math_Constrain(&speed_target, Speed_Limit_Min, Speed_Limit_Max);
+            }
+            // 原始需求单独留一份（见 OMEGA 分支的说明）。
+            Demand_Omega = speed_target;
+            // 位置环的纠偏量原样通过；速度环积分改成反号才清。
+            const float ff_speed_target =
+                (Math_Abs(Feedforward_Omega) < GIMBAL_TEST_STOP_BAND)
+                    ? 0.0f
+                    : Feedforward_Omega;
+            speed_target = Target_Omega + ff_speed_target;
+            Math_Constrain(&speed_target, -GIMBAL_TEST_MAX_OMEGA_TOTAL,
+                           GIMBAL_TEST_MAX_OMEGA_TOTAL);
+            // 墙的总速度限幅再钳一次：上面那份在重算时被覆盖掉了，
+            // 限速等于没生效 —— pitch 全速冲向窗口边缘，
+            // 预制动再把方向整个翻过来，变成撞墙式来回振荡。
+            if (Speed_Limit_Enable != 0U)
+            {
+                Math_Constrain(&speed_target, Speed_Limit_Min, Speed_Limit_Max);
+            }
+            // 反向迟滞保护：不再一步归零。
+            {
+                const float k_i = PID_Omega.Get_K_I();
+                const float i_out_now = PID_Omega.Get_Integral_Error() * k_i;
+                if ((k_i > 0.0f) && ((speed_target * i_out_now) < 0.0f))
+                {
+                    // 判据从总速度目标改成前馈：
+                    if (Math_Abs(ff_speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
+                    {
+                        const float max_step =
+                            GIMBAL_TEST_SPEED_I_REVERSE_DECAY_RATE * 0.001f;
+                        float i_out_next =
+                            i_out_now + ((i_out_now > 0.0f) ? -max_step : max_step);
+                        if ((i_out_next * i_out_now) <= 0.0f) { i_out_next = 0.0f; }
+                        PID_Omega.Set_Integral_Error(i_out_next / k_i);
+                    }
+                }
+            }
+            Speed_Target = speed_target;
+            PID_Omega.Set_Target(speed_target);
+            // 恢复有符号误差。取 min（实际，目标） 会让误差恒
+            PID_Omega.Set_Now(speed_feedback);
+            PID_Omega.TIM_Calculate_PeriodElapsedCallback();
+
+            Target_Current = PID_Omega.Get_Out();
+            // 电流前馈拖曳摩擦工作点前馈 + PI 残差（重新标定）。
+            Speed_Feedforward_Current = Gimbal_Speed_Current_Feedforward(
+                speed_target, GIMBAL_TEST_PITCH_SPEED_FF_BASE,
+                GIMBAL_TEST_PITCH_SPEED_FF_SLOPE);
+            Target_Current += Speed_Feedforward_Current;
+            // 松杆后的收停交给位置环：目标角冻结，位置误差换算成纠偏速度。
+        }
+
+        break;
+    }
+    default:
+    {
+        if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
+        {
+            Target_Voltage = 0.0f;
+        }
+        else if (Driver_Version == Motor_DJI_GM6020_Driver_Version_2023)
+        {
+            Target_Current = 0.0f;
+        }
+
+        break;
+    }
+    }
+
+}
+
+/************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

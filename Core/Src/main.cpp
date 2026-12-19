@@ -1,0 +1,391 @@
+/* USER CODE BEGIN Header */
+/**
+ * @file : main.c
+ * @brief : Chassis + USTC Booster + Gimbal + DR16 + BMI088
+ *
+ * *****************************************************************************
+ * *****************************************************************************
+ */
+/* USER CODE END Header */
+/* 头文件包含 ---- */
+#include "main.h"
+#include "can.h"
+#include "dma.h"
+#include "stm32f4xx_hal.h"
+#include "stm32f4xx_hal_def.h"
+#include "stm32f4xx_hal_uart.h"
+#include "usart.h"
+#include "gpio.h"
+#include "tim.h"
+#include "spi.h"
+
+/* Private includes ----------------------------------------------------------*/
+/* USER CODE BEGIN Includes */
+#include "2_Device/Motor/dvc_motor_dji.h"
+#include "2_Device/DR16/dvc_dr16.h"
+#include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
+#include "3_Chariot/1_Module/Chassis/crt_chassis.h"
+#include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_trace.h"
+#include "4_Interaction/ita_robot.h"
+#include "1_Middleware/1_Driver/UART/drv_uart.h"
+extern volatile uint8_t DR16_Launcher_RB;
+extern volatile uint8_t DR16_Launcher_RT;
+// 反向补偿武装状态。
+extern volatile uint8_t Gimbal_Gyro_Compensation_Armed;
+// 反向补偿的内部状态。
+extern volatile float Gimbal_Gyro_Compensation_Value;  // 补偿量, rad/s
+extern volatile float Gimbal_Gyro_Angle_Error;  // 累积的世界系角度误差, rad
+extern volatile float Gimbal_Gyro_Chassis_GZ;  // 底盘 Z 轴角速度, rad/s
+extern volatile float Gimbal_Yaw_Speed_Command;  // yaw 总速度目标, rad/s
+extern volatile float Gimbal_Yaw_Osc_Frequency;  // yaw 振荡频率, Hz（0 = 无）
+extern volatile float Gimbal_Yaw_Osc_Amplitude;  // yaw 振荡角度摆幅, rad（0 = 无）
+extern volatile float Gimbal_Pitch_Osc_Frequency;  // pitch 振荡频率, Hz（0 = 无）
+extern volatile float Gimbal_Pitch_Osc_Amplitude;  // pitch 振荡角度摆幅, rad（0 = 无）
+// 云台控制环执行频率探针（说明见 crt_gimbal_motor.cpp 顶部）。
+extern volatile uint32_t Gimbal_Ctrl_Tick_Count;
+extern volatile uint32_t Gimbal_Ctrl_Last_Tick;
+#include "1_Middleware/1_Driver/CAN/drv_can.h"
+#include "1_Middleware/1_Driver/TIM/drv_tim.h"
+#include "4_Interaction/ita_robot_scheduler.h"
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+/* USER CODE END Includes */
+
+/* Private typedef -----------------------------------------------------------*/
+/* USER CODE BEGIN PTD */
+
+/* USER CODE END PTD */
+
+/* Private define ------------------------------------------------------------*/
+/* USER CODE BEGIN PD */
+
+/* USER CODE END PD */
+
+/* 私有宏定义 -- */
+/* USER CODE BEGIN PM */
+
+/* USER CODE END PM */
+
+/* 私有变量 ------ */
+
+/* USER CODE BEGIN PV */
+
+// Class_AHRS_BMI088 BMI088_Chassis;
+Class_Robot robot;
+
+
+/* USER CODE END PV */
+
+/* 私有函数声明 -- */
+void SystemClock_Config(void);
+/* USER CODE BEGIN PFP */
+
+/* USER CODE END PFP */
+
+/* Private user code ---------------------------------------------------------*/
+/* USER CODE BEGIN 0 */
+
+/**
+ * @brief CAN1 接收回调 —— 底盘 C620 (0x201~0x204)、Booster (0x205~0x207)、GM6020 云台 (0x209/0x20A)
+ * @note CAN1 filters accept all standard data frames; dispatch by StdId.
+ */
+void CAN_Motor_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
+{
+    switch (Rx_Buffer->Header.StdId)
+    {
+        case (0x201):
+        {
+            robot.Chassis.Motor_Wheel[2].CAN_RxCpltCallback(Rx_Buffer->Data);  // 左前 -> wheel[2]
+        }
+        break;
+        case (0x202):
+        {
+            robot.Chassis.Motor_Wheel[3].CAN_RxCpltCallback(Rx_Buffer->Data);  // 右前 -> wheel[3]
+        }
+        break;
+        case (0x203):
+        {
+            robot.Chassis.Motor_Wheel[0].CAN_RxCpltCallback(Rx_Buffer->Data);  // 右后 -> wheel[0]
+        }
+        break;
+        case (0x204):
+        {
+            robot.Chassis.Motor_Wheel[1].CAN_RxCpltCallback(Rx_Buffer->Data);  // 左后 -> wheel[1]
+        }
+        break;
+        case (0x209):
+        {
+            robot.Gimbal.Motor_Yaw.CAN_RxCpltCallback(Rx_Buffer->Data);  // 云台 Yaw
+        }
+        break;
+        default:
+            break;
+    }
+}
+
+/**
+ * @brief CAN2 接收回调 —— 云台 + 发射机构
+ * @note 底盘 4 轮留在 CAN1，云台与发射机构整体搬到 CAN2。
+ *
+ * 0x205 拨弹 / 0x206 摩擦轮左 / 0x207 摩擦轮右（C620，控制帧 0x1FF）
+ * 0x209 云台 Yaw / 0x20A 云台 Pitch（GM6020，控制帧 0x2FF）
+ */
+/**
+ * @brief 调试用：记录 0x205 和 0x20A 两帧反馈的原始字节
+ * @note 这两个值在 CAN_Gimbal_Call_Back 里原样抄下来（Rx_Buffer->Data 的前 4 字节），
+ *
+ * 不经过 Data_Process、不经过任何电机对象。用来回答一个问题：
+ * 拨弹和云台 Pitch 拿到的到底是不是同一份反馈。
+ */
+static volatile int16_t g_raw205_angle = 0;
+static volatile int16_t g_raw205_omega = 0;
+static volatile int16_t g_raw20A_angle = 0;
+static volatile int16_t g_raw20A_omega = 0;
+
+// 因为一个CAN线只用一个回调函数，云台和发射机构在一条线上就这样写了
+void CAN_Gimbal_Booster_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
+{
+    switch (Rx_Buffer->Header.StdId)
+    {
+        case (0x205):
+        {
+            g_raw205_angle = (int16_t)((uint16_t)Rx_Buffer->Data[0] |
+                                       ((uint16_t)Rx_Buffer->Data[1] << 8));
+            g_raw205_omega = (int16_t)((uint16_t)Rx_Buffer->Data[2] |
+                                       ((uint16_t)Rx_Buffer->Data[3] << 8));
+            robot.Booster.Motor_Driver.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x206):
+        {
+            robot.Booster.Motor_Friction_Left.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x207):
+        {
+            robot.Booster.Motor_Friction_Right.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x209):
+        {
+            // yaw 的反馈两条总线都收：电调接在哪条总线上都能用。
+            robot.Gimbal.Motor_Yaw.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x20A):
+        {
+            g_raw20A_angle = (int16_t)((uint16_t)Rx_Buffer->Data[0] |
+                                       ((uint16_t)Rx_Buffer->Data[1] << 8));
+            g_raw20A_omega = (int16_t)((uint16_t)Rx_Buffer->Data[2] |
+                                       ((uint16_t)Rx_Buffer->Data[3] << 8));
+            robot.Gimbal.Motor_Pitch.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        default:
+            break;
+    }
+}
+
+/**
+ * @brief USART1 接收回调 —— DR16 遥控器 （DMA 空闲中断）
+ * @note DR16 实例由 Class_Robot 持有 (robot.DR16), 其 Init() 在 robot.Init()
+ *
+ * 内部完成，把 UART_Manage_Object 指向 &UART1_Manage_Object.
+ * 此处直接把 DMA 收下来的 buffer 喂给 robot.DR16,
+ */
+void UART_DR16_Call_Back(uint8_t *Buffer, uint16_t Length)
+{
+    robot.DR16.UART_RxCpltCallback(Buffer, Length);
+}
+
+/**
+ * @brief USART6 接收回调 —— Jetson 视觉链路
+ * @note 融合时从底盘工程继承。收到的是"一段字节"不是"一帧"，
+ *
+ * Class_Manifold 内部自己拼帧拆帧（cmd 1 云台指令 50 Hz / cmd 3 操作手提示 25 Hz）。
+ */
+void UART_Manifold_Call_Back(uint8_t *Buffer, uint16_t Length)
+{
+    robot.Manifold.UART_RxCpltCallback(Buffer, Length);
+}
+
+/* USER CODE END 0 */
+
+/**
+ * @brief The application entry point.
+ * @retval int
+ */
+int main(void)
+{
+
+  /* USER CODE BEGIN 1 */
+
+  /* USER CODE END 1 */
+
+  /* MCU Configuration--------------------------------------------------------*/
+
+  /* Reset of all peripherals, Initializes the Flash interface and the Systick. */
+      HAL_Init();
+
+  /* USER CODE BEGIN Init */
+
+  /* USER CODE END Init */
+
+  /* Configure the system clock */
+  SystemClock_Config();
+
+  /* USER CODE BEGIN SysInit */
+
+  /* USER CODE END SysInit */
+
+  /* Initialize all configured peripherals */
+  MX_GPIO_Init();
+  MX_DMA_Init();
+  MX_CAN1_Init();
+  MX_CAN2_Init();
+  MX_USART1_UART_Init();
+  MX_USART6_UART_Init();  // Kept available for future peripherals; diagnostics use USART1/COM5.
+  MX_TIM2_Init();
+  MX_SPI1_Init();
+  /* USER CODE BEGIN 2 */
+  robot.Init();
+  // CAN1 = 底盘 4 轮（0x201~0x204）；CAN2 = 云台 + 发射机构（0x205~0x20A）。
+  CAN_Init(&hcan1, CAN_Motor_Call_Back);
+  CAN_Init(&hcan2, CAN_Gimbal_Booster_Call_Back);
+    // 64 字节
+    UART_Init(&huart1, UART_DR16_Call_Back, 64);
+  // Manifold 靠 UART6_Manage_Object 找串口，顺序错了会收不到帧。
+  UART_Init(&huart6, UART_Manifold_Call_Back, UART_BUFFER_SIZE);
+
+#if GIMBAL_TRACE_ENABLE
+  Gimbal_Trace_Init();
+#endif
+  // TIM2 is configured for 1 kHz. The callback owns all robot/gimbal periodic tasks.
+  TIM_Init(&htim2, Robot_TIM2_PeriodElapsedCallback);
+  init_finished = true;
+  if (HAL_TIM_Base_Start_IT(&htim2) != HAL_OK) Error_Handler();
+
+    /* USER CODE END 2 */
+
+  /* Infinite loop */
+  /* USER CODE BEGIN WHILE */
+    while (1)
+    {
+      // Chassis, gimbal, launcher and CAN are all dispatched by the TIM2 scheduler.
+      robot.Loop();  // BMI088 SPI sampling runs here, outside the 1 ms ISR.
+      // 视觉链路（接收 / 回填 / 发送 / 1 秒存活）都在 Class_Robot::Loop() 里。
+
+      // 回传画图数据给上位机（USART1 的发送方向 PA9 -> dr16_bridge.py 的画图窗口）
+      {
+        // 诊断缓冲导出走同一条 USART1，导出期间让出串口。
+#if GIMBAL_TRACE_ENABLE
+        const bool trace_dumping = Gimbal_Trace_Service();
+#else
+        const bool trace_dumping = false;
+#endif
+
+      // 发送周期 150 ms。
+        constexpr uint32_t kTelemetryPeriodMs = 150U;
+        static uint32_t last_telemetry_tick = 0;
+        if (!trace_dumping && (HAL_GetTick() - last_telemetry_tick >= kTelemetryPeriodMs))
+        {
+          last_telemetry_tick = HAL_GetTick();
+          // 只回传全部 9 个电机的当前转速 (mrad/s), 顺序不能动:
+          // 1~4 底盘两路 CAN 四个轮子, 5~6 云台, 7 拨盘, 8~9 左右摩擦轮。
+          // 测速网站按第 8、9 路读 frL/frR, 所以后两路位置必须保持在这里。
+          const float telemetry[] = {
+              robot.Chassis.Motor_Wheel[2].Get_Now_Omega() * 1000.0f,  // 1 wLF 左前
+              robot.Chassis.Motor_Wheel[3].Get_Now_Omega() * 1000.0f,  // 2 wRF 右前
+              robot.Chassis.Motor_Wheel[0].Get_Now_Omega() * 1000.0f,  // 3 wRB 右后
+              robot.Chassis.Motor_Wheel[1].Get_Now_Omega() * 1000.0f,  // 4 wLB 左后
+              robot.Gimbal.Motor_Yaw.Get_Now_Omega() * 1000.0f,        // 5 yaw
+              robot.Gimbal.Motor_Pitch.Get_Now_Omega() * 1000.0f,      // 6 pitch
+              robot.Booster.Motor_Driver.Get_Now_Omega() * 1000.0f,    // 7 dial
+              robot.Booster.Motor_Friction_Left.Get_Now_Omega() * 1000.0f,   // 8 frL
+              robot.Booster.Motor_Friction_Right.Get_Now_Omega() * 1000.0f,  // 9 frR
+          };
+          static_assert(sizeof(telemetry) / sizeof(telemetry[0]) == 9U,
+                        "telemetry 元素数必须 = Send_Telemetry 的道数 = 9");
+          static_assert(9U <= DR16_TELEMETRY_MAX_CHANNEL,
+                        "遥测道数不得超过 DR16_TELEMETRY_MAX_CHANNEL");
+          robot.DR16.Send_Telemetry(telemetry, 9);
+        }
+      }
+      HAL_Delay(1);
+    /* USER CODE END WHILE */
+
+    /* USER CODE BEGIN 3 */
+  }
+  /* USER CODE END 3 */
+}
+
+/**
+ * @brief System Clock Configuration
+ * @retval None
+ */
+void SystemClock_Config(void)
+{
+  RCC_OscInitTypeDef RCC_OscInitStruct = {0};
+  RCC_ClkInitTypeDef RCC_ClkInitStruct = {0};
+
+  /**
+   */
+  __HAL_RCC_PWR_CLK_ENABLE();
+  __HAL_PWR_VOLTAGESCALING_CONFIG(PWR_REGULATOR_VOLTAGE_SCALE1);
+
+  /**
+   * in the RCC_OscInitTypeDef structure.
+   */
+  RCC_OscInitStruct.OscillatorType = RCC_OSCILLATORTYPE_HSI;
+  RCC_OscInitStruct.HSIState = RCC_HSI_ON;
+  RCC_OscInitStruct.HSICalibrationValue = RCC_HSICALIBRATION_DEFAULT;
+  RCC_OscInitStruct.PLL.PLLState = RCC_PLL_ON;
+  RCC_OscInitStruct.PLL.PLLSource = RCC_PLLSOURCE_HSI;
+  RCC_OscInitStruct.PLL.PLLM = 8;
+  RCC_OscInitStruct.PLL.PLLN = 168;
+  RCC_OscInitStruct.PLL.PLLP = RCC_PLLP_DIV2;
+  RCC_OscInitStruct.PLL.PLLQ = 4;
+  if (HAL_RCC_OscConfig(&RCC_OscInitStruct) != HAL_OK)
+  {
+    Error_Handler();
+  }
+
+  /**
+   */
+  RCC_ClkInitStruct.ClockType = RCC_CLOCKTYPE_HCLK|RCC_CLOCKTYPE_SYSCLK
+                              |RCC_CLOCKTYPE_PCLK1|RCC_CLOCKTYPE_PCLK2;
+  RCC_ClkInitStruct.SYSCLKSource = RCC_SYSCLKSOURCE_PLLCLK;
+  RCC_ClkInitStruct.AHBCLKDivider = RCC_SYSCLK_DIV1;
+  RCC_ClkInitStruct.APB1CLKDivider = RCC_HCLK_DIV4;
+  RCC_ClkInitStruct.APB2CLKDivider = RCC_HCLK_DIV2;
+
+  if (HAL_RCC_ClockConfig(&RCC_ClkInitStruct, FLASH_LATENCY_5) != HAL_OK)
+  {
+    Error_Handler();
+  }
+}
+
+/* USER CODE BEGIN 4 */
+
+/* USER CODE END 4 */
+
+/**
+ * @brief This function is executed in case of error occurrence.
+ * @retval None
+ */
+void Error_Handler(void)
+{
+  /* USER CODE BEGIN Error_Handler_Debug */
+  /* User can add his own implementation to report the HAL error return state */
+  __disable_irq();
+  while (1)
+  {
+  }
+  /* USER CODE END Error_Handler_Debug */
+}
+#ifdef USE_FULL_ASSERT
+  /* #warning "Using the full assertion could interferes with the performance." */
+  /* assert_param(expr); */
+#endif /* USE_FULL_ASSERT */

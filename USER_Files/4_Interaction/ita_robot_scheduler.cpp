@@ -1,0 +1,41 @@
+/**
+ * @file    ita_robot_scheduler.cpp
+ * @brief   TIM2 1 ms 调度器：整机与云台 1 ms，底盘 2 ms，电机存活检测 100 ms
+ * @author  yssickjgd (1345578933@qq.com)
+ * @version 1.0
+ *
+ * @copyright USTC-RoboWalker (c) 2023-2024
+ *
+ */
+
+#include "ita_robot_scheduler.h"
+#include "ita_robot.h"
+#include "1_Middleware/1_Driver/CAN/drv_can.h"
+#include <cstdint>
+
+extern Class_Robot robot;
+
+void Robot_TIM2_PeriodElapsedCallback(void)
+{
+    static uint8_t divider_2ms = 0U;
+    static uint8_t divider_100ms = 0U;
+
+    // Keep sensor/input and gimbal calculations on a fixed 1 ms cadence.
+    robot.TIM_1ms_Calculate_Callback();
+
+    // Chassis feedback/control is intentionally updated every 2 ms, before TX.
+    if (++divider_2ms >= 2U)
+    {
+        divider_2ms = 0U;
+        robot.TIM_2ms_Calculate_PeriodElapsedCallback();
+    }
+
+    if (++divider_100ms >= 100U)
+    {
+        divider_100ms = 0U;
+        robot.TIM_100ms_Alive_PeriodElapsedCallback();
+    }
+
+    // Send the freshest command buffers after this tick's control calculations.
+    TIM_CAN_PeriodElapsedCallback();
+}

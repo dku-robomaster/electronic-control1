@@ -1,0 +1,393 @@
+/**
+ * @file crt_gimbal.h
+ * @author yssickjgd (1345578933@qq.com)
+ * @brief 云台电控
+ * @version 0.1
+ * @copyright USTC-RoboWalker (c) 2023
+ */
+
+/**
+ * @brief 云台陀螺仪对应关系
+ *
+ * x pitch
+ * z yaw
+ */
+
+#ifndef CRT_GIMBAL_H
+#define CRT_GIMBAL_H
+
+#include "3_Chariot/1_Module/Gimbal/gimbal_test_config.h"
+
+/* 头文件包含 ---- */
+
+#include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_motor.h"
+#include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
+#include "3_Chariot/2_Posture/Posture/crt_posture.h"
+
+/* 外部变量 ------ */
+
+// 俯仰轴重力前馈的实际下发值, A。
+extern volatile float Gimbal_Pitch_Gravity_FF;
+
+// pitch 堵转标志（0/1），定义在 crt_gimbal.cpp。
+extern volatile uint8_t Gimbal_Pitch_Stall_Flag;
+
+// "上电归位斜坡进行中"标志（跨文件共享）。
+// 1 = 交互层正在把目标角以斜坡带回水平，此时目标角允许暂时出操作窗口。
+extern volatile uint8_t Gimbal_Pitch_Home_Ramp_Active;
+
+/* 宏定义 -------- */
+
+/* 类型定义 ------ */
+
+/**
+ * @brief 云台控制类型
+ */
+enum Enum_Gimbal_Control_Type
+{
+    Gimbal_Control_Type_DISABLE = 0,
+    Gimbal_Control_Type_ANGLE,
+    Gimbal_Control_Type_OMEGA,
+};
+
+/**
+ * @brief Specialized, 云台类
+ */
+class Class_Gimbal
+{
+public:
+
+    // yaw轴电机
+    Class_Gimbal_Yaw_Motor_DJI_GM6020 Motor_Yaw;
+
+    // pitch轴电机
+    Class_Gimbal_Pitch_Motor_DJI_GM6020 Motor_Pitch;
+
+    void Init();
+
+    // 绑定姿态感知模块（车头基准与底盘反向补偿）。
+    void Set_Posture(Class_Posture *__Posture);
+
+    inline float Get_Now_Yaw_Angle();
+
+    // yaw 的位置误差（目标角 - 实际角）, rad。
+    inline float Get_Yaw_Position_Error();
+
+    inline float Get_Now_Pitch_Angle();
+
+    // pitch 零点基准是否已锁存：没锁存时软件角没有物理意义。
+    inline uint8_t Get_Pitch_Level_Ready();
+
+    // yaw 车头基准是否已建立：没建立时"相对车头"的角没有物理意义。
+    inline uint8_t Get_Yaw_Heading_Ready();
+
+    // 相对车头的 yaw 角, rad：0 = 枪口指向车头（底盘换算用这个）。
+    inline float Get_Yaw_Heading_Angle();
+
+    // 车头在编码器累加角域的位置, rad（复位的目标角）。
+    inline float Get_Yaw_Heading_Position();
+
+    // 车头处的单圈绝对角, rad（0 = 未标定）。
+    inline float Get_Yaw_Heading_Raw();
+
+    inline float Get_Target_Yaw_Angle();
+
+    inline float Get_Target_Pitch_Angle();
+
+    inline float Get_Target_Yaw_Omega();
+
+    inline float Get_Target_Pitch_Omega();
+
+    // pitch 软件限位（已含零点偏移，单位 rad，软件正方向 = 抬头）。
+    inline float Get_Pitch_Min_Limit();
+
+    inline float Get_Pitch_Max_Limit();
+
+    inline void Set_Gimbal_Control_Type(Enum_Gimbal_Control_Type __Gimbal_Control_Type);
+
+    inline void Set_Target_Yaw_Angle(float __Target_Yaw_Angle);
+
+    inline void Set_Target_Pitch_Angle(float __Target_Pitch_Angle);
+
+    inline void Set_Target_Yaw_Omega(float __Target_Yaw_Omega);
+
+    inline void Set_Target_Pitch_Omega(float __Target_Pitch_Omega);
+
+    // 告诉云台层"上电归位斜坡进行中"。
+    inline void Set_Pitch_Home_Ramp_Active(uint8_t active);
+
+    // 设定归位斜坡这一拍的目标角速率（软件角域，正 = 抬头）。
+    inline void Set_Pitch_Home_Ramp_Rate(float rate);
+
+    void TIM_100ms_Alive_PeriodElapsedCallback();
+
+    void TIM_1ms_Resolution_PeriodElapsedCallback();
+
+    void TIM_1ms_Control_PeriodElapsedCallback();
+
+protected:
+    // 初始化相关常量
+
+    // 常量
+
+    // pitch轴最小值
+    float Min_Pitch_Angle = GIMBAL_TEST_PITCH_MIN_ANGLE;
+    // pitch轴最大值
+    float Max_Pitch_Angle = GIMBAL_TEST_PITCH_MAX_ANGLE;
+
+    // pitch 零点偏移, rad。
+    float Pitch_Angle_Offset = 0.0f;
+    bool Pitch_Angle_Offset_Locked = false;
+
+    // 姿态感知模块：车头基准与底盘反向补偿都在里面。
+    Class_Posture *Posture = nullptr;
+
+    // 内部变量
+
+    // 读变量
+
+    // yaw轴当前角度
+    float Now_Yaw_Angle = 0.0f;
+    // pitch轴当前角度
+    float Now_Pitch_Angle = 0.0f;
+
+    // 写变量
+
+    // 云台状态
+    Enum_Gimbal_Control_Type Gimbal_Control_Type = Gimbal_Control_Type_DISABLE;
+
+    // 读写变量
+
+    // yaw轴目标角度
+    float Target_Yaw_Angle = 0.0f;
+    // pitch轴目标角度
+    float Target_Pitch_Angle = 0.0f;
+
+    // yaw轴目标角速度
+    float Target_Yaw_Omega = 0.0f;
+    // pitch轴目标角速度
+    float Target_Pitch_Omega = 0.0f;
+
+    // pitch 归位斜坡这一拍的目标角速率, rad/s（软件角域，正 = 抬头）。
+    float Pitch_Home_Ramp_Rate = 0.0f;
+
+    // 内部函数
+
+    void Self_Resolution();
+
+    void Output();
+};
+
+/* 外部变量 ------ */
+
+/* 函数声明 ------ */
+
+/**
+ * @brief 获取yaw轴当前角度
+ * @return float yaw轴当前角度
+ */
+inline float Class_Gimbal::Get_Now_Yaw_Angle()
+{
+    return (Now_Yaw_Angle);
+}
+
+/**
+ * @brief yaw 的位置误差（目标角 - 实际角）, rad
+ * @return float 位置误差, rad
+ */
+inline float Class_Gimbal::Get_Yaw_Position_Error()
+{
+    return (Target_Yaw_Angle - Now_Yaw_Angle);
+}
+
+/**
+ * @brief 获取pitch轴当前角度
+ * @return float pitch轴当前角度
+ */
+inline float Class_Gimbal::Get_Now_Pitch_Angle()
+{
+    return (Now_Pitch_Angle);
+}
+
+/**
+ * @brief pitch 零点基准是否已锁存
+ * @return uint8_t 1 = 已锁存（软件角有物理意义）, 0 = 未锁存
+ */
+inline uint8_t Class_Gimbal::Get_Pitch_Level_Ready()
+{
+    return (Pitch_Angle_Offset_Locked ? 1U : 0U);
+}
+
+/**
+ * @brief yaw 车头基准是否已建立
+ * @return uint8_t 1 = 已建立, 0 = 未建立
+ */
+/**
+ * @brief 绑定姿态感知模块
+ * @param __Posture 姿态感知模块
+ */
+inline void Class_Gimbal::Set_Posture(Class_Posture *__Posture)
+{
+    Posture = __Posture;
+}
+
+/**
+ * @brief yaw 车头基准是否已建立
+ * @return uint8_t 1 = 已建立, 0 = 未建立
+ */
+inline uint8_t Class_Gimbal::Get_Yaw_Heading_Ready()
+{
+    return ((Posture != nullptr) ? Posture->Get_Heading_Ready() : 0U);
+}
+
+/**
+ * @brief 相对车头的 yaw 角
+ * @return float 0 = 枪口指向车头, rad
+ */
+inline float Class_Gimbal::Get_Yaw_Heading_Angle()
+{
+    return ((Posture != nullptr) ? Posture->Get_Heading_Angle() : Now_Yaw_Angle);
+}
+
+/**
+ * @brief 车头在编码器累加角域的位置
+ * @return float 车头处的编码器累加角, rad
+ */
+inline float Class_Gimbal::Get_Yaw_Heading_Position()
+{
+    return ((Posture != nullptr) ? Posture->Get_Heading_Position() : 0.0f);
+}
+
+/**
+ * @brief 车头处的单圈绝对角
+ * @return float rad（0 = 未标定）
+ */
+inline float Class_Gimbal::Get_Yaw_Heading_Raw()
+{
+    return ((Posture != nullptr) ? Posture->Get_Heading_Raw() : 0.0f);
+}
+
+/**
+ * @brief 获取yaw轴目标角度
+ * @return float yaw轴目标角度
+ */
+inline float Class_Gimbal::Get_Target_Yaw_Angle()
+{
+    return (Target_Yaw_Angle);
+}
+
+/**
+ * @brief 获取pitch轴目标角度
+ * @return float pitch轴目标角度
+ */
+inline float Class_Gimbal::Get_Target_Pitch_Angle()
+{
+    return (Target_Pitch_Angle);
+}
+
+/**
+ * @brief 获取yaw轴目标角速度
+ * @return float yaw轴目标角速度
+ */
+inline float Class_Gimbal::Get_Target_Yaw_Omega()
+{
+    return (Target_Yaw_Omega);
+}
+
+/**
+ * @brief 获取pitch轴目标角速度
+ * @return float pitch轴目标角速度
+ */
+inline float Class_Gimbal::Get_Target_Pitch_Omega()
+{
+    return (Target_Pitch_Omega);
+}
+
+/**
+ * @brief 获取pitch轴软件限位下限（含零点偏移）
+ * @return float pitch轴最小角, rad
+ */
+inline float Class_Gimbal::Get_Pitch_Min_Limit()
+{
+    return (Min_Pitch_Angle);
+}
+
+/**
+ * @brief 获取pitch轴软件限位上限（含零点偏移）
+ * @return float pitch轴最大角, rad
+ */
+inline float Class_Gimbal::Get_Pitch_Max_Limit()
+{
+    return (Max_Pitch_Angle);
+}
+
+/**
+ * @brief 设定云台状态
+ * @param __Gimbal_Control_Type 云台状态
+ */
+inline void Class_Gimbal::Set_Gimbal_Control_Type(Enum_Gimbal_Control_Type __Gimbal_Control_Type)
+{
+    Gimbal_Control_Type = __Gimbal_Control_Type;
+}
+
+/**
+ * @brief 设定"上电归位斜坡进行中"标志
+ *
+ * 斜坡期间目标角允许暂时超出操作窗口 —— 否则"从窗口外走回水平"
+ * 这条路径会被墙堵死。
+ */
+inline void Class_Gimbal::Set_Pitch_Home_Ramp_Active(uint8_t active)
+{
+    Gimbal_Pitch_Home_Ramp_Active = (active != 0U) ? 1U : 0U;
+}
+
+/**
+ * @brief 设定归位斜坡这一拍的目标角速率
+ *
+ * 位置环是纯 P：跟一个匀速移动的目标之间会差一个 v/Kp 的稳态滞后。
+ * 把斜坡自己的速率当前馈进速度环，位置误差就不再累积。
+ */
+inline void Class_Gimbal::Set_Pitch_Home_Ramp_Rate(float rate)
+{
+    Pitch_Home_Ramp_Rate = rate;
+}
+
+/**
+ * @brief 设定yaw轴角度
+ * @param __Target_Yaw_Angle yaw轴角度
+ */
+inline void Class_Gimbal::Set_Target_Yaw_Angle(float __Target_Yaw_Angle)
+{
+    Target_Yaw_Angle = __Target_Yaw_Angle;
+}
+
+/**
+ * @brief 设定pitch轴角度
+ * @param __Target_Pitch_Angle pitch轴角度
+ */
+inline void Class_Gimbal::Set_Target_Pitch_Angle(float __Target_Pitch_Angle)
+{
+    Target_Pitch_Angle = __Target_Pitch_Angle;
+}
+
+/**
+ * @brief 设定yaw轴角速度
+ * @param __Target_Yaw_Omega yaw轴角速度
+ */
+inline void Class_Gimbal::Set_Target_Yaw_Omega(float __Target_Yaw_Omega)
+{
+    Target_Yaw_Omega = __Target_Yaw_Omega;
+}
+
+/**
+ * @brief 设定pitch轴角速度
+ * @param __Target_Pitch_Omega pitch轴角速度
+ */
+inline void Class_Gimbal::Set_Target_Pitch_Omega(float __Target_Pitch_Omega)
+{
+    Target_Pitch_Omega = __Target_Pitch_Omega;
+}
+
+#endif
+
+/************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/
