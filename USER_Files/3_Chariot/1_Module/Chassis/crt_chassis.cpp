@@ -137,7 +137,10 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
 }
 
 /**
- * @brief 自身解算 (麦轮正解算: 由轮速反推底盘速度)
+ * @brief 自身解算 (麦轮平动正解算 + AHRS 姿态反馈)
+ *
+ * 自转角速度不从轮速反推(麦轮编码器只能直接给平动的最小二乘反馈), 用陀螺仪:
+ * Get_Now_AHRS_Omega() / Angle_Pitch / Angle_Roll。
  *
  */
 void Class_Chassis::Self_Resolution()
@@ -146,7 +149,6 @@ void Class_Chassis::Self_Resolution()
 
     Now_Velocity_X = 0.0f;
     Now_Velocity_Y = 0.0f;
-    Now_Omega = 0.0f;
 
     // 死区检测: 4 个电机转速都很小时, 强制底盘速度为 0,
     // 避免编码器零点噪声/静摩擦残量使 PID 输入不为零导致电机空转
@@ -168,10 +170,6 @@ void Class_Chassis::Self_Resolution()
             Now_Velocity_X += (wheel_omega * arm_cos_f32(steer_angle) * Wheel_Radius) / 4.0f;
             Now_Velocity_Y += (wheel_omega * arm_sin_f32(steer_angle) * Wheel_Radius) / 4.0f;
         }
-        // 麦轮下, sin(steer_angle - Wheel_Azimuth[i]) == 0, 所以严格按公式该式恒为 0,
-        // Omega 真正由陀螺仪提供 (见 Get_Now_AHRS_Omega / PID_Omega 反馈链)。
-        // 这里仍保留原公式形式, 显式为 0, 不影响物理意义。
-        Now_Omega += (wheel_omega * arm_sin_f32(steer_angle - Wheel_Azimuth[i]) * Wheel_Radius / Wheel_To_Core_Distance[i]) / 4.0f;
     }
 
     // 姿态解算 (来自陀螺仪, 带 NaN 保护)
@@ -188,19 +186,14 @@ void Class_Chassis::Self_Resolution()
         Angle_Roll = roll;
     }
 
-    // 斜坡法向量 (底盘坐标系下的重力方向)
-    Slope_Direction_X = arm_sin_f32(pitch) * arm_cos_f32(roll);
-    Slope_Direction_Y = -arm_sin_f32(roll);
+    // 竖直向上的单位向量在底盘坐标(+X 右, +Y 前, +Z 上)的分量(斜坡法向, 与重力反向)。
+    // AHRS 仍是旧的车体轴(前/左/上): 旧 forward=pitch 方向, 旧 left=-sin(roll)。
+    // 换到新底盘轴: +X右 = -旧左 = +sin(roll); +Y前 = 旧前 = sin(pitch)cos(roll)。
+    // 水平静止时为 (0,0,1)。
+    Slope_Direction_X = arm_sin_f32(roll);
+    Slope_Direction_Y = arm_sin_f32(pitch) * arm_cos_f32(roll);
     Slope_Direction_Z = arm_cos_f32(pitch) * arm_cos_f32(roll);
 
-    // 计算功率值
-    Now_Motor_Power = 0.0f;
-    Now_Wheel_Motor_Power = 0.0f;
-    for (int i = 0; i < 4; i++)
-    {
-        Now_Motor_Power += Motor_Wheel[i].Get_Now_Power();
-        Now_Wheel_Motor_Power += Motor_Wheel[i].Get_Now_Power();
-    }
 }
 
 /**
@@ -371,6 +364,37 @@ void Class_Chassis::Dynamics_Inverse_Resolution()
     if (isnan(force_x))    force_x    = 0.0f;
     if (isnan(force_y))    force_y    = 0.0f;
     if (isnan(yaw_torque)) yaw_torque = 0.0f;
+
+    // ---------- Step 0: 底盘斜坡重力前馈 ----------
+    // 车体水平面内的竖直向上分量为 (Slope_X, Slope_Y); 重力在车体平面的分量与之反向,
+    // 大小为 m*g*sin(坡角), 方向朝坡下。要抵消它, 驱动前馈应朝坡上加:
+    //   F_ff = +m*g*(Slope_X, Slope_Y), 限总幅值; 再与 PID 输出的 traction force 相加,
+    //   后面照常沿各轮 Azimuth 投影、乘轮半径和力-电流系数, 不另写一套分配。
+    // 仅在有运动目标(non-deadzone)时生效: 松杆停车仍由零指令/主动刹停接管, 不会自己冲坡。
+    // 坡很平(tangent<deadband)或姿态异常(Z<=0.3)不补, 避免估计零偏让平路自己走。
+    {
+        const float slope_tangent = sqrtf(Slope_Direction_X * Slope_Direction_X +
+                                          Slope_Direction_Y * Slope_Direction_Y);
+        if (Slope_Direction_Z > 0.3f && slope_tangent > Params::chassis_gravity_comp_deadband)
+        {
+            const float gravity_comp_gain = Params::chassis_mass * Params::chassis_gravity_acceleration
+                                          * Params::chassis_gravity_comp_scale
+                                          * Params::chassis_gravity_comp_sign;
+            float gravity_force_x = gravity_comp_gain * Slope_Direction_X;
+            float gravity_force_y = gravity_comp_gain * Slope_Direction_Y;
+            const float gravity_force_abs = sqrtf(gravity_force_x * gravity_force_x +
+                                                  gravity_force_y * gravity_force_y);
+            const float gravity_force_max = Params::chassis_gravity_comp_force_max;
+            if (gravity_force_abs > gravity_force_max)
+            {
+                const float scale = gravity_force_max / gravity_force_abs;
+                gravity_force_x *= scale;
+                gravity_force_y *= scale;
+            }
+            force_x += gravity_force_x;
+            force_y += gravity_force_y;
+        }
+    }
 
     // ---------- Step 0.5: 纯平移时的偏航角速度慢积分 ----------
     // 只靠 PID_Omega 的 P=0.3 对付平移侧向力产生的恒定偏航扰动, 会有稳态角速度误差;

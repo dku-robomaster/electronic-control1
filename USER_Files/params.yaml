@@ -62,6 +62,21 @@ chassis:
   wheel_to_core_distance_3: 0.2758
   # 底盘重心高度, m（几何量, 不是轮心高度）
   center_height: 0.15
+  # ── 底盘斜坡重力前馈 ──
+  # 由 AHRS 的 pitch/roll 得到车体坐标里的竖直向上方向, 重力沿车体平面的分量给驱动前馈。
+  # mass 是整车质量 kg: 10 kg 是暂用的估计值, 称重后必须改; 偏小只会少补, 不会冲坡。
+  mass: 10.0
+  # 重力加速度, m/s²
+  gravity_acceleration: 9.80665
+  # 前馈比例, 1.0 = 按 mass*g*sin(坡角)全补; 当前无坡道需求, 置 0 关闭备用功能,
+  # 以后上坡前再按实际整车质量与标定结果调到 0.2~1.0。
+  gravity_comp_scale: 0.0
+  # 前馈方向符号, +1 / -1（若实车表现为往坡下加速, 先改成 -1 验证安装轴向）
+  gravity_comp_sign: 1.0
+  # 补偿总力上限, N（防姿态角异常时猛冲）
+  gravity_comp_force_max: 40.0
+  # 坡度死区, 无量纲（水平面附近 sinθ 很小时不补, 防 pitch/roll 零偏造成平路自走）
+  gravity_comp_deadband: 0.015
   # 轮心位置角, rad。坐标系: +X 车右, +Y 车头, +Z 朝上; 从 +X 向 +Y 逆时针为正。
   # 实车位置, 俯视车头朝上: 右前 +X+Y, 左前 -X+Y, 左后 -X-Y, 右后 +X-Y。
   # wheel[0] 右后315°(7π/4), wheel[1] 左后225°(5π/4), wheel[2] 左前135°(3π/4), wheel[3] 右前45°(π/4)

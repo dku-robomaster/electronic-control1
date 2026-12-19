@@ -31,6 +31,12 @@ namespace Params
     constexpr float chassis_wheel_to_core_distance_2 = 0.2758f;
     constexpr float chassis_wheel_to_core_distance_3 = 0.2758f;
     constexpr float chassis_center_height = 0.15f;
+    constexpr float chassis_mass = 10.0f;
+    constexpr float chassis_gravity_acceleration = 9.80665f;
+    constexpr float chassis_gravity_comp_scale = 0.0f;
+    constexpr float chassis_gravity_comp_sign = 1.0f;
+    constexpr float chassis_gravity_comp_force_max = 40.0f;
+    constexpr float chassis_gravity_comp_deadband = 0.015f;
     constexpr float chassis_wheel_position_angle_0 = 5.4977874755859375f;
     constexpr float chassis_wheel_position_angle_1 = 3.9269909858703613f;
     constexpr float chassis_wheel_position_angle_2 = 2.356194496154785f;

@@ -84,17 +84,11 @@ public:
 
     void Init();
 
-    inline float Get_Now_Motor_Power();
-
-    inline float Get_Now_Wheel_Motor_Power();
-
     inline float Get_Wheel_Factor();
 
     inline float Get_Now_Velocity_X();
 
     inline float Get_Now_Velocity_Y();
-
-    inline float Get_Now_Omega();
 
     inline float Get_Now_AHRS_Omega();
 
@@ -223,11 +217,6 @@ protected:
 
     // 读变量
 
-    // 功率
-    float Now_Motor_Power = 0.0f;
-    // 轮向电机功率
-    float Now_Wheel_Motor_Power = 0.0f;
-
     // 轮向电机功率因数
     float Wheel_Factor = 0.0f;
 
@@ -235,14 +224,13 @@ protected:
     float Now_Velocity_X = 0.0f;
     // 当前速度Y
     float Now_Velocity_Y = 0.0f;
-    // 当前角速度 (来自轮速计)
-    float Now_Omega = 0.0f;
 
     // 底盘相对Odom角度
     float Angle_Pitch = 0.0f;
     float Angle_Roll = 0.0f;
 
-    // 斜坡法向量在底盘方向向量
+    // 底盘坐标(+X 右, +Y 前, +Z 上)里竖直向上的方向向量(斜坡法向)。
+    // 与重力方向相反; 水平静止时 (0,0,1)。目前用于 Dynamics 的斜坡重力前馈。
     float Slope_Direction_X = 0.0f;
     float Slope_Direction_Y = 0.0f;
     float Slope_Direction_Z = 1.0f;
@@ -295,26 +283,6 @@ protected:
 /* Exported function declarations --------------------------------------------*/
 
 /**
- * @brief 获取功率
- *
- * @return float 功率
- */
-inline float Class_Chassis::Get_Now_Motor_Power()
-{
-    return (Now_Motor_Power);
-}
-
-/**
- * @brief 获取轮向电机功率
- *
- * @return float 轮向电机功率
- */
-inline float Class_Chassis::Get_Now_Wheel_Motor_Power()
-{
-    return (Now_Wheel_Motor_Power);
-}
-
-/**
  * @brief 获取轮向电机功率因数
  *
  * @return float 轮向电机功率因数
@@ -345,16 +313,6 @@ inline float Class_Chassis::Get_Now_Velocity_Y()
 }
 
 /**
- * @brief 获取当前角速度
- *
- * @return float 当前角速度
- */
-inline float Class_Chassis::Get_Now_Omega()
-{
-    return (Now_Omega);
-}
-
-/**
  * @brief 获取当前自转角速度, 优先使用陀螺仪数据, rad/s
  * 反馈符号必须与底盘执行器约定的正方向一致(顺时针为正): 原始陀螺 Z 取反。
  * 2026-12-19 实测: 用 +Get_Omega_Z() 会让偏航环变成正反馈, 横移时自转发散。
@@ -366,7 +324,7 @@ inline float Class_Chassis::Get_Now_AHRS_Omega()
     if (AHRS_Chassis == nullptr ||
         AHRS_Chassis->Get_Status() != AHRS_BMI088_Status_ENABLE)
     {
-        return (Now_Omega);   // 或直接 return 0.0f
+        return 0.0f;   // 陀螺仪未就绪: 没有可信角速度, 不给旧值/伪造值
     }
     return (-AHRS_Chassis->Get_Omega_Z());
 }
