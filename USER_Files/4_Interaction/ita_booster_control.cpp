@@ -310,9 +310,14 @@ void Class_Robot::Booster_Control()
     static bool rt_pressed_previous = false;
     static uint32_t rt_pressed_ms = 0U;
 
+#if LAUNCHER_BENCH
+    // 台架版不做热量：不算热量、不限频、不拦发，射速固定为全速。
+    Booster.Set_Max_Ammo_Shoot_Frequency(LAUNCHER_BENCH_SHOOT_FREQUENCY);
+#else
     UpdateLocalHeat(*this);
     // 热量 FSM 必须在热量与热量上限都更新之后刷新。
     UpdateHeatFSM(*this);
+#endif
 
     const uint32_t now = HAL_GetTick();
     const bool remote_alive = (DR16_Last_Frame_Tick != 0U) &&
@@ -323,6 +328,10 @@ void Class_Robot::Booster_Control()
     // 遥控器掉线：无条件失能，但保留摩擦轮的开关意图。
     if (!remote_alive)
     {
+#if LAUNCHER_BENCH
+        // 台架上位机掉线/重连后必须重新按 F 才允许起转。
+        friction_enabled = false;
+#endif
         rb_release_seen = false;
         rb_previous = false;
         trigger_armed = false;
@@ -332,6 +341,19 @@ void Class_Robot::Booster_Control()
         Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
         return;
     }
+
+#if LAUNCHER_BENCH
+    // 台架调速：键鼠上位机用 mouse_z = 目标 rad/s × 10；限幅后写回摩擦轮目标。
+    {
+        const int16_t gear_raw = Now_UART_Rx_Data.Mouse_Z;
+        if (gear_raw > 0)
+        {
+            float gear = (float)gear_raw * 0.1f;
+            Math_Constrain(&gear, LAUNCHER_BENCH_GEAR_MIN_RAD_S, LAUNCHER_BENCH_GEAR_MAX_RAD_S);
+            Booster.Set_Friction_Omega(gear);
+        }
+    }
+#endif
 
     // 原来这里有一行 `#if RM_BENCH_FRICTION_GEAR`，
     if (DR16_Launcher_RB == 0U)

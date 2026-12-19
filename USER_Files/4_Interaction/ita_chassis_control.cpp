@@ -1,6 +1,6 @@
 /**
  * @file    ita_chassis_control.cpp
- * @brief   底盘交互控制：功率管理、小陀螺/跟随、完整速度规划链
+ * @brief   底盘交互控制：功率管理、小陀螺/底盘对准云台、完整速度规划链
  * @author  yssickjgd (1345578933@qq.com)
  * @version 1.0
  *
@@ -8,7 +8,7 @@
  *
  * 和 ita_gimbal_control.cpp / ita_booster_control.cpp 平级：
  * 三者都是 Class_Robot 的成员函数实现，只是按部件拆到不同文件。
- * 底盘特有的逻辑（功率上限、超容补偿、小陀螺、跟随 PID、
+ * 底盘特有的逻辑（功率上限、超容补偿、小陀螺、B 键底盘对准云台、
  * 云台系<->底盘系速度换算）都收在这里。
  */
 #include "ita_robot.h"
@@ -105,11 +105,13 @@ void Class_Robot::Chassis_Control()
     if (init_finished == false)
     {
         // 上电前 1ms: 啥都不干
+        Chassis_Align_Mode_Status = false;
         Chassis.Set_Chassis_Control_Type(Chassis_Control_Type_DISABLE);
         return;
     }
     if (DR16.Get_Status() == DR16_Status_DISABLE) //|| DR16.Get_Left_Switch() == DR16_Switch_Status_DOWN)
     {
+        Chassis_Align_Mode_Status = false;
         Chassis.Set_Chassis_Control_Type(Chassis_Control_Type_DISABLE);
         return;
     }
@@ -128,11 +130,9 @@ void Class_Robot::Chassis_Control()
         // 遥控器摇杆值
         float dr16_left_x = DR16.Get_Left_X();
         float dr16_left_y = DR16.Get_Left_Y();
-        float dr16_yaw = DR16.Get_Yaw();
         // 排除死区
         dr16_left_x = Math_Abs(dr16_left_x) > DR16_Rocker_Dead_Zone ? dr16_left_x : 0.0f;
         dr16_left_y = Math_Abs(dr16_left_y) > DR16_Rocker_Dead_Zone ? dr16_left_y : 0.0f;
-        dr16_yaw = Math_Abs(dr16_yaw) > DR16_Rocker_Dead_Zone ? dr16_yaw : 0.0f;
 
         // 摇杆控制
         // 车体坐标系按前进/左右平移定义，使用左摇杆 Y 作为前后、X 作为左右。
@@ -173,20 +173,45 @@ void Class_Robot::Chassis_Control()
             tmp_expect_direction_omega += tmp_chassis_omega_max;
         }
 
-        // USTC chassis-follow mode: when not spinning, rotate the chassis so
-        // the gimbal yaw returns toward the chassis forward direction.
-        if (Chassis_Gyroscope_Mode_Status == Robot_Gyroscope_Type_DISABLE &&
-            fabsf(dr16_yaw) <= DR16_Rocker_Dead_Zone && Chassis_Follow_Mode_Status)
+        // B 键底盘对准云台：云台保持世界系朝向，底盘按最近的转向把车头
+        // 转到枪口方向（相对车头角 → 0）。只动角速度通道，平移不受影响。
+        // 到位、摇杆一动、切小陀螺、云台基准没建立、超时都退出。
         {
-            PID_Chassis_Follow.Set_Target(0.0f);
-            // 跟随的基准是【车头】：云台相对车头转到 0 时，底盘与云台对齐。
-            PID_Chassis_Follow.Set_Now(-Math_Modulus_Normalization(Gimbal.Get_Yaw_Heading_Angle(), 2.0f * PI));
-            PID_Chassis_Follow.TIM_Calculate_PeriodElapsedCallback();
-            tmp_expect_direction_omega += PID_Chassis_Follow.Get_Out();
-        }
-        else
-        {
-            PID_Chassis_Follow.Set_Integral_Error(0.0f);
+            static uint16_t s_align_ticks = 0U;
+            static bool s_align_prev = false;
+            if (Chassis_Align_Mode_Status && !s_align_prev)
+            {
+                s_align_ticks = 0U;
+            }
+            s_align_prev = Chassis_Align_Mode_Status;
+            if (Chassis_Align_Mode_Status)
+            {
+                const float heading = Math_Modulus_Normalization(
+                    Gimbal.Get_Yaw_Heading_Angle(), 2.0f * PI);
+                const bool align_cancel =
+                    (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE) ||
+                    (Gimbal.Get_Yaw_Heading_Ready() == 0U) ||
+                    (dr16_left_x != 0.0f) || (dr16_left_y != 0.0f) ||
+                    (Math_Abs(heading) <= GIMBAL_TEST_CHASSIS_ALIGN_BAND) ||
+                    (++s_align_ticks > 5000U);
+                if (align_cancel)
+                {
+                    Chassis_Align_Mode_Status = false;
+                    s_align_ticks = 0U;
+                }
+                else
+                {
+                    // 比例项定方向，减速包络保证按斜坡能力停住不过冲。
+                    const float abs_h = Math_Abs(heading);
+                    float align_omega = GIMBAL_TEST_CHASSIS_ALIGN_KP * abs_h;
+                    const float brake_env =
+                        sqrtf(2.0f * GIMBAL_TEST_CHASSIS_ALIGN_DECEL * abs_h);
+                    if (align_omega > brake_env) align_omega = brake_env;
+                    if (align_omega > tmp_chassis_omega_max) align_omega = tmp_chassis_omega_max;
+                    // heading 为正 = 枪口在车头逆时针侧（左侧）⇒ 底盘逆时针（负向）转。
+                    tmp_expect_direction_omega = (heading > 0.0f) ? -align_omega : align_omega;
+                }
+            }
         }
 
         // 速度斜坡函数

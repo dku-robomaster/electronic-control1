@@ -2,6 +2,7 @@
 build/
 mx.scratch/
 bench/logs/
+logs/
 __pycache__/
 *.py[cod]
 
@@ -16,5 +17,8 @@ stlinkgdbserver*.txt
 
 # CubeMX 生成的本地工程元数据（source/CMake 配置本身已入库）
 .mxproject
+
+# 未使用的 Eigen 目录（已从 drv_math.h / CMake include 移除；队友仓库未带）
+User_Third_Party/
 
 # 注: params_generated.h 已按完整固件快照入库；改 params.yaml 后重新生成并提交。

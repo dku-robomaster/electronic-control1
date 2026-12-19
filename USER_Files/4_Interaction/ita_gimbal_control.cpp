@@ -38,7 +38,7 @@ volatile uint8_t Gimbal_Debug_Motors_Ok = 0U;  // 两轴电机都 ENABLE
 volatile uint8_t Gimbal_Debug_Control_Type = 0xFFU;  // 本拍实际下发的控制类型
 
 // yaw 回车头状态，暴露给遥测（encReady 的 bit3）。
-// 0 = 正常，1 = 上电回车头，2 = B 键回车头。
+// 0 = 正常，1 = 上电回车头。
 volatile uint8_t Gimbal_Yaw_Home_State = 0U;
 
 // 云台归位状态，暴露给遥测第 12 路（home）。
@@ -176,9 +176,8 @@ void Class_Robot::Gimbal_Control()
     static float s_yaw_target_abs = 0.0f;
     static bool  s_yaw_target_abs_init = false;
 
-    // yaw 回车头：上电归位与 B 键复位都走这条斜坡。
+    // yaw 上电回车头斜坡。
     static bool  s_yaw_home_ramp = false;
-    static bool  s_yaw_home_by_key = false;
     // 回车头的目标角（编码器累加角域）：离当前最近的那个车头等价角。
     static float s_yaw_home_goal = 0.0f;
     // 回车头斜坡这一拍的目标角速率（rad/s）。
@@ -243,7 +242,6 @@ void Class_Robot::Gimbal_Control()
         s_yaw_home_goal = Unwrap_Near_Reference(Gimbal.Get_Now_Yaw_Angle(),
                                                 Gimbal.Get_Yaw_Heading_Position());
         s_yaw_home_ramp = true;
-        s_yaw_home_by_key = false;
     }
 
     // 两台都掉线才是整机失能。掉一台时，那一台由电机层自己停住
@@ -301,10 +299,8 @@ void Class_Robot::Gimbal_Control()
         }
         if (s_yaw_home_ramp)
         {
-            const float rate = (s_yaw_home_by_key ? GIMBAL_TEST_YAW_RESET_RAMP_RATE
-                                                  : GIMBAL_TEST_YAW_HOME_RAMP_RATE);
             if (Yaw_Home_Ramp_Step(Gimbal, s_yaw_target_abs, s_yaw_home_goal,
-                                   rate, kControlDt))
+                                   GIMBAL_TEST_YAW_HOME_RAMP_RATE, kControlDt))
             {
                 s_yaw_home_ramp = false;
             }
@@ -317,7 +313,7 @@ void Class_Robot::Gimbal_Control()
             // 残留积分会在链路恢复时把云台顶走。
             Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
         }
-        Gimbal_Yaw_Home_State = s_yaw_home_ramp ? (s_yaw_home_by_key ? 2U : 1U) : 0U;
+        Gimbal_Yaw_Home_State = s_yaw_home_ramp ? 1U : 0U;
 
         // pitch 归位斜坡
         if (pitch_level_ready && (!s_pitch_target_abs_init))
@@ -402,7 +398,12 @@ void Class_Robot::Gimbal_Control()
 #if POSTURE_GYRO_COMPENSATION_ENABLE
     // 反向补偿交给 Posture 算：它拿底盘 Z 角速度与世界系误差积分，
     // 输出一个和底盘自转对抗的 yaw 角速度增量。
-    Posture.Set_Enabled(Gimbal_Gyro_Compensation_Toggle);
+    // 小陀螺与 B 键底盘对准期间必须强制打开，否则云台跟着底盘转，
+    // 枪口系平动与底盘对准都无从谈起。
+    const bool gyro_comp_needed =
+        (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE) ||
+        Chassis_Align_Mode_Status;
+    Posture.Set_Enabled((Gimbal_Gyro_Compensation_Toggle != 0U || gyro_comp_needed) ? 1U : 0U);
     Posture.TIM_1ms_Calculate_PeriodElapsedCallback(ramped_yaw_omega,
                                                      s_yaw_home_ff_rate,
                                                      has_target,
@@ -419,11 +420,14 @@ void Class_Robot::Gimbal_Control()
     Math_Constrain(&pitch_target_omega, -GIMBAL_TEST_PITCH_MAX_OMEGA, GIMBAL_TEST_PITCH_MAX_OMEGA);
 
     // 1 kHz 调度：斜坡步长按 1 ms 折算。
-    const float max_step = GIMBAL_TEST_OMEGA_SLEW_RATE * 0.001f;
-    ramped_yaw_omega = SlewToward(ramped_yaw_omega, yaw_stick_omega, max_step);
-    ramped_pitch_omega = SlewToward(ramped_pitch_omega, pitch_target_omega, max_step);
+    ramped_yaw_omega = SlewToward(ramped_yaw_omega, yaw_stick_omega,
+                                  GIMBAL_TEST_YAW_OMEGA_SLEW_RATE * 0.001f);
+    ramped_pitch_omega = SlewToward(ramped_pitch_omega, pitch_target_omega,
+                                    GIMBAL_TEST_OMEGA_SLEW_RATE * 0.001f);
     // 摇杆 + 陀螺补偿 = 送进速度环的总速度目标。
     float yaw_total_omega;
+    // 补偿单独一份，后面锁角时要用它跟踪底盘自转（世界系保持）。
+    float yaw_gyro_part = 0.0f;
     // 钳位时给补偿留份额。
     {
         // 补偿有自己的份额，不再和摇杆抢同一个限幅。
@@ -435,6 +439,7 @@ void Class_Robot::Gimbal_Control()
         Math_Constrain(&comp_part, -comp_cap, comp_cap);
         yaw_total_omega = stick_part + comp_part;
         Math_Constrain(&yaw_total_omega, -(stick_cap + comp_cap), (stick_cap + comp_cap));
+        yaw_gyro_part = comp_part;
     }
     Gimbal_Yaw_Speed_Command = yaw_total_omega;
     // 避免一上电目标角就是 0 而导致电机绕整圈。
@@ -448,7 +453,7 @@ void Class_Robot::Gimbal_Control()
     static bool mode_switch_previous = false;
     static bool mode_switch_release_seen = false;
 
-    // B 键 = pitch一键回水平（复位键）
+    // B 键 = pitch 一键回水平 + 底盘就近转去对准云台（云台相对地面不动）
 
     const uint8_t pitch_home_key = DR16.Get_Keyboard_Key_B();
     const bool pitch_home_pressed = (pitch_home_key == DR16_Key_Status_TRIG_FREE_PRESSED) ||
@@ -471,14 +476,11 @@ void Class_Robot::Gimbal_Control()
         // 归位整段：高增益位置环 + 关掉反向制动。
         s_pitch_home_seq = true;
         s_pitch_home_seq_ticks = 0U;
-        // yaw 也一起复位：拉回车头。
+        // 底盘去对准云台：云台保持世界系朝向（反向补偿在 B 期间强制打开），
+        // 底盘在 Chassis_Control 里按最近的转向把车头转到枪口方向。
         if (yaw_heading_ready)
         {
-            s_yaw_target_abs = Gimbal.Get_Now_Yaw_Angle();
-            s_yaw_home_goal = Unwrap_Near_Reference(s_yaw_target_abs,
-                                                    Gimbal.Get_Yaw_Heading_Position());
-            s_yaw_home_ramp = true;
-            s_yaw_home_by_key = true;
+            Chassis_Align_Mode_Status = true;
         }
     }
     s_pitch_home_key_previous = pitch_home_pressed;
@@ -657,8 +659,7 @@ void Class_Robot::Gimbal_Control()
         }
         else
         {
-            const float rate = (s_yaw_home_by_key ? GIMBAL_TEST_YAW_RESET_RAMP_RATE
-                                                  : GIMBAL_TEST_YAW_HOME_RAMP_RATE);
+            const float rate = GIMBAL_TEST_YAW_HOME_RAMP_RATE;
             const float before = s_yaw_target_abs;
             const bool arrived =
                 Yaw_Home_Ramp_Step(Gimbal, s_yaw_target_abs, s_yaw_home_goal,
@@ -681,17 +682,43 @@ void Class_Robot::Gimbal_Control()
 
     // ── yaw 模式判定 ──────────────────────────────────────────────
     // 速控：摇杆角速度直接进速度环。位控：摇杆角速度积分成目标角。
-    // 两种模式在「松杆」这一刻做同一件事：先让速度环把转子刹停，
-    // 停稳了再把目标角锁在停住的位置。
+    // 两种模式在「松杆」这一刻做同一件事：记下松手瞬间的位置，先让速度环
+    // 把转子刹停，停稳后回到松手那个位置（不是滑停后的位置）。
     const bool stick_active = (Math_Abs(ramped_yaw_omega) > GIMBAL_TEST_STOP_BAND);
     const bool yaw_stick_pushing =
         (Gimbal_Yaw_Speed_Mode != 0U) && stick_active && (!s_yaw_home_ramp);
+
+    // 松手瞬间的实际角：刹停结束后位置环就回到这里。
+    // 期间小陀螺在转，相对角会被底盘自转带走，用反向补偿量积回来，
+    // 锁住的仍是松手那一刻的世界系朝向。
+    const float yaw_speed_now = Gimbal.Motor_Yaw.Get_Speed_Feedback();
+    static bool  s_yaw_stick_raw_prev = false;
+    static bool  s_yaw_release_valid = false;
+    static float s_yaw_release_target = 0.0f;
+    const bool yaw_stick_raw_active = (right_x != 0.0f);
+    if (has_target || s_yaw_home_ramp)
+    {
+        s_yaw_release_valid = false;
+    }
+    if (yaw_stick_raw_active)
+    {
+        s_yaw_release_valid = false;
+    }
+    else if (s_yaw_stick_raw_prev && (!has_target) && (!s_yaw_home_ramp))
+    {
+        s_yaw_release_target = Gimbal.Get_Now_Yaw_Angle();
+        s_yaw_release_valid = true;
+    }
+    s_yaw_stick_raw_prev = yaw_stick_raw_active;
+    if (s_yaw_release_valid)
+    {
+        s_yaw_release_target += yaw_gyro_part * kControlDt;
+    }
 
     // 松手那一拍转子还在转（实测 3~4 rad/s）：这时让位置环接管，等于让
     // 位置环去拽一个还在飞的转子 —— 转子冲过锁存点再被拉回来，表现就是
     // 松手后晃一下。所以先留在速度环里刹停，停稳了再锁角。
     // 视觉驱动时目标角来自视觉，不走这套（视觉目标才是真值）。
-    const float yaw_speed_now = Gimbal.Motor_Yaw.Get_Speed_Feedback();
     static bool  s_yaw_stick_moving = false;
     static bool  s_yaw_braking = false;
     static uint16_t s_yaw_brake_ticks = 0U;
@@ -737,12 +764,15 @@ void Class_Robot::Gimbal_Control()
             s_yaw_braking = false;
             // 速度环积分在刹停期间攒的是反向制动量，带进位控会顶一下。
             Gimbal.Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
-            // 回车头斜坡有自己的目标角，别拿实际角把它盖掉。
+            // 回车头斜坡有自己的目标角，别拿松手位置把它盖掉。
             if (!yaw_ramp_ran)
             {
-                // 锁住刹停后的位置：此刻位置误差≈0、角速度≈0，切位控不会有冲击。
-                s_yaw_target_abs = Gimbal.Get_Now_Yaw_Angle();
+                // 回到松手瞬间的位置：刹车滑行掉的那段由位置环拉回来。
+                s_yaw_target_abs = s_yaw_release_valid
+                                   ? s_yaw_release_target
+                                   : Gimbal.Get_Now_Yaw_Angle();
                 s_target_yaw_angle = s_yaw_target_abs;
+                s_yaw_release_valid = false;
             }
         }
     }
@@ -820,7 +850,7 @@ void Class_Robot::Gimbal_Control()
             }
         }
         s_target_yaw_angle = s_yaw_target_abs;
-        Gimbal_Yaw_Home_State = s_yaw_home_ramp ? (s_yaw_home_by_key ? 2U : 1U) : 0U;
+        Gimbal_Yaw_Home_State = s_yaw_home_ramp ? 1U : 0U;
         // pitch 的目标角必须下发！
         Gimbal.Set_Target_Yaw_Angle(s_target_yaw_angle);
         Gimbal.Set_Target_Pitch_Angle(s_target_pitch_angle);

@@ -32,6 +32,16 @@
                 "BOOSTER_HEAT_ENABLE": "ON",
                 "GIMBAL_TRACE_ENABLE": "OFF"
             }
+        },
+        {
+            "name": "Bench",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "LAUNCHER_BENCH": "ON",
+                "BOOSTER_HEAT_ENABLE": "OFF",
+                "GIMBAL_TRACE_ENABLE": "OFF"
+            }
         }
     ],
     "buildPresets": [
@@ -46,6 +56,10 @@
         {
             "name": "Match",
             "configurePreset": "Match"
+        },
+        {
+            "name": "Bench",
+            "configurePreset": "Bench"
         }
     ]
 }

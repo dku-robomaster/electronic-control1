@@ -24,6 +24,7 @@
 #include "2_Device/Referee/dvc_referee.h"
 #include "1_Middleware/2_Algorithm/Timer/alg_timer.h"
 #include "params_generated.h"
+#include "launcher_bench_config.h"
 #include "1_Middleware/2_Algorithm/Queue/alg_queue.h"
 #include "1_Middleware/2_Algorithm/Slope/alg_slope.h"
 #include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
@@ -130,9 +131,6 @@ public:
     // 能量机关切换回装甲板定时器
     Class_Timer Timer_Rune_To_Armor;
 
-    // 底盘跟随PID
-    Class_PID PID_Chassis_Follow;
-
     // 超级电容对底盘功率控制PID
     Class_PID PID_Supercap_Chassis_Power;
 
@@ -221,8 +219,8 @@ protected:
 
     // 小陀螺模式是否使能
     Enum_Robot_Gyroscope_Type Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_DISABLE;
-    // 底盘跟随模式是否使能
-    bool Chassis_Follow_Mode_Status = false;
+    // B 键底盘对准云台（车头转去对准枪口），对准到位/摇杆一动/切小陀螺即退出
+    bool Chassis_Align_Mode_Status = false;
 
     // 超级电容是否开启，操作手控制, ctrl+q
     bool Supercap_Enable = true;

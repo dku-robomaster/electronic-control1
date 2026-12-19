@@ -91,7 +91,7 @@ namespace Params
     // ── gimbal ──
     constexpr float gimbal_yaw_current_sign = 1.0f;
     constexpr float gimbal_pitch_current_sign = 1.0f;
-    constexpr float gimbal_yaw_current_max = 2.0f;
+    constexpr float gimbal_yaw_current_max = 3.0f;
     constexpr float gimbal_pitch_current_max = 1.5f;
     constexpr float gimbal_encoder_omega_accel_limit = 200.0f;
     constexpr float gimbal_speed_fb_filter_tau = 0.008f;
@@ -133,13 +133,13 @@ namespace Params
     constexpr float gimbal_pitch_angle_damp_max = 1.0f;
     constexpr float gimbal_angle_damp_tau = 0.02f;
     constexpr float gimbal_pitch_speed_kp = 0.25f;
-    constexpr float gimbal_yaw_speed_kp = 0.32f;
+    constexpr float gimbal_yaw_speed_kp = 0.35f;
     constexpr float gimbal_speed_ki = 0.08f;
     constexpr float gimbal_speed_i_out_max = 0.25f;
     constexpr float gimbal_speed_i_separate = 0.0f;
     constexpr float gimbal_speed_i_reverse_decay_rate = 10.0f;
     constexpr float gimbal_speed_i_reverse_freeze = 0.1f;
-    constexpr float gimbal_yaw_speed_pid_out_max = 1.1f;
+    constexpr float gimbal_yaw_speed_pid_out_max = 2.0f;
     constexpr float gimbal_pitch_speed_pid_out_max = 0.85f;
     constexpr float gimbal_pitch_speed_correction_max = 1.3f;
     constexpr float gimbal_pitch_gravity_ff = 0.265f;
@@ -147,7 +147,7 @@ namespace Params
     constexpr float gimbal_pitch_gravity_ff_sign = -1.0f;
     constexpr float gimbal_pitch_gravity_ff_angle_offset = 0.8701f;
     constexpr float gimbal_yaw_speed_ff_base = 0.05f;
-    constexpr float gimbal_yaw_speed_ff_slope = 0.2f;
+    constexpr float gimbal_yaw_speed_ff_slope = 0.35f;
     constexpr float gimbal_pitch_speed_ff_base = 0.05f;
     constexpr float gimbal_pitch_speed_ff_slope = 0.06f;
     constexpr float gimbal_speed_ff_smooth_omega = 0.3f;
@@ -155,7 +155,9 @@ namespace Params
     constexpr float gimbal_yaw_home_band = 0.02f;
     constexpr float gimbal_yaw_home_slow_band = 0.2f;
     constexpr float gimbal_yaw_home_ramp_rate = 1.5f;
-    constexpr float gimbal_yaw_reset_ramp_rate = 2.2f;
+    constexpr float gimbal_chassis_align_kp = 3.0f;
+    constexpr float gimbal_chassis_align_band = 0.02f;
+    constexpr float gimbal_chassis_align_decel = 5.0f;
     constexpr float gimbal_yaw_zero_brake_gain = 0.4f;
     constexpr float gimbal_yaw_zero_brake_current_max = 0.3f;
     constexpr float gimbal_zero_brake_max_omega = 0.85f;
@@ -163,8 +165,8 @@ namespace Params
     constexpr float gimbal_pitch_level_software = 1.197f;
     constexpr float gimbal_yaw_max_omega = 3.5f;
     constexpr float gimbal_pitch_max_omega = 2.0f;
-    constexpr float gimbal_max_omega_total = 9.0f;
-    constexpr float gimbal_gyro_comp_omega_max = 6.0f;
+    constexpr float gimbal_max_omega_total = 17.0f;
+    constexpr float gimbal_gyro_comp_omega_max = 13.0f;
     constexpr float gimbal_overspeed_limit = 18.0f;
     constexpr int gimbal_overspeed_persist_ticks = 30;
     constexpr float gimbal_pitch_breakaway_current = 0.18f;
@@ -205,6 +207,7 @@ namespace Params
     constexpr float gimbal_gyro_lpf_alpha = 0.25f;
     constexpr float gimbal_gyro_comp_slew_rate = 100.0f;
     constexpr float gimbal_omega_slew_rate = 120.0f;
+    constexpr float gimbal_yaw_omega_slew_rate = 240.0f;
     constexpr float gimbal_current_slew_rate = 1200.0f;
     constexpr float gimbal_stop_band = 0.1f;
     constexpr int gimbal_encoder_lines_per_rev = 8192;
@@ -244,7 +247,7 @@ namespace Params
     constexpr float booster_feeder_stall_advance_threshold = 0.03f;
     constexpr int booster_feeder_stall_advance_timeout = 60;
     constexpr int booster_feeder_stall_boost_max_duration = 300;
-    constexpr float booster_friction_omega = 700.0f;
+    constexpr float booster_friction_omega = 750.0f;
     constexpr float booster_friction_omega_slew_rate = 300.0f;
     constexpr float booster_friction_speed_ff = 0.00055f;
     constexpr float booster_friction_speed_ff_base = 0.045f;

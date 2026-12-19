@@ -193,7 +193,7 @@ gimbal:
   # pitch 电流极性, +1 / -1
   pitch_current_sign: 1.0
   # yaw 电机电流权限, A
-  yaw_current_max: 2.0
+  yaw_current_max: 3.0
   # pitch 电机电流权限, A
   pitch_current_max: 1.5
   # 慢速估计的加速度限幅, rad/s^2
@@ -279,7 +279,7 @@ gimbal:
   # pitch 速度环比例增益, A/(rad/s)
   pitch_speed_kp: 0.25
   # yaw 速度环比例增益, A/(rad/s)
-  yaw_speed_kp: 0.32
+  yaw_speed_kp: 0.35
   # 速度环积分增益, A/(rad/s)（两轴共用）
   speed_ki: 0.08
   # 速度环积分限幅, A（两轴共用）
@@ -291,7 +291,7 @@ gimbal:
   # 积分反向泄放的起效阈值, rad/s（两轴共用）
   speed_i_reverse_freeze: 0.1
   # yaw 速度环 PID 输出限幅, A
-  yaw_speed_pid_out_max: 1.1
+  yaw_speed_pid_out_max: 2.0
   # pitch 速度环 PID 输出限幅, A
   pitch_speed_pid_out_max: 0.85
   # pitch 速度环总电流权限, A
@@ -307,7 +307,7 @@ gimbal:
   # yaw 前馈底值, A
   yaw_speed_ff_base: 0.05
   # yaw 前馈斜率, A/(rad/s)
-  yaw_speed_ff_slope: 0.2
+  yaw_speed_ff_slope: 0.35
   # pitch 前馈底值, A
   pitch_speed_ff_base: 0.05
   # pitch 前馈斜率, A/(rad/s)
@@ -322,8 +322,12 @@ gimbal:
   yaw_home_slow_band: 0.2
   # 上电回车头的斜坡速率, rad/s
   yaw_home_ramp_rate: 1.5
-  # B 键复位回车头的斜坡速率, rad/s
-  yaw_reset_ramp_rate: 2.2
+  # B 键底盘对准云台的比例增益, rad/s per rad
+  chassis_align_kp: 3.0
+  # B 键底盘对准云台的到位死区, rad
+  chassis_align_band: 0.02
+  # B 键底盘对准云台的减速角加速度, rad/s^2
+  chassis_align_decel: 5.0
   # yaw 零目标反向制动增益, A/(rad/s)（松杆滑行时补阻尼力矩）
   yaw_zero_brake_gain: 0.4
   # yaw 零目标反向制动的电流上限, A（必须小于 yaw_current_max）
@@ -338,10 +342,10 @@ gimbal:
   yaw_max_omega: 3.5
   # pitch 摇杆给出的最大角速度, rad/s
   pitch_max_omega: 2.0
-  # 两轴总速度目标上限, rad/s
-  max_omega_total: 9.0
-  # 反向补偿在 yaw 总速度目标里能占的份额上限, rad/s
-  gyro_comp_omega_max: 6.0
+  # 两轴总速度目标上限, rad/s（须大于 yaw_max_omega + gyro_comp_omega_max）
+  max_omega_total: 17.0
+  # 反向补偿在 yaw 总速度目标里能占的份额上限, rad/s（需覆盖小陀螺满速 4π）
+  gyro_comp_omega_max: 13.0
   # 超速保护阈值, rad/s（两轴共用）
   overspeed_limit: 18.0
   # 超速刹车连续命中拍数, 1 ms 一拍（两轴共用）
@@ -420,8 +424,10 @@ gimbal:
   gyro_lpf_alpha: 0.25
   # 陀螺补偿量的变化率上限, rad/s per s
   gyro_comp_slew_rate: 100.0
-  # 摇杆角速度的斜坡, rad/s per s
+  # 摇杆角速度的斜坡, rad/s per s（pitch 用）
   omega_slew_rate: 120.0
+  # yaw 摇杆角速度的斜坡, rad/s per s
+  yaw_omega_slew_rate: 240.0
   # 电流指令的斜坡, A/s
   current_slew_rate: 1200.0
   # 停机带, rad/s（目标速度低于它就撤流并清积分）
@@ -502,7 +508,7 @@ booster:
   # 单次助推的最长时长, ms
   feeder_stall_boost_max_duration: 300
   # 摩擦轮目标角速度, rad/s
-  friction_omega: 700.0
+  friction_omega: 750.0
   # 摩擦轮目标转速的斜坡, rad/s^2
   friction_omega_slew_rate: 300.0
   # 摩擦轮速度环的电流前馈, A/(rad/s)
@@ -618,3 +624,4 @@ interaction:
   hp_first_7: 80.0
   hp_first_8: 90.0
   hp_first_9: 100.0
+

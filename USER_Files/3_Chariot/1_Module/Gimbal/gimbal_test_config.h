@@ -167,8 +167,12 @@
 #define GIMBAL_TEST_YAW_HOME_SLOW_BAND (Params::gimbal_yaw_home_slow_band)
 // 上电回车头的斜坡速率, rad/s。
 #define GIMBAL_TEST_YAW_HOME_RAMP_RATE (Params::gimbal_yaw_home_ramp_rate)
-// B 键复位回车头的斜坡速率, rad/s。
-#define GIMBAL_TEST_YAW_RESET_RAMP_RATE (Params::gimbal_yaw_reset_ramp_rate)
+// B 键底盘对准云台的比例增益, rad/s per rad。
+#define GIMBAL_TEST_CHASSIS_ALIGN_KP (Params::gimbal_chassis_align_kp)
+// B 键底盘对准云台的到位死区, rad。
+#define GIMBAL_TEST_CHASSIS_ALIGN_BAND (Params::gimbal_chassis_align_band)
+// B 键底盘对准云台的减速角加速度, rad/s^2。
+#define GIMBAL_TEST_CHASSIS_ALIGN_DECEL (Params::gimbal_chassis_align_decel)
 
 // pitch 绝对角基准：真实水平处的单圈绝对角，以及对应的软件角。
 #define GIMBAL_TEST_PITCH_ABS_HOME_RAW (Params::gimbal_pitch_abs_home_raw)
@@ -271,8 +275,10 @@ static_assert((int)(GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA * 0.010f /
 #define GIMBAL_TEST_STALL_RELAY_TRIGGER_RATIO (Params::gimbal_stall_relay_trigger_ratio)
 #define GIMBAL_TEST_STALL_RELAY_CURRENT (Params::gimbal_stall_relay_current)
 #define GIMBAL_TEST_STALL_RELAY_TICKS ((uint32_t)Params::gimbal_stall_relay_ticks)
-// 摇杆角速度斜坡, rad/s per s。
+// 摇杆角速度斜坡, rad/s per s（pitch 用）。
 #define GIMBAL_TEST_OMEGA_SLEW_RATE (Params::gimbal_omega_slew_rate)
+// yaw 摇杆角速度斜坡, rad/s per s。
+#define GIMBAL_TEST_YAW_OMEGA_SLEW_RATE (Params::gimbal_yaw_omega_slew_rate)
 // 电流指令的斜坡, A/s。
 #define GIMBAL_TEST_CURRENT_SLEW_RATE (Params::gimbal_current_slew_rate)
 // 速度环积分的反向泄放

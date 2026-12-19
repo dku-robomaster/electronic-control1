@@ -1,0 +1,26 @@
+/**
+ * @file    launcher_bench_config.h
+ * @brief   发射机构台架固件开关与台架专用常量
+ *
+ * LAUNCHER_BENCH = 1（CMake 预设 Bench）：
+ *   - 只初始化发射机构（CAN2：拨盘 0x205，摩擦轮 0x206 / 0x207）
+ *   - 不初始化底盘、云台、IMU、视觉
+ *   - 不算热量、不限频、不拦发
+ *   - 键鼠上位机经 USART1（COM5，DR16 链路）下发 23 字节扩展帧；
+ *     遥测同样走 USART1 的 DR16 通道
+ */
+#ifndef LAUNCHER_BENCH_CONFIG_H
+#define LAUNCHER_BENCH_CONFIG_H
+
+#ifndef LAUNCHER_BENCH
+#define LAUNCHER_BENCH 0
+#endif
+
+/* 台架调速范围（rad/s）：上位机用 mouse_z = 目标 × 10 下发，固件限幅 */
+#define LAUNCHER_BENCH_GEAR_MIN_RAD_S 300.0f
+#define LAUNCHER_BENCH_GEAR_MAX_RAD_S 1200.0f
+
+/* 台架连发射速（发/秒），与热量关闭时的全速射速一致 */
+#define LAUNCHER_BENCH_SHOOT_FREQUENCY 12.0f
+
+#endif /* LAUNCHER_BENCH_CONFIG_H */

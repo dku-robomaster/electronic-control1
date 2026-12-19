@@ -188,6 +188,35 @@ void CAN_Gimbal_Booster_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
     }
 }
 
+#if LAUNCHER_BENCH
+/**
+ * @brief 台架版 CAN2 接收回调 —— 只接发射机构三台电机（0x205 / 0x206 / 0x207）
+ */
+void CAN_Launcher_Bench_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
+{
+    switch (Rx_Buffer->Header.StdId)
+    {
+        case (0x205):
+        {
+            robot.Booster.Motor_Driver.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x206):
+        {
+            robot.Booster.Motor_Friction_Left.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x207):
+        {
+            robot.Booster.Motor_Friction_Right.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        default:
+            break;
+    }
+}
+#endif
+
 /**
  * @brief USART1 接收回调 —— DR16 遥控器 （DMA 空闲中断）
  * @note DR16 实例由 Class_Robot 持有 (robot.DR16), 其 Init() 在 robot.Init()
@@ -243,13 +272,25 @@ int main(void)
   /* Initialize all configured peripherals */
   MX_GPIO_Init();
   MX_DMA_Init();
+#if LAUNCHER_BENCH
+  // 台架版：只开 CAN2（发射机构）和 USART1（COM5，DR16 链路）。
+  MX_CAN2_Init();
+  MX_USART1_UART_Init();
+  MX_TIM2_Init();
+#else
   MX_CAN1_Init();
   MX_CAN2_Init();
   MX_USART1_UART_Init();
   MX_USART6_UART_Init();  // Kept available for future peripherals; diagnostics use USART1/COM5.
   MX_TIM2_Init();
   MX_SPI1_Init();
+#endif
   /* USER CODE BEGIN 2 */
+#if LAUNCHER_BENCH
+  robot.Init();
+  CAN_Init(&hcan2, CAN_Launcher_Bench_Call_Back);
+  UART_Init(&huart1, UART_DR16_Call_Back, 64);
+#else
   robot.Init();
   // CAN1 = 底盘 4 轮（0x201~0x204）；CAN2 = 云台 + 发射机构（0x205~0x20A）。
   CAN_Init(&hcan1, CAN_Motor_Call_Back);
@@ -258,6 +299,7 @@ int main(void)
     UART_Init(&huart1, UART_DR16_Call_Back, 64);
   // Manifold 靠 UART6_Manage_Object 找串口，顺序错了会收不到帧。
   UART_Init(&huart6, UART_Manifold_Call_Back, UART_BUFFER_SIZE);
+#endif
 
 #if GIMBAL_TRACE_ENABLE
   Gimbal_Trace_Init();
@@ -277,6 +319,51 @@ int main(void)
       robot.Loop();  // BMI088 SPI sampling runs here, outside the 1 ms ISR.
       // 视觉链路（接收 / 回填 / 发送 / 1 秒存活）都在 Class_Robot::Loop() 里。
 
+#if LAUNCHER_BENCH
+      // 台架遥测：与正常版同一条 USART1（COM5）DR16 遥测通道
+      {
+        constexpr uint32_t kBenchTelemetryPeriodMs = 25U;
+        static uint32_t last_bench_telemetry_tick = 0U;
+        if (HAL_GetTick() - last_bench_telemetry_tick >= kBenchTelemetryPeriodMs)
+        {
+          last_bench_telemetry_tick = HAL_GetTick();
+          Class_Booster &b = robot.Booster;
+          float telemetry[] = {
+              b.Motor_Friction_Left.Get_Now_Omega(),
+              b.Motor_Friction_Right.Get_Now_Omega(),
+              b.Get_Friction_Target_Omega_Left(),
+              b.Get_Friction_Target_Omega_Right(),
+              b.Motor_Friction_Left.Get_Target_Current() * 1000.0f,
+              b.Motor_Friction_Right.Get_Target_Current() * 1000.0f,
+              b.Motor_Friction_Left.Get_Now_Current() * 1000.0f,
+              b.Motor_Friction_Right.Get_Now_Current() * 1000.0f,
+              b.Get_Friction_Omega(),
+              b.Motor_Driver.Get_Now_Omega(),
+              b.Get_Feeder_Plan_Omega(),
+              b.Motor_Driver.Get_Now_Angle(),
+              (float)b.Get_Feeder_Total_Shots(),
+              (float)b.Get_Booster_Control_Type(),
+              (float)b.Get_Jamming_FSM_Status(),
+              (float)b.Get_Jamming_Count(),
+              0.0f,  // 16 stat
+              1.0f,  // 17 bench 身份位
+          };
+          uint16_t stat = 0U;
+          if (b.Motor_Driver.Get_Status() == Motor_DJI_Status_ENABLE) stat |= 1U;
+          if (b.Motor_Friction_Left.Get_Status() == Motor_DJI_Status_ENABLE) stat |= 2U;
+          if (b.Motor_Friction_Right.Get_Status() == Motor_DJI_Status_ENABLE) stat |= 4U;
+          if (robot.DR16.Get_Status() == DR16_Status_ENABLE) stat |= 8U;
+          if (b.Motor_Friction_Left.ESC_Fault) stat |= 16U;
+          if (b.Motor_Friction_Right.ESC_Fault) stat |= 32U;
+          telemetry[16] = (float)stat;
+          static_assert(sizeof(telemetry) / sizeof(telemetry[0]) == 18U,
+                        "台架遥测 18 个通道");
+          static_assert(18U <= DR16_TELEMETRY_MAX_CHANNEL,
+                        "遥测道数不得超过 DR16_TELEMETRY_MAX_CHANNEL");
+          robot.DR16.Send_Telemetry(telemetry, 18);
+        }
+      }
+#else
       // 回传画图数据给上位机（USART1 的发送方向 PA9 -> dr16_bridge.py 的画图窗口）
       {
         // 诊断缓冲导出走同一条 USART1，导出期间让出串口。
@@ -313,6 +400,7 @@ int main(void)
           robot.DR16.Send_Telemetry(telemetry, 9);
         }
       }
+#endif
       HAL_Delay(1);
     /* USER CODE END WHILE */
 

@@ -11,6 +11,7 @@
 /* 头文件包含 ---- */
 
 #include "drv_can.h"
+#include "4_Interaction/launcher_bench_config.h"
 
 /* 私有宏定义 -- */
 
@@ -712,7 +713,9 @@ void TIM_CAN_PeriodElapsedCallback()
     //   否则一条已经发完的帧会被当成"还在途", 白白占住邮箱 2 ms,
     //   下一个命令周期只能跳过 —— 有效命令频率会掉到 250 Hz。
     // 【2026-11-22】两条总线都要回收：CAN2 现在跑云台 + 发射机构。
+#if !LAUNCHER_BENCH
     CAN_Tx_Mailbox_Poll(&hcan1, CAN_BUS_1);
+#endif
     CAN_Tx_Mailbox_Poll(&hcan2, CAN_BUS_2);
 
     mod10++;
@@ -746,6 +749,7 @@ void TIM_CAN_PeriodElapsedCallback()
     // 摩擦轮仍有数百毫秒停在零电流。
     // 一旦某组出现过应答就保持使能(这样掉线的电调仍能收到电机层为它写的
     // 零电流帧)。
+#if !LAUNCHER_BENCH
     // ── CAN1：底盘 0x200 ────────────────────────────────────────────
     // 【2026-11-25】原来这里是
     //     if (CAN1_Group_Ever_Alive[0]) { CAN_Send_Data(&hcan1, 0x200, ...); }
@@ -779,6 +783,7 @@ void TIM_CAN_PeriodElapsedCallback()
             }
         }
     }
+#endif /* !LAUNCHER_BENCH */
 
     // ── CAN2：云台 + 发射机构（2026-11-21 融合后重排）─────────────────
     //   0x1FF: 发射机构 C620（拨盘 0x205 / 摩擦轮 0x206、0x207）
@@ -791,11 +796,13 @@ void TIM_CAN_PeriodElapsedCallback()
     //   若等应答再发，电调收不到指令会停在零电流，反而更难自恢复。
     CAN2_Tx_Last_Attempt_Tick = HAL_GetTick();
     CAN_Send_Data(&hcan2, 0x1ff, CAN2_0x1ff_Tx_Data, 8);
+#if !LAUNCHER_BENCH
     // yaw 的电流字节同步到 CAN2 的同一帧：yaw 电调接在 CAN1 或 CAN2
     // 上都能收到指令，换线不用重新烧固件。
     CAN2_0x2fe_Tx_Data[0] = CAN1_0x2fe_Tx_Data[0];
     CAN2_0x2fe_Tx_Data[1] = CAN1_0x2fe_Tx_Data[1];
     CAN_Send_Data(&hcan2, 0x2fe, CAN2_0x2fe_Tx_Data, 8);
+#endif
 
     // ── CAN2 看门狗：与 CAN1 对称 ────────────────────────────────
     // 判据和 CAN1 一样：还在尝试发，但 300 ms 内一帧都没成功上总线 ⇒ 外设状态卡死。

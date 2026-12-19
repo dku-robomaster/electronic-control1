@@ -698,28 +698,50 @@ void Class_Chassis::Velocity_Ramp_Update()
     const float max_step_lin = Params::chassis_ramp_step_lin;
     const float max_step_ang = Params::chassis_ramp_step_ang;
 
-    float dvx = Target_Velocity_X - Target_Velocity_X_Smooth;
-    float dvy = Target_Velocity_Y - Target_Velocity_Y_Smooth;
-    float dw  = Target_Omega      - Target_Omega_Smooth;
+    // 平移只限速度大小, 方向直接取目标方向(矢量模长限幅):
+    // 目标矢量在底盘系里会随车头旋转(小陀螺/底盘对准), 逐轴限幅会把旋转
+    // 产生的增量也按斜率削掉, 自转越快平移被压得越狠; 按模长限幅后旋转
+    // 不占斜率预算, 单轴直行时结果和逐轴限幅一致.
+    const float speed_now = sqrtf(Target_Velocity_X_Smooth * Target_Velocity_X_Smooth +
+                                  Target_Velocity_Y_Smooth * Target_Velocity_Y_Smooth);
+    const float speed_tgt = sqrtf(Target_Velocity_X * Target_Velocity_X +
+                                  Target_Velocity_Y * Target_Velocity_Y);
+    float speed_new = speed_now;
+    if (speed_tgt >= speed_now)
+    {
+        speed_new = (speed_tgt - speed_now > max_step_lin) ? (speed_now + max_step_lin) : speed_tgt;
+    }
+    else
+    {
+        speed_new = (speed_now - speed_tgt > max_step_lin) ? (speed_now - max_step_lin) : speed_tgt;
+    }
 
-    // 若本拍完整走一个步长会越过 Target, 则 abs(dvx)<step, 不截到 step,
-    // 而是保留这个更小的差值, 下一行直接加到 Target, 不会过冲。
-    if      (dvx >  max_step_lin) dvx =  max_step_lin;
-    else if (dvx < -max_step_lin) dvx = -max_step_lin;
-    if      (dvy >  max_step_lin) dvy =  max_step_lin;
-    else if (dvy < -max_step_lin) dvy = -max_step_lin;
-    if      (dw  >  max_step_ang) dw  =  max_step_ang;
-    else if (dw  < -max_step_ang) dw  = -max_step_ang;
-
-    Target_Velocity_X_Smooth += dvx;
-    Target_Velocity_Y_Smooth += dvy;
-    Target_Omega_Smooth      += dw;
-
-    // 死区: 平滑后值小于阈值时直接归零, 杜绝长期稳态非零
     const float dead_zone = 0.005f;
-    if (fabsf(Target_Velocity_X_Smooth) < dead_zone) Target_Velocity_X_Smooth = 0.0f;
-    if (fabsf(Target_Velocity_Y_Smooth) < dead_zone) Target_Velocity_Y_Smooth = 0.0f;
-    if (fabsf(Target_Omega_Smooth)      < dead_zone) Target_Omega_Smooth      = 0.0f;
+    if (speed_new < dead_zone)
+    {
+        Target_Velocity_X_Smooth = 0.0f;
+        Target_Velocity_Y_Smooth = 0.0f;
+    }
+    else if (speed_tgt > 0.0f)
+    {
+        const float ratio = speed_new / speed_tgt;
+        Target_Velocity_X_Smooth = Target_Velocity_X * ratio;
+        Target_Velocity_Y_Smooth = Target_Velocity_Y * ratio;
+    }
+    else
+    {
+        // 目标为零: 沿当前方向减速
+        const float ratio = speed_new / speed_now;
+        Target_Velocity_X_Smooth *= ratio;
+        Target_Velocity_Y_Smooth *= ratio;
+    }
+
+    // 旋转逐轴限幅
+    float dw = Target_Omega - Target_Omega_Smooth;
+    if      (dw >  max_step_ang) dw =  max_step_ang;
+    else if (dw < -max_step_ang) dw = -max_step_ang;
+    Target_Omega_Smooth += dw;
+    if (fabsf(Target_Omega_Smooth) < dead_zone) Target_Omega_Smooth = 0.0f;
 }
 
 /************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

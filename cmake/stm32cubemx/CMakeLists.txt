@@ -146,6 +146,20 @@ elseif(BOOSTER_HEAT_ENABLE STREQUAL "OFF")
 endif()
 
 # ---------------------------------------------------------------------------
+# 发射机构台架固件开关
+#
+#   cmake --preset Bench   → 只初始化发射机构（CAN2 三台电机）+ USART1（COM5）DR16 链路
+#   无底盘、无云台、无 IMU、无视觉；热量机制强制关闭。
+# ---------------------------------------------------------------------------
+if(LAUNCHER_BENCH STREQUAL "ON")
+    if(BOOSTER_HEAT_ENABLE STREQUAL "ON")
+        message(FATAL_ERROR "台架版不做热量：BOOSTER_HEAT_ENABLE 不能同时为 ON")
+    endif()
+    target_compile_definitions(stm32cubemx INTERFACE LAUNCHER_BENCH=1)
+    message(STATUS ">>> 发射机构台架固件：仅发射机构，无云台/底盘，无热量 <<<")
+endif()
+
+# ---------------------------------------------------------------------------
 # 云台【诊断 trace】开关
 #
 # 诊断 trace = 1 kHz 环形缓冲（13 路 × 1024 拍 = 52 KB 普通 RAM），

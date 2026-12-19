@@ -107,9 +107,12 @@ void Class_Robot::Init()
     // 能量机关切换回装甲板定时器初始化
     Timer_Rune_To_Armor.Init(1);*/
 
-    // 底盘跟随PID初始化，纯P控制
-    PID_Chassis_Follow.Init(3.0f, 0.0f, 0.0f, 0.0f, 4.0f * PI, 4.0f * PI);
-
+#if LAUNCHER_BENCH
+    // 台架版：只初始化发射机构；键鼠上位机帧走 USART1（COM5，DR16 链路）。
+    DR16.Init(&huart1);
+    Booster.Init();
+    Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
+#else
     // 底盘超级电容功率控制PID初始化
     //PID_Supercap_Chassis_Power.Init(0.10f, 1.5f, 0.0f, 0.0f, 120.0f, 120.0f, 0.1f, 0.0f, 0.0f, 0.0f, 45.0f);
 
@@ -117,8 +120,8 @@ void Class_Robot::Init()
     //PID_Referee_Chassis_Power.Init(0.05f, 1.5f, 0.0f, 0.0f, 120.0f, 120.0f, 0.1f, 0.0f, 0.0f, 0.0f, 45.0f);
 
     // 底盘斜坡函数初始化
-    // 外层斜坡: 加速从 2.5 提到 5 m/s²(否则内层统一 10 m/s² 的加速被外层拖住);
-    // 减速保留下层 15 m/s², 内层统一 ramp_step_lin=0.02(10 m/s²) 时由内层限住。
+    // 外层斜坡: 加速从 2.5 提到 5 m/s²(否则内层的加速被外层拖住);
+    // 减速保留下层 15 m/s², 内层统一 ramp_step_lin=0.035(17.5 m/s²) 时由外层限住。
     Slope_Speed_X.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
     Slope_Speed_Y.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
     // 角速度斜坡: 加速仍为 12.57 rad/s²; 减速单独加到 80 rad/s²,
@@ -188,6 +191,7 @@ void Class_Robot::Init()
     //   【2026-11-26】对齐上游中科大框架原版（也是 700），比赛固件恒定此值。
     // 拨盘目标射速  : crt_booster.h 的 Target_Ammo_Shoot_Frequency = 12 发/s（定稿）
     // 热量上限/冷却 : ita_booster_control.cpp 每拍下发 700 / 10（RM 规则值）
+#endif
 }
 
 /**
@@ -196,6 +200,7 @@ void Class_Robot::Init()
  */
 void Class_Robot::Loop()
 {
+#if !LAUNCHER_BENCH
     // BMI088 SPI reads execute in foreground context, never inside TIM2 ISR.
     BMI088_Chassis.Sample_Task();
 
@@ -231,6 +236,7 @@ void Class_Robot::Loop()
         Referee_Draw_Dynamic_UI();
     }
     */
+#endif
 }
 
 /**
@@ -247,9 +253,11 @@ void Class_Robot::Loop()
  */
 void Class_Robot::TIM_1000ms_Alive_PeriodElapsedCallback()
 {
+#if !LAUNCHER_BENCH
     // Referee.TIM_1000ms_Alive_PeriodElapsedCallback();
     Manifold.TIM_1000ms_Alive_PeriodElapsedCallback();
     // Supercap.TIM_1000ms_Alive_PeriodElapsedCallback();
+#endif
 }
 
 /**
@@ -258,12 +266,17 @@ void Class_Robot::TIM_1000ms_Alive_PeriodElapsedCallback()
  */
 void Class_Robot::TIM_100ms_Alive_PeriodElapsedCallback()
 {
+#if LAUNCHER_BENCH
+    DR16.TIM_100ms_Alive_PeriodElapsedCallback();
+    Booster.TIM_100ms_Alive_PeriodElapsedCallback();
+#else
     DR16.TIM_100ms_Alive_PeriodElapsedCallback();
 
     Chassis.TIM_100ms_Alive_PeriodElapsedCallback();
     BMI088_Chassis.TIM_100ms_Alive_PeriodElapsedCallback();
     Gimbal.TIM_100ms_Alive_PeriodElapsedCallback();
     Booster.TIM_100ms_Alive_PeriodElapsedCallback();
+#endif
 }
 
 /**
@@ -333,8 +346,10 @@ void Class_Robot::TIM_10ms_Calculate_PeriodElapsedCallback()
  */
 void Class_Robot::TIM_2ms_Calculate_PeriodElapsedCallback()
 {
+#if !LAUNCHER_BENCH
     Chassis.TIM_2ms_Resolution_PeriodElapsedCallback();
     Chassis.TIM_2ms_Control_PeriodElapsedCallback();
+#endif
 }
 
 /**
@@ -343,6 +358,13 @@ void Class_Robot::TIM_2ms_Calculate_PeriodElapsedCallback()
  */
 void Class_Robot::TIM_1ms_Calculate_Callback()
 {
+#if LAUNCHER_BENCH
+    // 台架版：键鼠上位机帧（DR16 兼容）→ 发射机构交互状态机 → 电机控制环。
+    DR16.TIM_1ms_Calculate_PeriodElapsedCallback();
+    Status_Control();
+    Booster_Control();
+    Booster.TIM_1ms_Calculate_PeriodElapsedCallback();
+#else
     // 一键调头定时器
     //Timer_Turn_About.TIM_1ms_Calculate_PeriodElapsedCallback();
     // 视觉切换目标定时器
@@ -360,7 +382,7 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
 
     Status_Control();
     //Supercap_Control();
-    // Xbox 左摇杆、LB/LT 小陀螺和云台跟随在交互层统一解算底盘目标。
+    // Xbox 左摇杆、LB/LT 小陀螺在交互层统一解算底盘目标。
     Chassis_Control();
     Gimbal_Control();
     Gimbal.TIM_1ms_Resolution_PeriodElapsedCallback();
@@ -368,6 +390,7 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
     // Xbox 发射逻辑与中科大发射机构独立封装；先更新模式，再执行电机控制环。
     Booster_Control();
     Booster.TIM_1ms_Calculate_PeriodElapsedCallback();
+#endif
 }
 
 /**
@@ -454,9 +477,9 @@ void Class_Robot::Referee_Draw_Dynamic_UI()
     }
     else
     {
-        // 否则底盘跟随
+        // 非小陀螺
         graphic_chassis_posture_mode_string = Referee.Set_Referee_UI_String(3, 1, Referee_Data_Interaction_Graphic_Color_ORANGE, 4, 1680, 560, 40, 30);
-        Referee.UART_Send_Interaction_UI_Graphic_String(graphic_chassis_posture_mode_string, "follow");
+        Referee.UART_Send_Interaction_UI_Graphic_String(graphic_chassis_posture_mode_string, "normal");
     }
     // 准备发送下一组
     HAL_Delay(34);
@@ -733,7 +756,7 @@ void Class_Robot::Referee_Draw_Dynamic_UI()
  * @brief 状态控制逻辑
  *
  */
-// Status_Control 在 1 ms 周期更新小陀螺/底盘跟随状态；Chassis_Control 同样处于启用状态。
+// Status_Control 在 1 ms 周期更新小陀螺状态；Chassis_Control 同样处于启用状态。
 void Class_Robot::Status_Control()
 {
     // ── 整车复位（最高优先级，放在所有模式判断之前）───────────────
@@ -779,33 +802,6 @@ void Class_Robot::Status_Control()
                 Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_DISABLE;
             }
 
-            // 底盘跟随（toggle，和 X 键开反向补偿是同一套做法）
-            //
-            // 之前这里每次调用都先无条件写 Chassis_Follow_Mode_Status = false，
-            // 只有 Q/E 按下那一拍才置 true，下一拍立刻被清回去 —— 跟随实际只
-            // 存活 1 ms，跟没做一样。现在改成边沿翻转的持久状态：
-            //   按一下 Y -> 开，再按一下 -> 关，中间一直保持。
-            //
-            // Y 键在 DR16 里是键盘位 bit4（采集端把 Xbox Y 映射到这一位），
-            // 和 X 键（右拨杆）互不干扰。
-            {
-                static bool follow_key_previous = false;
-                static bool follow_key_release_seen = false;
-                const uint8_t key_state = DR16.Get_Pad_Button_Y();
-                const bool key_now = (key_state == DR16_Key_Status_TRIG_FREE_PRESSED) ||
-                                     (key_state == DR16_Key_Status_PRESSED);
-                if (!key_now)
-                {
-                    follow_key_release_seen = true;
-                }
-                else if (!follow_key_previous && follow_key_release_seen)
-                {
-                    // 只在"按下沿"翻转一次。上电必须见过一次松开才允许首次开启，
-                    // 避免开机时正好按着 Y 直接进跟随。
-                    Chassis_Follow_Mode_Status = !Chassis_Follow_Mode_Status;
-                }
-                follow_key_previous = key_now;
-            }
             // 整车复位已经提到函数最前面，这里不再重复检查。
             // 超级电容模式
             /*if (DR16.Get_Pad_Button_Y() == DR16_Key_Status_PRESSED)
