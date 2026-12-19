@@ -1,0 +1,20 @@
+# 编译产物、调试日志、本机编辑器/工具链配置不入库；源码和全部构建依赖入库。
+build/
+mx.scratch/
+bench/logs/
+__pycache__/
+*.py[cod]
+
+# 本机生成的调试/工具日志
+gdbClient_log.txt
+gdbClient_match_log.txt
+stlinkgdbserver*.txt
+
+# 本机专用配置（tasks.json 等含个人工具链路径）
+.clangd
+.vscode/
+
+# CubeMX 生成的本地工程元数据（source/CMake 配置本身已入库）
+.mxproject
+
+# 注: params_generated.h 已按完整固件快照入库；改 params.yaml 后重新生成并提交。
