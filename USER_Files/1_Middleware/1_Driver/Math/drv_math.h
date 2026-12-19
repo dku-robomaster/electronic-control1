@@ -16,7 +16,6 @@
 
 #include "stm32f4xx_hal.h"
 #include "arm_math.h"
-#include "Eigen/Dense"
 #include <float.h>
 
 /* Exported macros -----------------------------------------------------------*/
