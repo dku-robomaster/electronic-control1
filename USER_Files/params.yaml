@@ -1,6 +1,8 @@
 # Infantry_v1 整车可调参数
 #
 # 改这里，重新编译就生效。USER_Files/params_generated.h 由 gen_params.py 生成，别手改。
+# 数值支持简单表达式，比长小数直观：4.0f * PI / 3.0f、3591.0f / 187.0f、sin45、cos30、tan22.5。
+# PI 是圆周率；sin45 等三角函数简写里是角度(度)。支持 + - * / ** 和括号。
 # 生成的 C++ 名字 = 段名 + '_' + 键名：
 #   chassis.pid_velocity_x_kp  对应  Params::chassis_pid_velocity_x_kp
 # 每条注释写清楚"这段在干什么"和单位。
@@ -52,7 +54,7 @@ chassis:
   wheel_speed_trim_i_max: 0.60
   wheel_speed_trim_error_max: 8.0
   # 轮向电机减速比
-  gearbox_rate: 19.203208556149732
+  gearbox_rate: 3591.0f / 187.0f
   # 轮组半径, m
   wheel_radius: 0.076
   # 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
@@ -80,19 +82,18 @@ chassis:
   # 轮心位置角, rad。坐标系: +X 车右, +Y 车头, +Z 朝上; 从 +X 向 +Y 逆时针为正。
   # 实车位置, 俯视车头朝上: 右前 +X+Y, 左前 -X+Y, 左后 -X-Y, 右后 +X-Y。
   # wheel[0] 右后315°(7π/4), wheel[1] 左后225°(5π/4), wheel[2] 左前135°(3π/4), wheel[3] 右前45°(π/4)
-  # 十进制数取到与迁移前 k*PI/4.0f 的单精度结果逐位一致, 不要按双精度 π 去“化简”。
-  wheel_position_angle_0: 5.4977874755859375
-  wheel_position_angle_1: 3.9269909858703613
-  wheel_position_angle_2: 2.356194496154785
-  wheel_position_angle_3: 0.7853981852531433
+  wheel_position_angle_0: 7.0f * PI / 4.0f
+  wheel_position_angle_1: 5.0f * PI / 4.0f
+  wheel_position_angle_2: 3.0f * PI / 4.0f
+  wheel_position_angle_3: PI / 4.0f
   # 有效滚动/推力方向角（针对电机原始正转/反馈正方向）, rad, 同一坐标系。
   # 轮型: 右后/左前是 A 轮, 左后/右前是 B 轮。物理前进推力: A 指向右前45°, B 指向左前135°。
   # Wheel_Direction 已删除: 原左侧电机(左后、左前)的 -1 极性折进角度(+180°), 所以：
   # wheel[0] 右后 A: 45°; wheel[1] 左后 B: 315°; wheel[2] 左前 A: 225°; wheel[3] 右前 B: 135°
-  wheel_azimuth_0: 0.7853981852531433
-  wheel_azimuth_1: 5.4977874755859375
-  wheel_azimuth_2: 3.9269909858703613
-  wheel_azimuth_3: 2.356194496154785
+  wheel_azimuth_0: PI / 4.0f
+  wheel_azimuth_1: 7.0f * PI / 4.0f
+  wheel_azimuth_2: 5.0f * PI / 4.0f
+  wheel_azimuth_3: 3.0f * PI / 4.0f
   # 小陀螺稳态前馈电流, A（0 = 关闭）
   omega_stead_ff_current: 0.6
   # 稳态前馈的起效阈值, rad/s
@@ -456,7 +457,7 @@ booster:
   # 卡弹处理的持续时长, ms
   jam_jamming_solving_time_threshold: 600
   # 卡弹处理时的回退角度, rad
-  jam_driver_back_angle: 0.7853981633974483
+  jam_driver_back_angle: PI / 4.0f
   # 拨弹盘一圈的子弹数
   ammo_num_per_round: 8.0
   # 拨盘角度环比例增益, rad/s per rad
@@ -574,6 +575,13 @@ booster:
 # 交互层
 # ──────────────────────────────────────────────────────────────────
 interaction:
+  # 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
+  # 平移为云台/操作系下摇杆满杆对应的速度目标, m/s。
+  chassis_velocity_max_normal: 4.0
+  chassis_velocity_max_boost: 5.0
+  # 旋转按钮按下时的目标角速度幅值, rad/s。4.5π≈14.137, 6.5π≈20.420。
+  chassis_omega_max_normal: 4.5f * PI
+  chassis_omega_max_boost: 6.5f * PI
   # 手柄摇杆中点原始值
   dr16_rocker_offset: 1024.0
   # 手柄摇杆半行程刻度
@@ -581,9 +589,9 @@ interaction:
   # 手柄摇杆死区, 0~1
   dr16_rocker_dead_zone: 0.03
   # 手柄 X 轴到 yaw 角速度的系数, rad/s per 计数
-  dr16_rocker_yaw_resolution: 0.0031415929552167654
+  dr16_rocker_yaw_resolution: PI / 1000.0f
   # 手柄 Y 轴到 pitch 角速度的系数, rad/s per 计数
-  dr16_rocker_pitch_resolution: 0.0015707964776083827
+  dr16_rocker_pitch_resolution: PI / 2000.0f
   # 鼠标 X 轴到 yaw 角的系数, rad per 计数
   dr16_mouse_yaw_angle_resolution: 1.0
   # 鼠标 Y 轴到 pitch 角的系数, rad per 计数
@@ -624,4 +632,3 @@ interaction:
   hp_first_7: 80.0
   hp_first_8: 90.0
   hp_first_9: 100.0
-

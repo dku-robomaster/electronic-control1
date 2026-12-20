@@ -6,6 +6,8 @@
 
 namespace Params
 {
+    // 圆周率, 仅用于计算下面的 constexpr 表达式；单精度与原工程 PI 宏一致。
+    constexpr float kPi = 3.14159265358979323846f;
     // ── motor ──
     constexpr float motor_c620_power_k0 = 0.0171687401695532f;
     constexpr float motor_c620_power_k1 = 4.319062337601348e-05f;
@@ -24,7 +26,7 @@ namespace Params
     constexpr float chassis_wheel_speed_trim_ki = 0.35f;
     constexpr float chassis_wheel_speed_trim_i_max = 0.6f;
     constexpr float chassis_wheel_speed_trim_error_max = 8.0f;
-    constexpr float chassis_gearbox_rate = 19.203208556149733f;
+    constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);
     constexpr float chassis_wheel_radius = 0.076f;
     constexpr float chassis_wheel_to_core_distance_0 = 0.2758f;
     constexpr float chassis_wheel_to_core_distance_1 = 0.2758f;
@@ -37,14 +39,14 @@ namespace Params
     constexpr float chassis_gravity_comp_sign = 1.0f;
     constexpr float chassis_gravity_comp_force_max = 40.0f;
     constexpr float chassis_gravity_comp_deadband = 0.015f;
-    constexpr float chassis_wheel_position_angle_0 = 5.4977874755859375f;
-    constexpr float chassis_wheel_position_angle_1 = 3.9269909858703613f;
-    constexpr float chassis_wheel_position_angle_2 = 2.356194496154785f;
-    constexpr float chassis_wheel_position_angle_3 = 0.7853981852531433f;
-    constexpr float chassis_wheel_azimuth_0 = 0.7853981852531433f;
-    constexpr float chassis_wheel_azimuth_1 = 5.4977874755859375f;
-    constexpr float chassis_wheel_azimuth_2 = 3.9269909858703613f;
-    constexpr float chassis_wheel_azimuth_3 = 2.356194496154785f;
+    constexpr float chassis_wheel_position_angle_0 = ((7.0f * kPi) / 4.0f);
+    constexpr float chassis_wheel_position_angle_1 = ((5.0f * kPi) / 4.0f);
+    constexpr float chassis_wheel_position_angle_2 = ((3.0f * kPi) / 4.0f);
+    constexpr float chassis_wheel_position_angle_3 = (kPi / 4.0f);
+    constexpr float chassis_wheel_azimuth_0 = (kPi / 4.0f);
+    constexpr float chassis_wheel_azimuth_1 = ((7.0f * kPi) / 4.0f);
+    constexpr float chassis_wheel_azimuth_2 = ((5.0f * kPi) / 4.0f);
+    constexpr float chassis_wheel_azimuth_3 = ((3.0f * kPi) / 4.0f);
     constexpr float chassis_omega_stead_ff_current = 0.6f;
     constexpr float chassis_omega_stead_ff_deadband = 0.05f;
     constexpr float chassis_stop_omega_deadband = 6.0f;
@@ -221,7 +223,7 @@ namespace Params
     constexpr float booster_jam_driver_position_progress_threshold = 0.03f;
     constexpr int booster_jam_jamming_suspect_time_threshold = 120;
     constexpr int booster_jam_jamming_solving_time_threshold = 600;
-    constexpr float booster_jam_driver_back_angle = 0.7853981633974483f;
+    constexpr float booster_jam_driver_back_angle = (kPi / 4.0f);
     constexpr float booster_ammo_num_per_round = 8.0f;
     constexpr float booster_feeder_angle_kp = 4.0f;
     constexpr float booster_feeder_angle_out_max = 4.0f;
@@ -280,11 +282,15 @@ namespace Params
     constexpr float booster_heat_limit_resume_threshold = 50.0f;
 
     // ── interaction ──
+    constexpr float interaction_chassis_velocity_max_normal = 4.0f;
+    constexpr float interaction_chassis_velocity_max_boost = 5.0f;
+    constexpr float interaction_chassis_omega_max_normal = (4.5f * kPi);
+    constexpr float interaction_chassis_omega_max_boost = (6.5f * kPi);
     constexpr float interaction_dr16_rocker_offset = 1024.0f;
     constexpr float interaction_dr16_rocker_num = 660.0f;
     constexpr float interaction_dr16_rocker_dead_zone = 0.03f;
-    constexpr float interaction_dr16_rocker_yaw_resolution = 0.0031415929552167654f;
-    constexpr float interaction_dr16_rocker_pitch_resolution = 0.0015707964776083827f;
+    constexpr float interaction_dr16_rocker_yaw_resolution = (kPi / 1000.0f);
+    constexpr float interaction_dr16_rocker_pitch_resolution = (kPi / 2000.0f);
     constexpr float interaction_dr16_mouse_yaw_angle_resolution = 1.0f;
     constexpr float interaction_dr16_mouse_pitch_angle_resolution = 0.6f;
     constexpr float interaction_dr16_mouse_friction_omega_resolution = 500.0f;

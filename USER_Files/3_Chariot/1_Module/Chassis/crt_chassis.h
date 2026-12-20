@@ -181,22 +181,7 @@ protected:
                                                 Params::chassis_static_resistance_1,
                                                 Params::chassis_static_resistance_2,
                                                 Params::chassis_static_resistance_3};
-    // 轮向电机动摩擦阻力电流值
-    //
-    // 【2026-11-27 第六轮】标定状态说明（对照中科大 robowalker2024bottominfantry）：
-    //   · 中科大给的是【实测标定表】：每轮静摩擦 1.13~1.29 A、动摩擦 0.30~0.50 A，
-    //     并注明"为防止震荡，均 -0.2A"（见 reference/底盘阻力补偿.xlsx）。
-    //   · 我们保留了他们那套【框架】（常量数组 + 动摩擦前馈 + 连续化插值，
-    //     见 crt_chassis.cpp 的 Step 3），但【标定值全是 0】—— 还没标定，
-    //     这一项目前完全不起作用。
-    //   · 不能直接抄中科大的数：那是他们自己的轮子/减速箱/负载。
-    //
-    // 【怎么标定（和云台重力补偿同一套方法）】
-    //   1) 整车架空，四个轮子分别【卡住】不动，测让电机刚刚转起来的电流
-    //      => 静摩擦电流 Static_Resistance_Wheel_Current[i]
-    //   2) 轮子转起来之后，测【匀速转动】时的保持电流
-    //      => 动摩擦电流 Dynamic_Resistance_Wheel_Current[i]
-    //   3) 填进来。填之前建议先 -0.2 A（中科大就是这么防震荡的）。
+
     float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance_0,
                                                  Params::chassis_dynamic_resistance_1,
                                                  Params::chassis_dynamic_resistance_2,

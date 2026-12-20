@@ -5,23 +5,96 @@
 
     python gen_params.py params.yaml params_generated.h
 
-只认识 key: value 的嵌套结构、# 注释、数字和 true/false。
-不支持列表、不支持引号字符串 —— 故意做窄，因为固件里不需要完整的 yaml 语义，
-而一个几百行的第三方 yaml 解析器塞进 STM32 工程只会让构建变脆。
+认识 key: value 的嵌套结构、# 注释、数字和 true/false。
+数值可以写简单算术表达式（比单调一长串小数可读）:
+    4.0f * PI / 3.0f        # PI 是圆周率, 数值后的 f 后缀可省略
+    3591.0f / 187.0f        # + - * / ** 和括号
+    sin45 / cos30 / tan22.5 # 三角函数简写, 数字就是角度(度), 生成 float
+不支持 YAML 列表和引号字符串 —— 故意做窄, STM32 构建里不塞完整 yaml 解析器。
 
 生成的名字是路径按 _ 连接：motor.c620.power_k0 -> Params::motor_c620_power_k0
 """
 
+import ast
+import math
 import re
 import sys
 
 INT_RE = re.compile(r"[-+]?\d+$")
 FLOAT_RE = re.compile(r"[-+]?(\d+\.\d*|\.\d+|\d+)([eE][-+]?\d+)?$")
+TRIG_SHORT_RE = re.compile(r"\b(sin|cos|tan)(\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+_EXPR_CONST = {"PI": math.pi, "pi": math.pi}
+_EXPR_TRIG = {"sin": math.sin, "cos": math.cos, "tan": math.tan}
 
 
 def strip_comment(line):
     idx = line.find("#")
     return line if idx < 0 else line[:idx]
+
+
+def _eval_expression(text, lineno):
+    """只允许数字、PI、四则/乘方和 sin45 这类角度简写的安全算术表达式。"""
+    # 允许 C++ 风格的 4.0f 后缀（仅去掉数值后紧跟的小写/大写 f）
+    src = re.sub(r"(?<=\d)[fF]\b", "", text.strip())
+
+    def trig_degree(m):
+        radians = math.radians(float(m.group(2)))
+        return repr(_EXPR_TRIG[m.group(1)](radians))
+
+    src = TRIG_SHORT_RE.sub(trig_degree, src)
+    try:
+        node = ast.parse(src, mode="eval").body
+    except SyntaxError:
+        raise ValueError("第 %d 行：表达式写法看不懂 %r" % (lineno, text.strip()))
+
+    def ev(n):
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+            return float(n.value)
+        if isinstance(n, ast.Name):
+            if n.id in _EXPR_CONST:
+                return _EXPR_CONST[n.id]
+            raise ValueError("第 %d 行：表达式里不认识的常量 %s（可用 PI）" % (lineno, n.id))
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            v = ev(n.operand)
+            return v if isinstance(n.op, ast.UAdd) else -v
+        if isinstance(n, ast.BinOp) and isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div, ast.Pow)):
+            a, b = ev(n.left), ev(n.right)
+            if isinstance(n.op, ast.Add): return a + b
+            if isinstance(n.op, ast.Sub): return a - b
+            if isinstance(n.op, ast.Mult): return a * b
+            if isinstance(n.op, ast.Div):
+                if b == 0.0:
+                    raise ValueError("第 %d 行：表达式除以 0" % lineno)
+                return a / b
+            return a ** b
+        raise ValueError("第 %d 行：表达式只允许数字、PI、+ - * / **、括号和 sin45/cos30/tan22.5"
+                         % lineno)
+
+    def to_cpp(n):
+        """把同一棵 AST 还原成 C++ 常量表达式；只用 float 字面量、kPi 和四则运算。"""
+        if isinstance(n, ast.Constant) and isinstance(n.value, (int, float)) and not isinstance(n.value, bool):
+            return repr(float(n.value)) + "f"
+        if isinstance(n, ast.Name) and n.id in _EXPR_CONST:
+            return "kPi"
+        if isinstance(n, ast.UnaryOp) and isinstance(n.op, (ast.UAdd, ast.USub)):
+            inner = to_cpp(n.operand)
+            if inner is None:
+                return None
+            return "(%s%s)" % ("-" if isinstance(n.op, ast.USub) else "+", inner)
+        if isinstance(n, ast.BinOp):
+            if not isinstance(n.op, (ast.Add, ast.Sub, ast.Mult, ast.Div)):
+                return None   # C++ 没有 ** 运算符, 这种直接写求值后的数
+            a, b = to_cpp(n.left), to_cpp(n.right)
+            if a is None or b is None:
+                return None
+            op = {ast.Add: "+", ast.Sub: "-", ast.Mult: "*", ast.Div: "/"}[type(n.op)]
+            return "(%s %s %s)" % (a, op, b)
+        return None
+
+    value = ev(node)
+    if not math.isfinite(value):
+        raise ValueError("第 %d 行：表达式结果不是有限数" % lineno)
+    return ("float", value, to_cpp(node))
 
 
 def parse_scalar(text, lineno):
@@ -34,8 +107,8 @@ def parse_scalar(text, lineno):
     if INT_RE.match(s):
         return ("int", int(s))
     if FLOAT_RE.match(s):
-        return ("float", float(s))
-    raise ValueError("第 %d 行：认不出的值 %r（只支持数字和 true/false）" % (lineno, s))
+        return ("float", float(s), None)
+    return _eval_expression(s, lineno)
 
 
 def parse(text):
@@ -80,8 +153,9 @@ def flatten(node, prefix, out, group):
         if isinstance(value, dict):
             flatten(value, name, out, group if prefix else key)
         else:
-            kind, val = value
-            out.append((group, name, kind, val))
+            kind, val = value[0], value[1]
+            expr = value[2] if len(value) > 2 else None
+            out.append((group, name, kind, val, expr))
 
 
 def render(flat, source_name):
@@ -94,9 +168,11 @@ def render(flat, source_name):
     lines.append("")
     lines.append("namespace Params")
     lines.append("{")
+    lines.append("    // 圆周率, 仅用于计算下面的 constexpr 表达式；单精度与原工程 PI 宏一致。")
+    lines.append("    constexpr float kPi = 3.14159265358979323846f;")
 
     current_group = None
-    for group, name, kind, val in flat:
+    for group, name, kind, val, expr in flat:
         if group != current_group:
             if current_group is not None:
                 lines.append("")
@@ -108,6 +184,9 @@ def render(flat, source_name):
             lines.append("    constexpr bool %s = %s;" % (name, literal))
         elif kind == "int":
             lines.append("    constexpr int %s = %d;" % (name, val))
+        elif expr is not None:
+            # 保留 yaml 里写的人能看懂的原式, 由 C++ 自己求值。
+            lines.append("    constexpr float %s = %s;" % (name, expr))
         else:
             text = repr(float(val))
             lines.append("    constexpr float %s = %sf;" % (name, text.rstrip("f")))
@@ -135,7 +214,7 @@ def main():
         sys.exit("%s 里一个参数都没有" % yaml_path)
 
     seen = {}
-    for group, name, kind, val in flat:
+    for group, name, kind, val, expr in flat:
         if name in seen:
             sys.exit("参数名撞了: %s" % name)
         seen[name] = True
