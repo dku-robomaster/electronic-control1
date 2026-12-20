@@ -71,10 +71,6 @@ public:
     // 输出为该轮轮端力矩指令 N·m, Dynamics 再除以力矩常数得到电流。
     Class_PID PID_Wheel[4];
 
-    // 偏航角速度外环: 目标整车角速度, 反馈陀螺仪 Z 轴角速度; 输出是附加到四个内环的
-    // 共同目标角速度修正 rad/s, 让实际车体偏航率跟上指令并抑制打滑造成的偏航。
-    Class_PID PID_Omega;
-
     // 底盘陀螺仪
     Class_AHRS_BMI088 *AHRS_Chassis;
 

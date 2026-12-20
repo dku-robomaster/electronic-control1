@@ -32,14 +32,6 @@ namespace Params
     constexpr float chassis_wheel_pid_d_t = 0.002f;  // 单轮 PID 计算周期, s
     constexpr float chassis_wheel_pid_dead_zone = 0.0f;  // 单轮 PID 误差死区, rad/s（0 = 不设误差死区, 由外层零目标死区接管）
     constexpr bool chassis_wheel_pid_anti_windup = true;  // 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
-    constexpr float chassis_yaw_rate_kp = 1.0f;  // 偏航角速度外环比例增益, 无量纲; 陀螺仪反馈, 输出对四轮内环目标的共同角速度修正。
-    constexpr float chassis_yaw_rate_ki = 0.5f;  // 积分增益, rad/s per (rad/s·s); 消除打滑/负载造成的持续偏航角速度误差
-    constexpr float chassis_yaw_rate_kd = 0.0f;  // 微分增益, s; 陀螺有噪声, 先不用
-    constexpr float chassis_yaw_rate_feedforward = 0.0f;  // 前馈增益, 先不用
-    constexpr float chassis_yaw_rate_i_out_max = 0.8f;  // 偏航外环积分项输出上限, rad/s
-    constexpr float chassis_yaw_rate_out_max = 1.5f;  // 偏航外环总输出上限, rad/s
-    constexpr float chassis_yaw_rate_d_t = 0.002f;  // 偏航外环计算周期, s
-    constexpr bool chassis_yaw_rate_anti_windup = true;  // 偏航外环是否启用条件积分抗饱和（防它自己的 1.5 rad/s 输出饱和）
     constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);  // 轮向电机减速比
     constexpr float chassis_wheel_radius = 0.076f;  // 轮组半径, m
     constexpr float chassis_wheel_to_core_distance_0 = 0.2758f;  // 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）

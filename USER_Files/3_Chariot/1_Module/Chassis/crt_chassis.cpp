@@ -62,18 +62,6 @@ void Class_Chassis::Init()
                           Params::chassis_wheel_pid_anti_windup);
     }
 
-    // 偏航角速度外环: 陀螺仪反馈, 输出附加到四轮内环目标上的共同角速度修正 rad/s。
-    PID_Omega.Init(Params::chassis_yaw_rate_kp,
-                   Params::chassis_yaw_rate_ki,
-                   Params::chassis_yaw_rate_kd,
-                   Params::chassis_yaw_rate_feedforward,
-                   Params::chassis_yaw_rate_i_out_max,
-                   Params::chassis_yaw_rate_out_max,
-                   Params::chassis_yaw_rate_d_t,
-                   0.0f, 0.0f, 0.0f, 0.0f,
-                   PID_D_First_DISABLE,
-                   Params::chassis_yaw_rate_anti_windup);
-
     // 轮向电机初始化 (C620 × 4, 麦轮无需舵向电机)
     // 减速比在 params.yaml 的 chassis.gearbox_rate —— 换减速箱只改那里
 
@@ -226,13 +214,9 @@ void Class_Chassis::Output_To_Dynamics()
         fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
         fabsf(Target_Omega_Smooth)    < 0.01f;
 
-    // 失能或零指令死区: 外环、四轮内环全部清零; 零指令随后由 Dynamics 反向电流刹停。
+    // 失能或零指令死区: 四轮 PID 清零; 零指令随后由 Dynamics 反向电流刹停。
     if (disabled || dead_zone)
     {
-        PID_Omega.Set_Target(0.0f);
-        PID_Omega.Set_Now(0.0f);
-        PID_Omega.Set_Integral_Error(0.0f);
-        PID_Omega.TIM_Calculate_PeriodElapsedCallback();
         for (int i = 0; i < 4; i++)
         {
             PID_Wheel[i].Set_Target(0.0f);
@@ -244,28 +228,15 @@ void Class_Chassis::Output_To_Dynamics()
         return;
     }
 
-    // 外环: 陀螺仪实测偏航角速度 vs 目标偏航角速度。纯平移时目标也是 0, 所以横移
-    // 被侧向力带偏时它照样出力。输出不是电流, 而是额外的目标偏航角速度 rad/s。
-    float omega_fb = Get_Now_AHRS_Omega();
-    if (isnan(omega_fb)) omega_fb = 0.0f;
-    PID_Omega.Set_Target(Target_Omega_Smooth);
-    PID_Omega.Set_Now(omega_fb);
-    PID_Omega.TIM_Calculate_PeriodElapsedCallback();
-    float yaw_rate_correction = PID_Omega.Get_Out();
-    if (isnan(yaw_rate_correction)) yaw_rate_correction = 0.0f;
-
-    // 内环: 逆解轮速 + 外环修正折算到每个轮子的共同附加角速度, 再各自做轮速 PID。
-    // 逆解中纯自转贡献为 TargetOmega * d / R, 四轮原始符号相同; 外环修正同样走该比例。
+    // 只有四轮轮速 PID, 没有整车外环:
+    // Target_Wheel_Omega[i] 已经是期望车体速度/角速度经逆解得到的该轮最终目标转速。
+    // 反馈直接是该轮编码器实测转速; PID 输出轮端力矩指令 N·m。
     for (int i = 0; i < 4; i++)
     {
-        const float rot_dir = -(arm_cos_f32(Wheel_Azimuth[i] + PI / 2.0f) * arm_cos_f32(Wheel_Position_Angle[i])
-                              + arm_sin_f32(Wheel_Azimuth[i] + PI / 2.0f) * arm_sin_f32(Wheel_Position_Angle[i]));
-        const float track_target = Target_Wheel_Omega[i]
-                                 + yaw_rate_correction * Wheel_To_Core_Distance[i] / Wheel_Radius * rot_dir;
-
+        const float target_omega = Target_Wheel_Omega[i];
         int32_t sign = 0;
-        if (track_target > 0.0f) sign = 1;
-        else if (track_target < 0.0f) sign = -1;
+        if (target_omega > 0.0f) sign = 1;
+        else if (target_omega < 0.0f) sign = -1;
         if (sign == 0 || sign != Wheel_PID_Sign[i])
         {
             PID_Wheel[i].Set_Integral_Error(0.0f);
@@ -273,7 +244,7 @@ void Class_Chassis::Output_To_Dynamics()
         }
         float now_omega = Motor_Wheel[i].Get_Now_Omega();
         if (isnan(now_omega)) now_omega = 0.0f;
-        PID_Wheel[i].Set_Target(track_target);
+        PID_Wheel[i].Set_Target(target_omega);
         PID_Wheel[i].Set_Now(now_omega);
         PID_Wheel[i].TIM_Calculate_PeriodElapsedCallback();
     }
