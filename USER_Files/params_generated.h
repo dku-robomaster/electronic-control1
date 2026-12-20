@@ -57,7 +57,7 @@ namespace Params
     constexpr float chassis_stop_brake_gain = 0.06f;  // 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
     constexpr float chassis_stop_brake_current_max = 1.5f;  // 零指令刹停电流上限, A
     constexpr float chassis_stop_brake_omega_deadband = 0.8f;  // 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
-    constexpr float chassis_stop_brake_translation_gain = 0.1f;  // 纯平移零指令刹停单独加强（旋转继续用上面的 gain/max，不改）:
+    constexpr float chassis_stop_brake_translation_gain = 0.13f;  // 纯平移零指令刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
     constexpr float chassis_stop_brake_translation_current_max = 2.5f;  // 纯平移刹停电流上限, A
     constexpr float chassis_dynamic_resistance_0 = 0.1f;  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
     constexpr float chassis_dynamic_resistance_1 = 0.0f;  // 左后轮动摩擦前馈电流, A

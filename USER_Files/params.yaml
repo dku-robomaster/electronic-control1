@@ -116,10 +116,8 @@ chassis:
   stop_brake_current_max: 1.5
   # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
   stop_brake_omega_deadband: 0.8
-  # 纯平移零指令刹停单独加强（旋转继续用上面的 gain/max，不改）:
-  # 日志里 22~25 rad/s 的横移松杆后还要约 0.45~0.6 s 才完全归零, 末段有轻微来回。
-  # 平移时反向电流上限从 1.5 加到 2.5 A、每 rad/s 增益从 0.06 加到 0.10。
-  stop_brake_translation_gain: 0.10
+  # 纯平移零指令刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
+  stop_brake_translation_gain: 0.13
   stop_brake_translation_current_max: 2.5  # 纯平移刹停电流上限, A
   # 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
   # 2026-12-18 架空日志 telemetry_20261218_221314.csv:
