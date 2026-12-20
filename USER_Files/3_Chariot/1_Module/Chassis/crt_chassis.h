@@ -222,8 +222,6 @@ protected:
 
     void Output_To_Dynamics();
 
-    void Dynamics_Inverse_Resolution();
-
     void Output_To_Motor();
     
     void Velocity_Ramp_Update();

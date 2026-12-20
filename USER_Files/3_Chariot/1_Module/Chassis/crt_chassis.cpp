@@ -117,8 +117,7 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
 
     Output_To_Dynamics();
 
-    Dynamics_Inverse_Resolution();
-
+    // 轮端力矩换算电流、前馈、刹停、输出与功率限制都在这里一次完成。
     Output_To_Motor();
 }
 
@@ -251,32 +250,31 @@ void Class_Chassis::Output_To_Dynamics()
 }
 
 /**
- * @brief 动力学逆解算 (麦轮: 把 (Fx, Fy) 沿每个轮的推力方向分解为扭矩, 麦轮下 Torque 项为 0)
+ * @brief 计算四轮目标电流并直接输出到电机、执行功率限制
  *
  */
-/**
- * @brief 动力学逆解算 (麦轮: 按优先级分配平动/旋转电流预算)
- */
-void Class_Chassis::Dynamics_Inverse_Resolution()
+void Class_Chassis::Output_To_Motor()
 {
-    // 失能: 清掉电流斜率状态; 输出由 Output_To_Motor 强制为 0。
-    if (Chassis_Control_Type == Chassis_Control_Type_DISABLE)
+    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
+    const bool dead_zone = !disabled &&
+        fabsf(Target_Velocity_X_Smooth) < 0.01f &&
+        fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
+        fabsf(Target_Omega_Smooth)    < 0.01f;
+    const float MAX_CURRENT_STEP = 0.5f;  // 每 2 ms 电流指令最多变化 0.5 A
+
+    if (disabled)
     {
+        // 失能: 清掉电流和斜率状态, 下面发 0。
         Stop_Brake_Use_Translation = false;
         for (int i = 0; i < 4; i++)
         {
             Target_Wheel_Current[i] = 0.0f;
             Last_Target_Wheel_Current[i] = 0.0f;
         }
-        return;
     }
-
-    const bool chassis_dead_zone = (fabsf(Target_Velocity_X_Smooth) < 0.01f &&
-                                    fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
-                                    fabsf(Target_Omega_Smooth)    < 0.01f);
-    if (chassis_dead_zone)
+    else if (dead_zone)
     {
-        // 零指令主动刹停: 不使用轮速 PID, 直接按实测轮速给反向电流。
+        // 零指令主动刹停: 不走轮速 PID, 按各轮实测转速给反向电流。
         const float STOP_BRAKE_GAIN = Stop_Brake_Use_Translation
                                       ? Params::chassis_stop_brake_translation_gain
                                       : Params::chassis_stop_brake_gain;
@@ -284,7 +282,6 @@ void Class_Chassis::Dynamics_Inverse_Resolution()
                                              ? Params::chassis_stop_brake_translation_current_max
                                              : Params::chassis_stop_brake_current_max;
         const float STOP_BRAKE_OMEGA_DEADBAND = Params::chassis_stop_brake_omega_deadband;
-        const float STOP_BRAKE_CURRENT_STEP = 0.5f;
         for (int i = 0; i < 4; i++)
         {
             const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
@@ -296,114 +293,88 @@ void Class_Chassis::Dynamics_Inverse_Resolution()
                 if (brake_current < -STOP_BRAKE_CURRENT_MAX) brake_current = -STOP_BRAKE_CURRENT_MAX;
             }
             float step = brake_current - Last_Target_Wheel_Current[i];
-            if (step >  STOP_BRAKE_CURRENT_STEP) step =  STOP_BRAKE_CURRENT_STEP;
-            if (step < -STOP_BRAKE_CURRENT_STEP) step = -STOP_BRAKE_CURRENT_STEP;
+            if (step >  MAX_CURRENT_STEP) step =  MAX_CURRENT_STEP;
+            if (step < -MAX_CURRENT_STEP) step = -MAX_CURRENT_STEP;
             Last_Target_Wheel_Current[i] += step;
             if (fabsf(Last_Target_Wheel_Current[i]) < 0.005f) Last_Target_Wheel_Current[i] = 0.0f;
             Target_Wheel_Current[i] = Last_Target_Wheel_Current[i];
         }
-        return;
     }
-
-    // 记下当前是否纯平移, 供随后零指令刹停选对应强度。
-    Stop_Brake_Use_Translation =
-        (fabsf(Target_Velocity_X_Smooth) > 0.05f || fabsf(Target_Velocity_Y_Smooth) > 0.05f) &&
-        (fabsf(Target_Omega_Smooth) < 0.05f);
-
-    // 底盘斜坡重力前馈（备用, 当前 gravity_comp_scale=0 不生效）。
-    // 得到车体水平面内的前馈力 Fx/Fy, 后面按轮投影变成力矩叠加到 PID 输出。
-    float gravity_force_x = 0.0f;
-    float gravity_force_y = 0.0f;
-    const float slope_tangent = sqrtf(Slope_Direction_X * Slope_Direction_X +
-                                      Slope_Direction_Y * Slope_Direction_Y);
-    if (Slope_Direction_Z > 0.3f && slope_tangent > Params::chassis_gravity_comp_deadband)
+    else
     {
-        const float gravity_comp_gain = Params::chassis_mass * Params::chassis_gravity_acceleration
-                                      * Params::chassis_gravity_comp_scale
-                                      * Params::chassis_gravity_comp_sign;
-        gravity_force_x = gravity_comp_gain * Slope_Direction_X;
-        gravity_force_y = gravity_comp_gain * Slope_Direction_Y;
-        const float gravity_force_abs = sqrtf(gravity_force_x * gravity_force_x +
-                                              gravity_force_y * gravity_force_y);
-        const float gravity_force_max = Params::chassis_gravity_comp_force_max;
-        if (gravity_force_abs > gravity_force_max)
+        // 记下当前是否纯平移, 供随后零指令刹停选对应强度。
+        Stop_Brake_Use_Translation =
+            (fabsf(Target_Velocity_X_Smooth) > 0.05f || fabsf(Target_Velocity_Y_Smooth) > 0.05f) &&
+            (fabsf(Target_Omega_Smooth) < 0.05f);
+
+        // 底盘斜坡重力前馈（备用, 当前 gravity_comp_scale=0 不生效）。
+        float gravity_force_x = 0.0f;
+        float gravity_force_y = 0.0f;
+        const float slope_tangent = sqrtf(Slope_Direction_X * Slope_Direction_X +
+                                          Slope_Direction_Y * Slope_Direction_Y);
+        if (Slope_Direction_Z > 0.3f && slope_tangent > Params::chassis_gravity_comp_deadband)
         {
-            const float scale = gravity_force_max / gravity_force_abs;
-            gravity_force_x *= scale;
-            gravity_force_y *= scale;
+            const float gravity_comp_gain = Params::chassis_mass * Params::chassis_gravity_acceleration
+                                          * Params::chassis_gravity_comp_scale
+                                          * Params::chassis_gravity_comp_sign;
+            gravity_force_x = gravity_comp_gain * Slope_Direction_X;
+            gravity_force_y = gravity_comp_gain * Slope_Direction_Y;
+            const float gravity_force_abs = sqrtf(gravity_force_x * gravity_force_x +
+                                                  gravity_force_y * gravity_force_y);
+            const float gravity_force_max = Params::chassis_gravity_comp_force_max;
+            if (gravity_force_abs > gravity_force_max)
+            {
+                const float scale = gravity_force_max / gravity_force_abs;
+                gravity_force_x *= scale;
+                gravity_force_y *= scale;
+            }
+        }
+
+        for (int i = 0; i < 4; i++)
+        {
+            float omega_now = Motor_Wheel[i].Get_Now_Omega();
+            if (isnan(omega_now)) omega_now = 0.0f;
+
+            // 四轮轮速 PID 输出的是轮端力矩指令 N·m。
+            float torque_cmd = PID_Wheel[i].Get_Out();
+            if (isnan(torque_cmd)) torque_cmd = 0.0f;
+
+            // 备用斜坡重力前馈: 整车前馈力投影到该轮方向, 乘轮半径得力臂扭矩。
+            const float gravity_force_wheel =
+                gravity_force_x * arm_cos_f32(Wheel_Azimuth[i]) +
+                gravity_force_y * arm_sin_f32(Wheel_Azimuth[i]);
+            torque_cmd += gravity_force_wheel * Wheel_Radius;
+
+            // M3508: 输出力矩 = 电流 × torque_constant, 所以电流 = 力矩 / torque_constant。
+            float current = torque_cmd / Params::chassis_torque_constant;
+
+            // 动摩擦前馈: 沿目标转动方向补一个很小的经验电流, 单位 A。
+            if (Target_Wheel_Omega[i] > Wheel_Resistance_Omega_Threshold)
+                current += Dynamic_Resistance_Wheel_Current[i];
+            else if (Target_Wheel_Omega[i] < -Wheel_Resistance_Omega_Threshold)
+                current -= Dynamic_Resistance_Wheel_Current[i];
+            else
+                current += omega_now / Wheel_Resistance_Omega_Threshold
+                         * Dynamic_Resistance_Wheel_Current[i];
+
+            // 电流指令变化率限制: 每 2 ms 最多变化 ±0.5 A, 不是幅值上限。
+            float step = current - Last_Target_Wheel_Current[i];
+            if (step >  MAX_CURRENT_STEP) step =  MAX_CURRENT_STEP;
+            if (step < -MAX_CURRENT_STEP) step = -MAX_CURRENT_STEP;
+            current = Last_Target_Wheel_Current[i] + step;
+            Last_Target_Wheel_Current[i] = current;
+            Target_Wheel_Current[i] = current;
         }
     }
 
-    const float MAX_CURRENT_STEP = 0.5f;  // 每 2 ms 电流指令最多变化 0.5 A
-
+    // 把刚算出的四轮目标电流发给 C620; 失能时强制发 0。
     for (int i = 0; i < 4; i++)
     {
-        float omega_now = Motor_Wheel[i].Get_Now_Omega();
-        if (isnan(omega_now)) omega_now = 0.0f;
-
-        // 外环逆解给出的该轮目标转速 vs 该轮编码器实测转速 -> 本轮的轮速 PID。
-        // PID_Wheel 输出轮端目标力矩 N·m; M3508: 力矩 = 电流 × torque_constant。
-        float torque_cmd = PID_Wheel[i].Get_Out();
-        if (isnan(torque_cmd)) torque_cmd = 0.0f;
-
-        // 备用斜坡重力的轮端力矩前馈: 力投影到该轮有效方向, 再乘轮半径。
-        const float gravity_force_wheel =
-            gravity_force_x * arm_cos_f32(Wheel_Azimuth[i]) +
-            gravity_force_y * arm_sin_f32(Wheel_Azimuth[i]);
-        torque_cmd += gravity_force_wheel * Wheel_Radius;
-
-        float current = torque_cmd / Params::chassis_torque_constant;
-
-        // 动摩擦前馈仍然保留: 它只是在 PID 电流上补一个很小的经验量, 单位 A。
-        if (Target_Wheel_Omega[i] > Wheel_Resistance_Omega_Threshold)
-            current += Dynamic_Resistance_Wheel_Current[i];
-        else if (Target_Wheel_Omega[i] < -Wheel_Resistance_Omega_Threshold)
-            current -= Dynamic_Resistance_Wheel_Current[i];
-        else
-            current += omega_now / Wheel_Resistance_Omega_Threshold
-                     * Dynamic_Resistance_Wheel_Current[i];
-
-        // 电流指令变化率限制: 防止电压还没建立就一下打满电流。
-        float step = current - Last_Target_Wheel_Current[i];
-        if (step >  MAX_CURRENT_STEP) step =  MAX_CURRENT_STEP;
-        if (step < -MAX_CURRENT_STEP) step = -MAX_CURRENT_STEP;
-        current = Last_Target_Wheel_Current[i] + step;
-        Last_Target_Wheel_Current[i] = current;
-        Target_Wheel_Current[i] = current;
-    }
-}
-
-/**
- * @brief 输出到电机
- *
- */
-void Class_Chassis::Output_To_Motor()
-{
-    switch (Chassis_Control_Type)
-    {
-    case (Chassis_Control_Type_DISABLE):
-    {
-        // 底盘失能
-        for (int i = 0; i < 4; i++)
-        {
-            Motor_Wheel[i].Set_Control_Method(Motor_DJI_Control_Method_CURRENT);
-            Motor_Wheel[i].Set_Target_Current(0.0f);
-        }
-
-        break;
-    }
-    case (Chassis_Control_Type_NORMAL):
-    {
-        // 麦轮: 4 个轮向电机全部电流模式
-        for (int i = 0; i < 4; i++)
-        {
-            Motor_Wheel[i].Set_Control_Method(Motor_DJI_Control_Method_CURRENT);
-            Motor_Wheel[i].Set_Target_Current(Target_Wheel_Current[i]);
-        }
-        break;
-    }
+        Motor_Wheel[i].Set_Control_Method(Motor_DJI_Control_Method_CURRENT);
+        Motor_Wheel[i].Set_Target_Current(disabled ? 0.0f : Target_Wheel_Current[i]);
     }
 
+    // 每个电机先算本拍的预测功率, 再按底盘总可用功率统一下发功率因数。
     for (int i = 0; i < 4; i++)
     {
         Motor_Wheel[i].TIM_Calculate_PeriodElapsedCallback();
@@ -411,6 +382,7 @@ void Class_Chassis::Output_To_Motor()
 
     _Power_Limit_Control();
 
+    // 各电机按 Wheel_Factor 限功率、钳到 Current_Max=20A, 最后才生成发往电调的电流帧。
     for (int i = 0; i < 4; i++)
     {
         Motor_Wheel[i].TIM_Power_Limit_After_Calculate_PeriodElapsedCallback();
