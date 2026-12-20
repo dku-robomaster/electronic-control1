@@ -67,13 +67,12 @@ class Class_Chassis
 {
 public:
 
-    // 底盘速度值PID (输出沿 X 方向的力)
-    Class_PID PID_Velocity_X;
+    // 四轮独立轮速 PID: 目标为逆解算出的各轮目标角速度, 反馈为该轮编码器实测角速度,
+    // 输出为该轮轮端力矩指令 N·m, Dynamics 再除以力矩常数得到电流。
+    Class_PID PID_Wheel[4];
 
-    // 底盘速度方向PID (输出沿 Y 方向的力)
-    Class_PID PID_Velocity_Y;
-
-    // 底盘角速度PID (输出扭矩)
+    // 偏航角速度外环: 目标整车角速度, 反馈陀螺仪 Z 轴角速度; 输出是附加到四个内环的
+    // 共同目标角速度修正 rad/s, 让实际车体偏航率跟上指令并抑制打滑造成的偏航。
     Class_PID PID_Omega;
 
     // 底盘陀螺仪
@@ -165,41 +164,16 @@ protected:
     float Target_Wheel_Current[4];
     // 上一次输出的电流指令, 用于斜率限制 (必须持久保存, 不能是局部变量)
     float Last_Target_Wheel_Current[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    // 四轮轮速误差积分修正 (A, 已是电流域). 误差先换成沿该轮目标转向的“前进进度”,
-    // 再减去四轮平均进度, 只积分相对快/慢部分; 输出乘目标转向符号加回该轮电流。
-    // 每个轮子独立保存状态: 慢轮沿目标方向加驱动电流, 快轮产生反向制动电流。
-    float Wheel_Speed_Trim_Integral[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-    // 上一拍目标轮速符号, 用于零速/换向时清零积分, 防止旧方向的偏置拖到新方向。
-    int32_t Wheel_Speed_Trim_Sign[4] = {0, 0, 0, 0};
-    // 纯平移时抑制累积偏航的角速度误差积分 (A, 已折成偏航电流指令)。
-    // 只在 Target_Omega≈0 且平移目标非零时积分; 旋转、失能、零指令停车时清零。
-    float Translation_Yaw_Integral = 0.0f;
+    // 上一拍各轮目标转速的符号; 目标过零或换向时清该轮 PID 积分。
+    int32_t Wheel_PID_Sign[4] = {0, 0, 0, 0};
     // 进入零指令刹停前最后一拍是不是纯平移: 平移和旋转的刹停强度分开调。
     bool Stop_Brake_Use_Translation = false;
-    // 轮向电机静摩擦阻力电流值（params.yaml: chassis.static_resistance_0..3）
-    float Static_Resistance_Wheel_Current[4] = {Params::chassis_static_resistance_0,
-                                                Params::chassis_static_resistance_1,
-                                                Params::chassis_static_resistance_2,
-                                                Params::chassis_static_resistance_3};
-
     float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance_0,
                                                  Params::chassis_dynamic_resistance_1,
                                                  Params::chassis_dynamic_resistance_2,
                                                  Params::chassis_dynamic_resistance_3};
     // 轮向电机摩擦阻力连续化的角速度阈值（params.yaml: chassis.wheel_resistance_omega_threshold）
     float Wheel_Resistance_Omega_Threshold = Params::chassis_wheel_resistance_omega_threshold;
-    // 防单轮超速系数（params.yaml: chassis.wheel_speed_limit_factor）
-    float Wheel_Speed_Limit_Factor = Params::chassis_wheel_speed_limit_factor;
-    // 旋转环稳态前馈电流 (A)（params.yaml: chassis.omega_stead_ff_current）
-    // PID_Omega 是纯 P (Kp=0.3, Ki=0)，稳态一定有误差：要转 3 rad/s 但只到 2.4，
-    // 那 0.6 rad/s 的差就是被摩擦吃掉的。这里按转向补一个常值电流把它顶回来。
-    // 标定方法：把车架起来空转，给固定的 Target_Omega，看实际转速差多少，
-    // 按 ~0.3 A / (rad/s) 的量级先试，调到稳态差 < 0.2 rad/s 就行。
-    // 0 = 关闭。
-    float Omega_Steady_Feedforward_Current = Params::chassis_omega_stead_ff_current;
-    // 旋转环稳态前馈的起效阈值 (rad/s)，小于它不补，避免静态抖动
-    float Omega_Steady_Feedforward_Deadband = Params::chassis_omega_stead_ff_deadband;
-
     // 读变量
 
     // 轮向电机功率因数

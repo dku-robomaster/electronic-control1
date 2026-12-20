@@ -44,24 +44,54 @@ chassis:
   power_limit_max: 120.0
   # 摩擦阻力连续化的角速度阈值, rad/s
   wheel_resistance_omega_threshold: 1.0
-  # 单轮超速限幅系数（目标转速的倍数）
-  wheel_speed_limit_factor: 0.5
-  # 四轮轮速闭环的积分修正（只处理四轮之间的快慢不一致, 不整定地面阻力前馈）:
-  # 每个控制周期取 err_i = 目标轮速_i - 实际轮速_i, 先减去四轮平均误差(公共部分交给
-  # 整车 PID/功率限制), 再对剩下的不平衡误差做积分。慢轮积分朝目标方向加电流,
-  # 快轮积分反向减电流; Ki 单位 A/(rad/s·s), I 上限 A, 误差限幅 rad/s。
-  wheel_speed_trim_ki: 0.35
-  wheel_speed_trim_i_max: 0.60
-  wheel_speed_trim_error_max: 8.0
+  # M3508 输出力矩常数, N·m/A: 输出力矩 = 电流 × 0.3, 所以电流 = 力矩 / 0.3。
+  # 先按官方资料取 0.3; 标定时再实测修正。
+  torque_constant: 0.3
+  # 四轮独立轮速 PID 比例增益, N·m/(rad/s); 每轮目标=逆解轮速, 反馈=该轮编码器实测。
+  # PID 输出轮端力矩 N·m, Dynamics 再除以 torque_constant 得电流 A。
+  wheel_pid_kp: 0.15
+  # 积分增益, N·m/(rad/s·s); 消除单个轮子的稳态速度误差
+  wheel_pid_ki: 0.12
+  # 微分增益, N·m/(rad/s²); 轮速噪声大, 先不用 D
+  wheel_pid_kd: 0.0
+  # 目标变化前馈增益, N·m/(rad/s); 先不用
+  wheel_pid_feedforward: 0.0
+  # 单轮 PID 积分项输出上限, N·m（对应 3 A）
+  wheel_pid_i_out_max: 0.9
+  # 单轮 PID 总输出上限, N·m（对应 20 A 电机电流上限）
+  wheel_pid_out_max: 6.0
+  # 单轮 PID 计算周期, s
+  wheel_pid_d_t: 0.002
+  # 单轮 PID 误差死区, rad/s（0 = 不设误差死区, 由外层零目标死区接管）
+  wheel_pid_dead_zone: 0.0
+  # 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
+  wheel_pid_anti_windup: true
+  # 偏航角速度外环比例增益, 无量纲; 陀螺仪反馈, 输出对四轮内环目标的共同角速度修正。
+  # 误差 = 目标偏航角速度 - 实测陀螺 Z 角速度 rad/s; 纯平移时目标 0, 仍能抑制带偏。
+  yaw_rate_kp: 1.0
+  # 积分增益, rad/s per (rad/s·s); 消除打滑/负载造成的持续偏航角速度误差
+  yaw_rate_ki: 0.50
+  # 微分增益, s; 陀螺有噪声, 先不用
+  yaw_rate_kd: 0.0
+  # 前馈增益, 先不用
+  yaw_rate_feedforward: 0.0
+  # 偏航外环积分项输出上限, rad/s
+  yaw_rate_i_out_max: 0.80
+  # 偏航外环总输出上限, rad/s
+  yaw_rate_out_max: 1.50
+  # 偏航外环计算周期, s
+  yaw_rate_d_t: 0.002
+  # 偏航外环是否启用条件积分抗饱和（防它自己的 1.5 rad/s 输出饱和）
+  yaw_rate_anti_windup: true
   # 轮向电机减速比
   gearbox_rate: 3591.0f / 187.0f
   # 轮组半径, m
   wheel_radius: 0.076
   # 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
   wheel_to_core_distance_0: 0.2758
-  wheel_to_core_distance_1: 0.2758
-  wheel_to_core_distance_2: 0.2758
-  wheel_to_core_distance_3: 0.2758
+  wheel_to_core_distance_1: 0.2758      # 左后轮到中心的距离, m
+  wheel_to_core_distance_2: 0.2758      # 左前轮到中心的距离, m
+  wheel_to_core_distance_3: 0.2758      # 右前轮到中心的距离, m
   # 底盘重心高度, m（几何量, 不是轮心高度）
   center_height: 0.15
   # ── 底盘斜坡重力前馈 ──
@@ -83,21 +113,17 @@ chassis:
   # 实车位置, 俯视车头朝上: 右前 +X+Y, 左前 -X+Y, 左后 -X-Y, 右后 +X-Y。
   # wheel[0] 右后315°(7π/4), wheel[1] 左后225°(5π/4), wheel[2] 左前135°(3π/4), wheel[3] 右前45°(π/4)
   wheel_position_angle_0: 7.0f * PI / 4.0f
-  wheel_position_angle_1: 5.0f * PI / 4.0f
-  wheel_position_angle_2: 3.0f * PI / 4.0f
-  wheel_position_angle_3: PI / 4.0f
+  wheel_position_angle_1: 5.0f * PI / 4.0f  # 左后轮位置角 225°, rad
+  wheel_position_angle_2: 3.0f * PI / 4.0f  # 左前轮位置角 135°, rad
+  wheel_position_angle_3: PI / 4.0f          # 右前轮位置角 45°, rad
   # 有效滚动/推力方向角（针对电机原始正转/反馈正方向）, rad, 同一坐标系。
   # 轮型: 右后/左前是 A 轮, 左后/右前是 B 轮。物理前进推力: A 指向右前45°, B 指向左前135°。
   # Wheel_Direction 已删除: 原左侧电机(左后、左前)的 -1 极性折进角度(+180°), 所以：
   # wheel[0] 右后 A: 45°; wheel[1] 左后 B: 315°; wheel[2] 左前 A: 225°; wheel[3] 右前 B: 135°
   wheel_azimuth_0: PI / 4.0f
-  wheel_azimuth_1: 7.0f * PI / 4.0f
-  wheel_azimuth_2: 5.0f * PI / 4.0f
-  wheel_azimuth_3: 3.0f * PI / 4.0f
-  # 小陀螺稳态前馈电流, A（0 = 关闭）
-  omega_stead_ff_current: 0.6
-  # 稳态前馈的起效阈值, rad/s
-  omega_stead_ff_deadband: 0.05
+  wheel_azimuth_1: 7.0f * PI / 4.0f  # 左后轮原始正转方向 315°, rad
+  wheel_azimuth_2: 5.0f * PI / 4.0f  # 左前轮原始正转方向 225°, rad
+  wheel_azimuth_3: 3.0f * PI / 4.0f  # 右前轮原始正转方向 135°, rad
   # 四轮都低于它就判定车没动, rad/s
   stop_omega_deadband: 6.0
   # 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
@@ -111,76 +137,16 @@ chassis:
   # 日志里 22~25 rad/s 的横移松杆后还要约 0.45~0.6 s 才完全归零, 末段有轻微来回。
   # 平移时反向电流上限从 1.5 加到 2.5 A、每 rad/s 增益从 0.06 加到 0.10。
   stop_brake_translation_gain: 0.10
-  stop_brake_translation_current_max: 2.5
-  # 直线速度统一变化步长, m/s per 2 ms。加减速共用同一个斜率: 0.035/2ms = 17.5 m/s²。
-  # 比原来的加速0.01和减速0.03都大; 当前外层 Slope_Speed 仍分别限在5 m/s²(加)/15 m/s²(减)。
-  ramp_step_lin: 0.035
-  # 自转角速度步长, rad/s per 2 ms
-  # 原 0.01(仅 5 rad/s²) 使满指令 12.57 rad/s 的目标角速度要 2.5 s 才降到 0,
-  # 摇杆回中后仍维持正转目标近 2 s; 加到 0.06(30 rad/s²), 约 0.42 s 降完。
-  ramp_step_ang: 0.08
-  # 四个轮子的静摩擦电流, A（0 = 未标定）
-  static_resistance_0: 0.0
-  static_resistance_1: 0.0
-  static_resistance_2: 0.0
-  static_resistance_3: 0.0
+  stop_brake_translation_current_max: 2.5  # 纯平移刹停电流上限, A
   # 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
   # 2026-12-18 架空日志 telemetry_20261218_221314.csv:
   #   同样目标下右前 RF、左后 LB 一直转得更快, 对角 A 轮左前(2)、右后(0) 始终最慢,
   #   松手后 RF/LB 也最后停, 残留速度把车往前左/后右带。先给慢的这对 A 轮(2、0)各补 0.10 A
   #   顺目标转速方向的驱动电流, 快的右前(3)和左后(1)不补。只是临时试验值, 不是标定值。
   dynamic_resistance_0: 0.10
-  dynamic_resistance_1: 0.0
-  dynamic_resistance_2: 0.10
-  dynamic_resistance_3: 0.0
-  # 前后速度环比例增益
-  pid_velocity_x_kp: 5.0
-  # 前后速度环积分增益
-  pid_velocity_x_ki: 1.5
-  # 前后速度环微分增益
-  pid_velocity_x_kd: 0.0
-  # 前后速度环前馈增益
-  pid_velocity_x_feedforward: 0.0
-  # 前后速度环积分限幅, A
-  pid_velocity_x_i_out_max: 150.0
-  # 前后速度环输出限幅, A
-  pid_velocity_x_out_max: 3000.0
-  # 前后速度环计算周期, s
-  pid_velocity_x_d_t: 0.002
-  # 左右速度环比例增益
-  pid_velocity_y_kp: 5.0
-  # 左右速度环积分增益
-  pid_velocity_y_ki: 1.5
-  # 左右速度环微分增益
-  pid_velocity_y_kd: 0.0
-  # 左右速度环前馈增益
-  pid_velocity_y_feedforward: 0.0
-  # 左右速度环积分限幅, A
-  pid_velocity_y_i_out_max: 150.0
-  # 左右速度环输出限幅, A
-  pid_velocity_y_out_max: 3000.0
-  # 左右速度环计算周期, s
-  pid_velocity_y_d_t: 0.002
-  # 自转角速度环比例增益
-  pid_omega_kp: 0.3
-  # 自转角速度环积分增益
-  pid_omega_ki: 0.0
-  # 自转角速度环微分增益
-  pid_omega_kd: 0.0
-  # 自转角速度环前馈增益
-  pid_omega_feedforward: 0.0
-  # 自转角速度环积分限幅, A
-  pid_omega_i_out_max: 10.0
-  # 自转角速度环输出限幅, A
-  pid_omega_out_max: 10.0
-  # 自转角速度环计算周期, s
-  pid_omega_d_t: 0.002
-  # 纯平移时的偏航角速度积分(I): 只在目标自转≈0且确有平移目标时工作。
-  # 平移中若存在恒定扰动矩, 纯 P 偏航环会留下稳态偏航角速度, 车头角度随时间累加；
-  # 小积分把稳态角速度拉回 0。输出是偏航电流 A, 上限 A。旋转/停车时清零。
-  translation_yaw_ki: 0.80
-  translation_yaw_i_max: 0.30
-  translation_yaw_freeze_omega: 1.0
+  dynamic_resistance_1: 0.0   # 左后轮动摩擦前馈电流, A
+  dynamic_resistance_2: 0.10  # 左前轮动摩擦前馈电流, A
+  dynamic_resistance_3: 0.0   # 右前轮动摩擦前馈电流, A
 # ──────────────────────────────────────────────────────────────────
 # 云台
 # 键名对应 gimbal_test_config.h 里的 GIMBAL_TEST_* 宏。
@@ -578,10 +544,10 @@ interaction:
   # 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
   # 平移为云台/操作系下摇杆满杆对应的速度目标, m/s。
   chassis_velocity_max_normal: 4.0
-  chassis_velocity_max_boost: 5.0
+  chassis_velocity_max_boost: 5.0  # 超级电容加速模式最大平移速度, m/s
   # 旋转按钮按下时的目标角速度幅值, rad/s。4.5π≈14.137, 6.5π≈20.420。
   chassis_omega_max_normal: 4.5f * PI
-  chassis_omega_max_boost: 6.5f * PI
+  chassis_omega_max_boost: 6.5f * PI  # 超级电容加速模式最大自转角速度, rad/s
   # 手柄摇杆中点原始值
   dr16_rocker_offset: 1024.0
   # 手柄摇杆半行程刻度
@@ -612,23 +578,23 @@ interaction:
   robot_level: 1
   # 功率优先模式各等级的底盘功率上限, W（0 级为当前默认等级；调试临时 120 W）
   power_first_0: 120.0
-  power_first_1: 60.0
-  power_first_2: 65.0
-  power_first_3: 70.0
-  power_first_4: 75.0
-  power_first_5: 80.0
-  power_first_6: 85.0
-  power_first_7: 90.0
-  power_first_8: 95.0
-  power_first_9: 100.0
+  power_first_1: 60.0   # 功率优先 1 级底盘功率上限, W
+  power_first_2: 65.0   # 功率优先 2 级底盘功率上限, W
+  power_first_3: 70.0   # 功率优先 3 级底盘功率上限, W
+  power_first_4: 75.0   # 功率优先 4 级底盘功率上限, W
+  power_first_5: 80.0   # 功率优先 5 级底盘功率上限, W
+  power_first_6: 85.0   # 功率优先 6 级底盘功率上限, W
+  power_first_7: 90.0   # 功率优先 7 级底盘功率上限, W
+  power_first_8: 95.0   # 功率优先 8 级底盘功率上限, W
+  power_first_9: 100.0  # 功率优先 9 级底盘功率上限, W
   # 血量优先模式各等级的底盘功率上限, W（Robot_Chassis_Type 默认 HP，0 级临时 120 W）
   hp_first_0: 120.0
-  hp_first_1: 50.0
-  hp_first_2: 55.0
-  hp_first_3: 60.0
-  hp_first_4: 65.0
-  hp_first_5: 70.0
-  hp_first_6: 75.0
-  hp_first_7: 80.0
-  hp_first_8: 90.0
-  hp_first_9: 100.0
+  hp_first_1: 50.0   # 血量优先 1 级底盘功率上限, W
+  hp_first_2: 55.0   # 血量优先 2 级底盘功率上限, W
+  hp_first_3: 60.0   # 血量优先 3 级底盘功率上限, W
+  hp_first_4: 65.0   # 血量优先 4 级底盘功率上限, W
+  hp_first_5: 70.0   # 血量优先 5 级底盘功率上限, W
+  hp_first_6: 75.0   # 血量优先 6 级底盘功率上限, W
+  hp_first_7: 80.0   # 血量优先 7 级底盘功率上限, W
+  hp_first_8: 90.0   # 血量优先 8 级底盘功率上限, W
+  hp_first_9: 100.0  # 血量优先 9 级底盘功率上限, W

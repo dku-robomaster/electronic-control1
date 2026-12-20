@@ -13,6 +13,7 @@
 不支持 YAML 列表和引号字符串 —— 故意做窄, STM32 构建里不塞完整 yaml 解析器。
 
 生成的名字是路径按 _ 连接：motor.c620.power_k0 -> Params::motor_c620_power_k0
+每个参数前的最后一行注释（或同一行的行尾注释）会带到生成头文件的对应常量后面。
 """
 
 import ast
@@ -114,9 +115,15 @@ def parse_scalar(text, lineno):
 def parse(text):
     root = {}
     stack = [(-1, root)]
+    pending_comments = []
     for lineno, raw in enumerate(text.splitlines(), 1):
         line = strip_comment(raw).rstrip()
+        inline_comment = raw[len(line):].lstrip(" #").strip() if "#" in raw else ""
         if not line.strip():
+            if inline_comment:
+                pending_comments.append(inline_comment)
+            else:
+                pending_comments = []
             continue
         stripped = line.lstrip(" ")
         indent = len(line) - len(stripped)
@@ -138,11 +145,18 @@ def parse(text):
             raise ValueError("第 %d 行：%s 在同一个父节点下重复了" % (lineno, key))
 
         if value.strip():
-            parent[key] = parse_scalar(value, lineno)
+            scalar = parse_scalar(value, lineno)
+            kind, val = scalar[0], scalar[1]
+            expr = scalar[2] if len(scalar) > 2 else None
+            # 行尾注释优先；没有就用紧挨着参数的前导注释第一行(通常是总说明)。
+            doc = inline_comment or (pending_comments[0] if pending_comments else "")
+            parent[key] = (kind, val, expr, doc)
+            pending_comments = []
         else:
             child = {}
             parent[key] = child
             stack.append((indent, child))
+            pending_comments = []
 
     return root
 
@@ -153,9 +167,8 @@ def flatten(node, prefix, out, group):
         if isinstance(value, dict):
             flatten(value, name, out, group if prefix else key)
         else:
-            kind, val = value[0], value[1]
-            expr = value[2] if len(value) > 2 else None
-            out.append((group, name, kind, val, expr))
+            kind, val, expr, doc = value
+            out.append((group, name, kind, val, expr, doc))
 
 
 def render(flat, source_name):
@@ -172,7 +185,7 @@ def render(flat, source_name):
     lines.append("    constexpr float kPi = 3.14159265358979323846f;")
 
     current_group = None
-    for group, name, kind, val, expr in flat:
+    for group, name, kind, val, expr, doc in flat:
         if group != current_group:
             if current_group is not None:
                 lines.append("")
@@ -181,15 +194,18 @@ def render(flat, source_name):
 
         if kind == "bool":
             literal = "true" if val else "false"
-            lines.append("    constexpr bool %s = %s;" % (name, literal))
+            decl = "constexpr bool %s = %s;" % (name, literal)
         elif kind == "int":
-            lines.append("    constexpr int %s = %d;" % (name, val))
+            decl = "constexpr int %s = %d;" % (name, val)
         elif expr is not None:
             # 保留 yaml 里写的人能看懂的原式, 由 C++ 自己求值。
-            lines.append("    constexpr float %s = %s;" % (name, expr))
+            decl = "constexpr float %s = %s;" % (name, expr)
         else:
             text = repr(float(val))
-            lines.append("    constexpr float %s = %sf;" % (name, text.rstrip("f")))
+            decl = "constexpr float %s = %sf;" % (name, text.rstrip("f"))
+        if not doc:
+            raise ValueError("参数 %s 没有注释；在 yaml 里给它前面或行尾写一条注释" % name)
+        lines.append("    %s  // %s" % (decl, doc.replace("\n", " ").strip()))
 
     lines.append("}")
     lines.append("")
@@ -214,7 +230,7 @@ def main():
         sys.exit("%s 里一个参数都没有" % yaml_path)
 
     seen = {}
-    for group, name, kind, val, expr in flat:
+    for group, name, kind, val, expr, doc in flat:
         if name in seen:
             sys.exit("参数名撞了: %s" % name)
         seen[name] = True
