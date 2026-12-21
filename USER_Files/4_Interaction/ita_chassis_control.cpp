@@ -86,15 +86,13 @@ void Class_Robot::Chassis_Control()
     float tmp_chassis_velocity_max, tmp_chassis_omega_max;
     if (Supercap_Accelerate_Status == true)
     {
-        tmp_chassis_velocity_max = 4.0f;
-        tmp_chassis_omega_max = 6.0f * PI;
-        Slope_Speed_X.Set_Increase_Value(5.0f / 1000.0f);
+        tmp_chassis_velocity_max = Params::interaction_chassis_velocity_max_boost;
+        tmp_chassis_omega_max = Params::interaction_chassis_omega_max_boost;
     }
     else
     {
-        tmp_chassis_velocity_max = 3.0f;
-        tmp_chassis_omega_max = 4.0f * PI;
-        Slope_Speed_X.Set_Increase_Value(3.0f / 1000.0f);
+        tmp_chassis_velocity_max = Params::interaction_chassis_velocity_max_normal;
+        tmp_chassis_omega_max = Params::interaction_chassis_omega_max_normal;
     }
 
     // 判断遥控器状态是否正常，不在线或急停直接断控
@@ -284,8 +282,19 @@ void Class_Robot::Chassis_Control()
     // ① 云台系目标：左摇杆 Y = 前后，X = 左右
     // 左摇杆前推时 DR16 的 Left_Y 是负值（手柄 Y 轴向上为负），
     // 所以取反才是"往前"。
-    const float target_vx_g = -dr16_left_y * tmp_chassis_velocity_max;
-    const float target_vy_g = -dr16_left_x * tmp_chassis_velocity_max;
+    // 平动摇杆做圆形限幅: X、Y 先看成平面向量, 模长超过 1 才按比例缩回单位圆。
+    // 单轴满杆 (1,0) 模长仍为 1, 能达到满速度; 斜向满杆 (1,1) 缩成 (0.707,0.707),
+    // 合成线速度仍为 v_max, 不会变成 square 对角线 √2*v_max。
+    float stick_x = dr16_left_x;
+    float stick_y = dr16_left_y;
+    const float stick_norm = sqrtf(stick_x * stick_x + stick_y * stick_y);
+    if (stick_norm > 1.0f)
+    {
+        stick_x /= stick_norm;
+        stick_y /= stick_norm;
+    }
+    const float target_vx_g = -stick_y * tmp_chassis_velocity_max;
+    const float target_vy_g = -stick_x * tmp_chassis_velocity_max;
 
     // ② 底盘系实测 -> 云台系
     //    yaw 取【相对车头基准】的角：0 = 枪口指向车头。

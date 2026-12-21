@@ -31,11 +31,13 @@ void Class_FSM_Anti_Jamming::TIM_1ms_Calculate_PeriodElapsedCallback()
     // 位置连续无进展检测（卡弹的物理定义）。
     const bool firing_now = (Booster->Booster_Control_Type == Booster_Control_Type_SPOT) ||
                             (Booster->Booster_Control_Type == Booster_Control_Type_CONTINUOUS);
+    // 规划速度还没起来（单发起步最初几拍）时，拨盘本来就几乎不动，不能算卡弹。
+    const bool wants_to_move = (Math_Abs(Booster->Feeder_Plan_Omega) >= Jamming_Target_Omega_Min);
     {
         const float now_angle = Booster->Motor_Driver.Get_Now_Angle();
-        if (!Jamming_Stall_Initialized || !firing_now)
+        if (!Jamming_Stall_Initialized || !firing_now || !wants_to_move)
         {
-            // 没在发射 => 拨盘本来就不动，这段"静止"不能算成卡弹
+            // 没在发射或规划速度还没起来 => 这段"静止"不能算成卡弹
             Jamming_Stall_Reference_Angle = now_angle;
             Jamming_Stall_Count = 0;
             Jamming_Stall_Initialized = true;
@@ -60,15 +62,12 @@ void Class_FSM_Anti_Jamming::TIM_1ms_Calculate_PeriodElapsedCallback()
         // 正常状态
         const float feeder_current = Booster->Motor_Driver.Get_Now_Current();
         const float feeder_omega = Booster->Motor_Driver.Get_Now_Omega();
-        const bool firing = (Booster->Booster_Control_Type == Booster_Control_Type_SPOT) ||
-                           (Booster->Booster_Control_Type == Booster_Control_Type_CONTINUOUS);
-        const bool wants_to_move = (Math_Abs(Booster->Feeder_Plan_Omega) >= Jamming_Target_Omega_Min);
         const bool stuck = (feeder_omega > -Driver_Speed_Threshold) &&
                            (feeder_omega < Driver_Speed_Threshold);
         const bool high_current = (feeder_current >= Driver_Torque_Threshold);
         const bool position_stalled = (Jamming_Stall_Count >= Jamming_Stall_Time_Threshold);
 
-        if (firing && wants_to_move && stuck && high_current && position_stalled)
+        if (firing_now && wants_to_move && stuck && high_current && position_stalled)
         {
             // 卡弹嫌疑状态。记下当前位置，后面用来判断"卡弹是不是自己解开了"。
             Jamming_Suspect_Start_Angle = Booster->Motor_Driver.Get_Now_Angle();
@@ -92,9 +91,9 @@ void Class_FSM_Anti_Jamming::TIM_1ms_Calculate_PeriodElapsedCallback()
                                  (feeder_omega > -Driver_Speed_Threshold) &&
                                  (feeder_omega < Driver_Speed_Threshold);
 
-        if (moved || !still_stuck)
+        if (!firing_now || !wants_to_move || moved || !still_stuck)
         {
-            // 电流或转速恢复正常->正常状态
+            // 扳机已松 / 规划已停 / 拨盘在动 / 电流或转速恢复 -> 正常状态
             Set_Status(FSM_Anti_Jamming_Status_NORMAL);
         }
         else if (Status[Now_Status_Serial].Count_Time >= Jamming_Suspect_Time_Threshold)
@@ -109,14 +108,34 @@ void Class_FSM_Anti_Jamming::TIM_1ms_Calculate_PeriodElapsedCallback()
     case (FSM_Anti_Jamming_Status_JAMMING_CONFIRM):
     {
         // 卡弹反应状态->准备卡弹处理
+        const float now_angle = Booster->Motor_Driver.Get_Now_Angle();
+
+        // 清空单发/连发规划器与堵转助推状态，避免回拨结束后沿旧状态立刻重新起发。
         Booster->Feeder_Shot_Active = false;
+        Booster->Feeder_Shot_Arrived = false;
+        Booster->Feeder_Shot_Count = 0;
         Booster->Feeder_Continuous_Request = false;
+        Booster->Feeder_Plan_Omega = 0.0f;
+        Booster->Feeder_Continuous_Progress = 0.0f;
+        Booster->Feeder_Continuous_Last_Angle_Valid = false;
+        Booster->Feeder_Stall_Boost_Latched = false;
+        Booster->Feeder_Stall_Advance_Count = 0;
+        Booster->Feeder_Stall_Reference_Angle = now_angle;
+        Booster->Set_Feeder_Pending_Shot(false);
         Booster->Set_Booster_Control_Type(Booster_Control_Type_CEASEFIRE);
 
-        // 回拨一个完整爪距(2*PI/8 = 45°)。
-        Booster->Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
-        Booster->Motor_Driver.Set_Target_Angle(Booster->Motor_Driver.Get_Now_Angle() - Driver_Back_Angle);
+        // 位置停滞检测复位：回拨本身是主动反转，不能被当成"卡住"。
+        Jamming_Stall_Reference_Angle = now_angle;
+        Jamming_Stall_Count = 0;
+        Jamming_Stall_Initialized = true;
+
+        // 回拨一个完整爪距(2*PI/8 = 45°)：记下目标角，先切速度环把输出压住，
+        // 下一拍起由 PROCESSING 按剩余角度主动回拨。
+        Jamming_Back_Target_Angle = now_angle - Driver_Back_Angle;
+        Booster->Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_OMEGA);
+        Booster->Motor_Driver.Set_Target_Omega(0.0f);
         Booster->Motor_Driver.PID_Angle.Set_Integral_Error(0.0f);
+        Booster->Motor_Driver.PID_Omega.Set_Integral_Error(0.0f);
 
         Set_Status(FSM_Anti_Jamming_Status_PROCESSING);
 
@@ -124,11 +143,42 @@ void Class_FSM_Anti_Jamming::TIM_1ms_Calculate_PeriodElapsedCallback()
     }
     case (FSM_Anti_Jamming_Status_PROCESSING):
     {
-        // 卡弹处理状态
-        if (Status[Now_Status_Serial].Count_Time >= Jamming_Solving_Time_Threshold)
+        // 卡弹处理状态：按剩余角度闭环回拨，到位或超时退出。
+        // 角度环是纯 P（Kp=4）时间常数 0.25 s，600 ms 内回不到容差带，
+        // 所以这里改用速度环，目标角速度 = 增益 × 剩余角度，收敛快一个量级。
+        const float now_angle = Booster->Motor_Driver.Get_Now_Angle();
+        const float now_omega = Booster->Motor_Driver.Get_Now_Omega();
+        const float remaining = Jamming_Back_Target_Angle - now_angle;
+        // 到位判据：进入容差带且转速已降下来，避免带着惯性冲过目标角。
+        const bool arrived = (Math_Abs(remaining) <= Driver_Back_Angle_Tolerance) &&
+                             (Math_Abs(now_omega) <= 1.0f);
+
+        if (arrived)
         {
-            // 长时间回拨->正常状态
+            // 到位：锁存回拨目标角，交给 CEASEFIRE 的角度保持（不再刹车截断）。
+            Booster->Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+            Booster->Motor_Driver.Set_Target_Angle(Jamming_Back_Target_Angle);
+            Booster->Motor_Driver.PID_Angle.Set_Integral_Error(0.0f);
+            Booster->Motor_Driver.PID_Omega.Set_Integral_Error(0.0f);
             Set_Status(FSM_Anti_Jamming_Status_NORMAL);
+        }
+        else if (Status[Now_Status_Serial].Count_Time >= Jamming_Solving_Time_Threshold)
+        {
+            // 超时保护：锁在当前角度，避免对着阻挡持续顶。
+            Booster->Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+            Booster->Motor_Driver.Set_Target_Angle(now_angle);
+            Booster->Motor_Driver.PID_Angle.Set_Integral_Error(0.0f);
+            Booster->Motor_Driver.PID_Omega.Set_Integral_Error(0.0f);
+            Set_Status(FSM_Anti_Jamming_Status_NORMAL);
+        }
+        else
+        {
+            // 目标角速度 = 增益 × 剩余角度，限幅到角度环输出上限。
+            float omega_target = Driver_Back_Omega_Gain * remaining;
+            Math_Constrain(&omega_target, -Booster->Feeder_Angle_Out_Max,
+                           Booster->Feeder_Angle_Out_Max);
+            Booster->Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_OMEGA);
+            Booster->Motor_Driver.Set_Target_Omega(omega_target);
         }
 
         break;
@@ -153,16 +203,17 @@ void Class_Booster::Init()
     // PID初始化
     Motor_Driver.PID_Angle.Init(Feeder_Angle_KP, 0.0f, 0.0f, 0.0f,
                                   Feeder_Angle_Out_Max, Feeder_Angle_Out_Max);
-    // 内环速度环：电流上限 3 A。
-    Motor_Driver.PID_Omega.Init(Feeder_Speed_KP, 0.0f, 0.0f, 0.0f, 0.0f,
-                                  Feeder_Speed_Out_Max);
+    // 内环速度环：PI + 条件积分抗饱和，电流上限 3 A。
+    Motor_Driver.PID_Omega.Init(Feeder_Speed_KP, Feeder_Speed_KI, 0.0f, 0.0f,
+                                  Feeder_Speed_I_Out_Max, Feeder_Speed_Out_Max);
+    Motor_Driver.PID_Omega.Set_Integral_Anti_Windup(true);
     // 电机初始化
     Motor_Driver.Init(&hcan2, Motor_DJI_ID_0x205, Motor_DJI_Control_Method_OMEGA,
                       36.0f, Feeder_Current_Max);
 
     // 摩擦轮电机左
 
-    // 滤波器初始化
+    // 滤波器初始化（2 拍滑动平均，约 0.5 ms 群延迟；原 6 拍会把单发掉速尖峰削平）
     Motor_Friction_Left.Filter_Fourier_Omega.Init(0.0f, 0.0f, Filter_Fourier_Type_LOWPASS, 25.0f, 0.0f, 1000.0f);
     // PID初始化
     Motor_Friction_Left.PID_Omega.Init(Friction_Speed_KP, Friction_Speed_KI, 0.0f, 0.0f,
@@ -197,7 +248,7 @@ void Class_Booster::Init()
 
     // 摩擦轮电机右
 
-    // 滤波器初始化
+    // 滤波器初始化（同左轮：2 拍滑动平均）
     Motor_Friction_Right.Filter_Fourier_Omega.Init(0.0f, 0.0f, Filter_Fourier_Type_LOWPASS, 25.0f, 0.0f, 1000.0f);
     // PID初始化
     Motor_Friction_Right.PID_Omega.Init(Friction_Speed_KP, Friction_Speed_KI, 0.0f, 0.0f,
@@ -478,14 +529,14 @@ void Class_Booster::Output()
         if (Math_Abs(friction_omega_left) > Friction_Brake_Zero_Omega)
         {
             friction_brake_left = -Friction_Brake_Gain * friction_omega_left;
-            Math_Constrain(&friction_brake_left, -Friction_Current_Max, Friction_Current_Max);
+            Math_Constrain(&friction_brake_left, -Friction_Brake_Current_Max, Friction_Brake_Current_Max);
         }
         float friction_brake_right = 0.0f;
         const float friction_omega_right = Motor_Friction_Right.Get_Now_Filter_Omega();
         if (Math_Abs(friction_omega_right) > Friction_Brake_Zero_Omega)
         {
             friction_brake_right = -Friction_Brake_Gain * friction_omega_right;
-            Math_Constrain(&friction_brake_right, -Friction_Current_Max, Friction_Current_Max);
+            Math_Constrain(&friction_brake_right, -Friction_Brake_Current_Max, Friction_Brake_Current_Max);
         }
 
         Motor_Driver.PID_Angle.Set_Integral_Error(0.0f);
@@ -532,14 +583,19 @@ void Class_Booster::Output()
 
         // 连发退出时拨盘还在高速旋转，先把它刹下来。
         const float feeder_omega_now = Motor_Driver.Get_Now_Omega();
-        if (Math_Abs(feeder_omega_now) > Feeder_Brake_Stop_Omega)
+        if (Motor_Driver.Get_Control_Method() == Motor_DJI_Control_Method_ANGLE)
+        {
+            // 已在角度保持模式：目标角由单发结束或卡弹回拨到位时一次性锁存，
+            // 这里不能再切速度模式反向刹车，否则会把没走完的回拨目标角截在半路。
+        }
+        else if (Math_Abs(feeder_omega_now) > Feeder_Brake_Stop_Omega)
         {
             Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_OMEGA);
             Motor_Driver.Set_Target_Omega((feeder_omega_now > 0.0f) ?
                                           (-Feeder_Brake_Omega) : Feeder_Brake_Omega);
             Feeder_Plan_Omega = 0.0f;
         }
-        else if (Motor_Driver.Get_Control_Method() != Motor_DJI_Control_Method_ANGLE)
+        else
         {
             // 从 DISABLE / OMEGA 恢复：回到角度保持模式，目标锁定在当前角度。
             Motor_Driver.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);

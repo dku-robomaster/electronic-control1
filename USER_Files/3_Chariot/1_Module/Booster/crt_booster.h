@@ -92,10 +92,17 @@ protected:
     float Driver_Position_Progress_Threshold = (Params::booster_jam_driver_position_progress_threshold);
     // 卡弹判定持续时间阈值，超出被认为卡弹
     uint32_t Jamming_Suspect_Time_Threshold = ((uint32_t)Params::booster_jam_jamming_suspect_time_threshold);
-    // 卡弹处理持续时间阈值，超出则认为处理结束
+    // 卡弹回拨的最长持续时间（超时保护）
     uint32_t Jamming_Solving_Time_Threshold = ((uint32_t)Params::booster_jam_jamming_solving_time_threshold);
     // 卡弹处理回退角度
     float Driver_Back_Angle = (Params::booster_jam_driver_back_angle);
+    // 卡弹回拨到位角度容差, rad（输出轴）
+    float Driver_Back_Angle_Tolerance = (Params::booster_jam_driver_back_angle_tolerance);
+    // 卡弹回拨速度增益, (rad/s)/rad
+    float Driver_Back_Omega_Gain = (Params::booster_jam_driver_back_omega_gain);
+
+    // 本次卡弹回拨的目标角度, rad（确认时刻角度 - 回退角度）
+    float Jamming_Back_Target_Angle = 0.0f;
 
     // 卡弹次数计数器，每确认一次卡弹 +1。
     uint32_t Jamming_Count = 0U;
@@ -274,6 +281,8 @@ protected:
     float Friction_Current_Max = (Params::booster_friction_current_max);
     // 摩擦轮主动制动增益, A per (rad/s)（失能时把轮子刹住）。
     float Friction_Brake_Gain = (Params::booster_friction_brake_gain);
+    // 摩擦轮主动制动的电流上限, A（与驱动电流上限解耦）。
+    float Friction_Brake_Current_Max = (Params::booster_friction_brake_current_max);
     // 摩擦轮主动制动的零速锁存阈值, rad/s。
     float Friction_Brake_Zero_Omega = (Params::booster_friction_brake_zero_omega);
     // 起动（静摩擦）补偿电流, A。0 = 关闭。
@@ -318,6 +327,10 @@ protected:
     float Feeder_Angle_Out_Max = (Params::booster_feeder_angle_out_max);
     // 拨盘速度环比例增益, A/(rad/s)
     float Feeder_Speed_KP = (Params::booster_feeder_speed_kp);
+    // 拨盘速度环积分增益, A/(rad/s·s)
+    float Feeder_Speed_KI = (Params::booster_feeder_speed_ki);
+    // 拨盘速度环积分输出限幅, A
+    float Feeder_Speed_I_Out_Max = (Params::booster_feeder_speed_i_out_max);
     // 拨盘速度环输出限幅, A
     float Feeder_Speed_Out_Max = (Params::booster_feeder_speed_out_max);
     // 拨盘电机电流权限, A
@@ -567,6 +580,16 @@ inline void Class_Booster::Set_Booster_Control_Type(Enum_Booster_Control_Type __
         (Booster_Control_Type != Booster_Control_Type_CONTINUOUS))
     {
         Feeder_Continuous_Duration_Count = 0U;
+        // 连发从静止切入速度环：清掉上一次角度保持残留的积分。
+        Motor_Driver.PID_Omega.Set_Integral_Error(0.0f);
+    }
+    else if ((__Booster_Control_Type == Booster_Control_Type_CEASEFIRE) &&
+             (Booster_Control_Type != Booster_Control_Type_CEASEFIRE))
+    {
+        // 退出带载工况（连发/单发结束）：清掉摩擦轮速度环积分，
+        // 避免停火后高积分残留把轮子推过速。
+        Motor_Friction_Left.PID_Omega.Set_Integral_Error(0.0f);
+        Motor_Friction_Right.PID_Omega.Set_Integral_Error(0.0f);
     }
     Booster_Control_Type = __Booster_Control_Type;
 }

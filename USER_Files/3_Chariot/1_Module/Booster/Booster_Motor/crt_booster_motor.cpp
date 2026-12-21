@@ -22,10 +22,12 @@
 
 /**
  * @brief 摩擦轮电机初始化
- * @note 修正 C620 的电流标定。官方 C620 手册：电流给定 -16384 ~ 16384 = ±10 A。
+ * @note 明确 C620 的电流标定。官方 C620 使用说明 V1.0：
+ *       CAN 电流给定 -16384 ~ 16384 对应 -20 A ~ 20 A（最大持续电流 20 A）。
  *
- * 基类用 16384.0f/20.0f, 会让所有摩擦轮电流指令只有预期的一半,
- * 同时让反馈电流读数变成真值的 2 倍 。
+ * 之前这里误写成 16384/10，等于把每条电流指令都放大 2 倍（标称 3 A 实际 6 A），
+ * 同时把反馈电流读数压缩成真值的一半。现已改回与基类一致的 16384/20，
+ * 现在参数里的 A 就是物理电流 A，遥测 frLcmd/frLcur 也是真实物理电流。
  */
 void Class_Booster_Friction_Motor_DJI_C620::Init(CAN_HandleTypeDef *hcan,
                                                   Enum_Motor_DJI_ID __CAN_Rx_ID,
@@ -37,9 +39,9 @@ void Class_Booster_Friction_Motor_DJI_C620::Init(CAN_HandleTypeDef *hcan,
     Class_Motor_DJI_C620::Init(hcan, __CAN_Rx_ID, __Motor_DJI_Control_Method, __Gearbox_Rate,
                                 __Power_Limit_Status, __Current_Max);
 
-    // 16384 counts == ±10 A （官方 C620 手册）。这两项在基类里是 protected,
-    Current_To_Out = 16384.0f / 10.0f;
-    Theoretical_Output_Current_Max = 10.0f;
+    // 16384 counts == ±20 A（C620 手册）。与基类一致，这里显式写出防止再被误改。
+    Current_To_Out = 16384.0f / 20.0f;
+    Theoretical_Output_Current_Max = 20.0f;
 }
 
 /**
@@ -80,6 +82,8 @@ void Class_Booster_Friction_Motor_DJI_C620::TIM_Calculate_PeriodElapsedCallback(
     }
 
     Math_Constrain(&tmp_value, -Current_Max, Current_Max);
+    // 记录最终下发值（含前馈与限幅），供遥测显示真实的驱动电流。
+    Applied_Current = tmp_value;
     Out = tmp_value * Current_To_Out;
 
     // ESC "不导通" 故障检测。

@@ -11,17 +11,21 @@
     - RB   : 1 帧脉冲触发摩擦轮开关 toggle（固件要求先见 0 再见 1）
     - RT   : 240 = 按下；短按(<0.3s) 单发，按住(>=0.3s) 连发
     - Home : 1 触发主板复位（固件 Status_Control: HAL_NVIC_SystemReset）
-    - Mouse_Z : int16 = 目标摩擦轮转速(rad/s) * 10，固件限幅 300~1200
+    - Mouse_Z : int16 = 目标摩擦轮转速(rad/s) * 10，固件限幅 300~1000
 
 接收遥测（台架固件经同一条 USART1 的 DR16 遥测通道回传，25ms 一行）：
-    18 个空格分隔的数值，顺序与 BENCH_CHANNELS 一致：
+    20 个空格分隔的数值，顺序与 BENCH_CHANNELS 一致：
     frL frR frLt frRt frLcmd frRcmd frLcur frRcur gear
     feed feedPlan feedAng shots ctrl jamFSM jamCount stat bench
+    feedCmd feedCur
 
 功能：
     - 键鼠控制：F 摩擦轮开关；左键/空格 单发/连发；滚轮/↑↓ 换挡；R 复位；Esc 退出
-    - 实时 HUD：左右摩擦轮转速/目标/差值/就绪、挡位、拨盘状态与发数、卡弹、状态位
-    - 串口波形：摩擦轮转速、摩擦轮电流、拨盘速度三组曲线
+    - 实时 HUD：左轮、右轮各一张独立卡片（当前转速/目标/偏差 Δ、最近一发掉速与回弹、
+      近 6s 每发掉速中位/最深/离散 σ/回弹中位与最大）；右侧为挡位与拨盘/发射卡片
+    - 串口波形（两组，均左右分栏、同量程、左右轮不重叠）：
+        上：摩擦轮偏差 Δ = 实际 - 目标（0 线以下=挤压掉速，以上=回弹）
+        下：最近 16 发每发挤压柱图（左柱=掉速深度，右柱=回弹峰值，越齐越稳）
     - 自动 CSV 日志：logs/launcher_bench_YYYYmmdd_HHMMSS.csv
 
 用法：
@@ -57,24 +61,39 @@ RB_PULSE_FRAMES = 4          # 50Hz 下发 4 帧 = 80ms，固件 1kHz 采样足�
 HOME_PULSE_FRAMES = 3        # 复位帧
 SEND_PERIOD = 0.020          # 50Hz
 
-# 挡位：固件允许 300~1200 rad/s
-GEARS = (500, 600, 650, 700, 750, 800, 850, 900, 950, 1000, 1050, 1100,
-         1150, 1200)
-DEFAULT_GEAR = 750
+# 挡位：固件允许 300~1000 rad/s（台架实测转速上限约 1020 rad/s）
+GEARS = (500, 600, 650, 700, 750, 800, 850, 900, 950, 1000)
+# 默认 700：最新摩擦轮间距下 750 rad/s 弹速已超过 25 m/s（比赛必须避免）；
+# 换挡功能保留，滚轮/↑↓ 仍可临时切到 750~1000 做台架测试。
+DEFAULT_GEAR = 700
 GEAR_MIN = 300.0
-GEAR_MAX = 1200.0
+GEAR_MAX = 1000.0
+# 比赛安全提示阈值：>=750 rad/s 在 HUD 上标黄警告。
+RISK_GEAR_MIN = 750.0
 
 TELEMETRY_HISTORY = 240      # 40Hz 下 6 秒
 TELEMETRY_STALE_S = 0.5
 UI_DEADMAN_S = 0.5           # 主循环卡住超过该时间自动松开扳机
 # 与 params.yaml booster.friction_ready_tolerance 一致
-READY_TOL = 0.25
+READY_TOL = 0.05
+
+# 每发挤压事件识别（界面用，与离线分析同口径）：
+DIP_EVENT_TH = -10.0             # 偏差(|实际|-|目标|)低于该值算一次掉速；空载噪声约 ±2~3
+REBOUND_WINDOW = 4               # 掉速结束后向后看 4 拍（100ms）找回弹峰值
+EVENT_TARGET_STABLE_TOL = 2.0    # 事件窗口内目标变化超过该值就不算（排除升速/换挡斜坡）
+MAX_BAR_EVENTS = 16              # 柱图显示最近多少发
+
+
+def gear_risk(gear_rad_s: float) -> bool:
+    """>=750 rad/s 在当前摩擦轮间距下弹速可能超过 25 m/s，比赛需避免。"""
+    return gear_rad_s >= RISK_GEAR_MIN
 
 # 遥测通道（与 main.cpp 台架遥测数组顺序一致）
 BENCH_CHANNELS = (
     "frL", "frR", "frLt", "frRt", "frLcmd", "frRcmd",
     "frLcur", "frRcur", "gear", "feed", "feedPlan", "feedAng",
     "shots", "ctrl", "jamFSM", "jamCount", "stat", "bench",
+    "feedCmd", "feedCur",
 )
 
 CTRL_NAMES = {0: "失能", 1: "停火", 2: "单发", 3: "连发"}
@@ -258,7 +277,7 @@ class BenchTelemetry:
         self.latest = {n: float("nan") for n in self.names}
 
     def feed_line(self, text: str):
-        """解析一行空格分隔的 18 路遥测；有效时返回 (names, values, tokens)。"""
+        """解析一行空格分隔的 20 路遥测；有效时返回 (names, values, tokens)。"""
         text = text.strip()
         if not text:
             return None
@@ -521,6 +540,171 @@ def _fmt(v, decimals=1, default="--"):
     return ("%." + str(decimals) + "f") % f
 
 
+def _fmt_signed(v, decimals=1, default="--"):
+    if v is None:
+        return default
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return default
+    if math.isnan(f) or math.isinf(f):
+        return default
+    return ("%+." + str(decimals) + "f") % f
+
+
+def friction_deviation(series, actual_key, target_key):
+    """摩擦轮偏差序列 = |实际| - |目标|（负值 = 被子弹挤压掉速）。"""
+    actual = series.get(actual_key) or []
+    target = series.get(target_key) or []
+    n = min(len(actual), len(target))
+    if n == 0:
+        return []
+    out = []
+    for a, t in zip(actual[-n:], target[-n:]):
+        if math.isnan(a) or math.isnan(t):
+            out.append(float("nan"))
+        else:
+            out.append(abs(a) - abs(t))
+    return out
+
+
+def deviation_stats(err_l, err_r):
+    """统计窗口内最大掉速（偏差低于目标的幅度）与单轮峰峰值波动。"""
+    both = [x for x in list(err_l) + list(err_r)
+            if not (math.isnan(x) or math.isinf(x))]
+    if not both:
+        return None, None
+    drop = max(0.0, -min(both))
+    swings = []
+    for seq in (err_l, err_r):
+        good = [x for x in seq if not (math.isnan(x) or math.isinf(x))]
+        if good:
+            swings.append(max(good) - min(good))
+    swing = max(swings) if swings else 0.0
+    return drop, swing
+
+
+def _finite(xs):
+    out = []
+    for x in xs:
+        try:
+            f = float(x)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isnan(f) or math.isinf(f)):
+            out.append(f)
+    return out
+
+
+def _mean_finite(xs):
+    good = _finite(xs)
+    return sum(good) / len(good) if good else float("nan")
+
+
+def _last_finite(xs):
+    for x in reversed(list(xs)):
+        try:
+            f = float(x)
+        except (TypeError, ValueError):
+            continue
+        if not (math.isnan(f) or math.isinf(f)):
+            return f
+    return float("nan")
+
+
+def _median(xs):
+    s = sorted(xs)
+    n = len(s)
+    if n == 0:
+        return float("nan")
+    mid = n // 2
+    return s[mid] if n % 2 else 0.5 * (s[mid - 1] + s[mid])
+
+
+def _tail(seq, n):
+    seq = list(seq or [])
+    if n <= 0:
+        return []
+    return seq[-n:] if len(seq) > n else seq
+
+
+def split_dip_events(err, target=None, threshold=DIP_EVENT_TH,
+                     rebound_window=REBOUND_WINDOW):
+    """从偏差序列(|实际|-|目标|)拆出每次挤压事件 -> [(掉速深度, 回弹峰值), ...]。
+
+    掉速深度 = 连续低于 threshold 的那段里谷底的绝对值（正数，rad/s）。
+    回弹峰值 = 掉速结束后、下一发开始前（最多 rebound_window 拍）的最大偏差，
+               还没恢复完/没有后续样本时为 nan。
+    target 给定时排除目标在斜坡变化期间的假掉速（升速/换挡时实际转速落后于目标）。
+    """
+    err = list(err or [])
+    n = len(err)
+    tgt = None
+    if target is not None and len(target) >= n and n > 0:
+        tgt = list(target)[-n:]
+    runs = []
+    i = 0
+    while i < n:
+        v = err[i]
+        if isinstance(v, (int, float)) and not math.isnan(v) and v < threshold:
+            j = i
+            while j + 1 < n:
+                w = err[j + 1]
+                if isinstance(w, (int, float)) and not math.isnan(w) and w < threshold:
+                    j += 1
+                else:
+                    break
+            k = min(range(i, j + 1), key=lambda idx: err[idx])
+            runs.append((i, j, k))
+            i = j + 1
+        else:
+            i += 1
+    events = []
+    for ri, (i, j, k) in enumerate(runs):
+        if tgt is not None:
+            lo = max(0, i - 1)
+            hi = min(n, j + 2)
+            tv = _finite(tgt[lo:hi])
+            if tv and (max(tv) - min(tv) > EVENT_TARGET_STABLE_TOL):
+                continue
+            if abs(tgt[k]) < 100.0:
+                continue
+        depth = -err[k]
+        rebound = float("nan")
+        look_end = min(n, j + 1 + rebound_window)
+        if ri + 1 < len(runs):
+            look_end = min(look_end, runs[ri + 1][0])
+        if look_end > j + 1:
+            gap = _finite(err[j + 1:look_end])
+            if gap:
+                rebound = max(gap)
+        events.append((depth, rebound))
+    return events
+
+
+def shot_stats(events):
+    """每发统计：掉速中位/最深/离散 σ 与回弹中位/最大；events 为空返回 None。"""
+    if not events:
+        return None
+    depths = [d for d, _ in events if d is not None and not math.isnan(d)]
+    rebs = [r for _, r in events
+            if r is not None and not (isinstance(r, float) and math.isnan(r))]
+    if not depths:
+        return None
+    mean_d = sum(depths) / len(depths)
+    var_d = sum((d - mean_d) ** 2 for d in depths) / len(depths)
+    return {
+        "n": len(depths),
+        "dip_med": _median(depths),
+        "dip_max": max(depths),
+        "dip_min": min(depths),
+        "dip_std": math.sqrt(var_d),
+        "reb_n": len(rebs),
+        "reb_med": _median(rebs) if rebs else float("nan"),
+        "reb_max": max(rebs) if rebs else float("nan"),
+    }
+
+
 def _text_preview(text, limit=40):
     s = str(text).replace("\r", "\\r").replace("\n", "\\n")
     return s if len(s) <= limit else s[:limit] + "..."
@@ -539,6 +723,7 @@ class BenchUI:
         self.f_title = _pick_font(20, bold=True)
         self.f_card_title = _pick_font(14)
         self.f_big = _pick_font(30, bold=True)
+        self.f_huge = _pick_font(34, bold=True)
         self.f_val = _pick_font(21, bold=True)
         self.f_body = _pick_font(14)
         self.f_small = _pick_font(12)
@@ -584,6 +769,23 @@ class BenchUI:
 
     def _dot(self, surf, x, y, color, r=5):
         pygame.draw.circle(surf, color, (int(x), int(y)), r)
+
+    def _rich_line(self, surf, x, y, parts, max_w=None):
+        """顺序绘制不同字号/颜色的片段（midleft 对齐）；超宽时截断最后一段。"""
+        parts = list(parts)
+        if max_w is not None:
+            total = sum(font.size(text)[0] for text, font, _color in parts)
+            if total > max_w:
+                fixed = sum(font.size(text)[0] for text, font, _color in parts[:-1])
+                last_text, last_font, last_col = parts[-1]
+                parts[-1] = (self._fit(last_text, last_font, max(0, max_w - fixed)),
+                             last_font, last_col)
+        cx = x
+        last_rect = None
+        for text, font, col in parts:
+            last_rect = self._text(surf, text, cx, y, font, col, anchor="midleft")
+            cx = last_rect.right
+        return last_rect
 
     # ---- 主渲染 ----
     def render(self, surf, snap, link, tx, now: float,
@@ -631,7 +833,7 @@ class BenchUI:
                 status_col = COL_WARN
             elif snap["non_bench_lines"] > 5 and snap["good_rows"] == 0:
                 pill_text, pill_bg, pill_fg = "固件不对", (80, 34, 38), COL_BAD
-                status = "收到非台架数据: '%s'（应为 18 路空格分隔遥测，确认烧的 Bench 固件）" % (
+                status = "收到非台架数据: '%s'（应为 20 路空格分隔遥测，确认烧的 Bench 固件）" % (
                     _text_preview(last_raw, 32))
                 status_col = COL_BAD
             else:
@@ -661,63 +863,63 @@ class BenchUI:
                    status_x, top_h / 2, self.f_small, status_col,
                    anchor="midleft")
 
-        # ── HUD 卡片 ──────────────────────────────────────────────────────
+        # ── 派生量：左右轮偏差序列、每发挤压事件（掉速/回弹）与统计 ──────
+        # 偏差 = |实际| - |目标|：负值就是被子弹挤压时的掉速，正值是恢复回弹。
+        err_l = friction_deviation(series, "frL", "frLt")
+        err_r = friction_deviation(series, "frR", "frRt")
+        events_l = split_dip_events(err_l, _tail(series.get("frLt"), len(err_l)))
+        events_r = split_dip_events(err_r, _tail(series.get("frRt"), len(err_r)))
+        st_l = shot_stats(events_l)
+        st_r = shot_stats(events_r)
+        mean_l = _mean_finite(err_l)
+        mean_r = _mean_finite(err_r)
+
+        # ── HUD 区：左轮 | 右轮 | 挡位 + 拨盘/发射 侧栏 ──────────────────
         margin = 12
         gap = 10
         hud_y = 52
-        hud_h = 148
-        usable = self.w - 2 * margin - 3 * gap
-        ratios = (0.28, 0.19, 0.27, 0.26)
-        widths = [int(usable * r) for r in ratios]
-        widths[-1] = usable - sum(widths[:-1])
-        xs = []
-        cursor = margin
-        for w in widths:
-            xs.append(cursor)
-            cursor += w + gap
+        hud_h = 168
+        sidebar_w = 204
+        wheel_w = (self.w - 2 * margin - sidebar_w - 2 * gap) // 2
+        left_rect = pygame.Rect(margin, hud_y, wheel_w, hud_h)
+        right_rect = pygame.Rect(left_rect.right + gap, hud_y, wheel_w, hud_h)
+        side_x = right_rect.right + gap
+        side_w = self.w - margin - side_x
+        gear_rect = pygame.Rect(side_x, hud_y, side_w, 60)
+        feed_rect = pygame.Rect(side_x, gear_rect.bottom + 6, side_w,
+                                hud_y + hud_h - gear_rect.bottom - 6)
 
-        self._render_wheels_card(surf, pygame.Rect(xs[0], hud_y, widths[0], hud_h),
-                                 v, telem_fresh, ctrl)
-        self._render_gear_card(surf, pygame.Rect(xs[1], hud_y, widths[1], hud_h),
-                               tx)
-        self._render_feeder_card(surf, pygame.Rect(xs[2], hud_y, widths[2], hud_h),
-                                 v, ctrl, jam_fsm, shots_total)
-        self._render_status_card(surf, pygame.Rect(xs[3], hud_y, widths[3], hud_h),
-                                 v, stat, stat_valid, snap, link, telem_fresh,
-                                 age, bench_ok)
+        self._render_wheel_card(surf, left_rect, "左轮", COL_CYAN, v("frL"),
+                                v("frLt"), err_l, events_l, st_l, mean_l,
+                                telem_fresh, ctrl, stat, stat_valid, 4)
+        self._render_wheel_card(surf, right_rect, "右轮", COL_ORANGE, v("frR"),
+                                v("frRt"), err_r, events_r, st_r, mean_r,
+                                telem_fresh, ctrl, stat, stat_valid, 5)
+        self._render_gear_card(surf, gear_rect, tx)
+        self._render_feeder_card(surf, feed_rect, v, ctrl, jam_fsm, shots_total)
 
-        # ── 三组波形 ──────────────────────────────────────────────────────
+        # ── 波形区：上=偏差波形，下=每发挤压柱图（均左右分栏、同量程）────
         footer_h = 44
         plots_y = hud_y + hud_h + 8
         plots_bottom = self.h - footer_h - 6
         band_gap = 8
-        band_h = max(110, (plots_bottom - plots_y - 2 * band_gap) // 3)
+        avail = max(180, plots_bottom - plots_y - band_gap)
+        band1 = int(avail * 0.56)
+        band2 = avail - band1
         y = plots_y
-        self._render_plot(
-            surf, pygame.Rect(margin, y, self.w - 2 * margin, band_h),
-            "摩擦轮转速 (rad/s) · 最近 %.0f s" % (
-                TELEMETRY_HISTORY / 40.0),
-            [("frL", COL_CYAN, "左 frL", abs),
-             ("frR", COL_ORANGE, "右 |frR|", abs),
-             ("frLt", COL_CYAN_DIM, "目标左", abs),
-             ("frRt", COL_ORANGE_DIM, "目标右", abs)],
-            series, names, fixed_range=(0.0, 1200.0))
-        y += band_h + band_gap
-        self._render_plot(
-            surf, pygame.Rect(margin, y, self.w - 2 * margin, band_h),
-            "摩擦轮电流 (mA)", [
-                ("frLcmd", COL_CYAN, "左指令", None),
-                ("frRcmd", COL_ORANGE, "右指令", None),
-                ("frLcur", (150, 214, 255), "左实测", None),
-                ("frRcur", (255, 208, 155), "右实测", None)],
-            series, names, min_sym=1000.0, step=500.0)
-        y += band_h + band_gap
-        self._render_plot(
-            surf, pygame.Rect(margin, y, self.w - 2 * margin, band_h),
-            "拨盘角速度 (rad/s)", [
-                ("feed", COL_GREEN, "实际 feed", None),
-                ("feedPlan", COL_YELLOW, "规划 feedPlan", None)],
-            series, names, min_sym=4.0, step=2.0)
+        self._render_split_plot(
+            surf, pygame.Rect(margin, y, self.w - 2 * margin, band1),
+            "摩擦轮偏差 Δ = 实际 - 目标 (rad/s) · 0 线以下=挤压掉速，以上=回弹 · 左右分栏同量程",
+            [("左轮  当前 Δ %s" % _fmt_signed(_last_finite(err_l), 1), COL_CYAN,
+              [("errL", COL_CYAN, "", None)]),
+             ("右轮  当前 Δ %s" % _fmt_signed(_last_finite(err_r), 1), COL_ORANGE,
+              [("errR", COL_ORANGE, "", None)])],
+            {"errL": err_l, "errR": err_r}, names, min_sym=20.0, step=10.0)
+        y += band1 + band_gap
+        self._render_split_bars_plot(
+            surf, pygame.Rect(margin, y, self.w - 2 * margin, band2),
+            "每发挤压对比（最近 %d 发，rad/s）· 左柱=掉速深度，右柱=回弹峰值 · 左右分栏同量程，柱子越齐越稳" % MAX_BAR_EVENTS,
+            [("左轮", COL_CYAN, events_l), ("右轮", COL_ORANGE, events_r)])
 
         # ── 底栏 ──────────────────────────────────────────────────────────
         foot_y = self.h - footer_h
@@ -726,260 +928,221 @@ class BenchUI:
         hints = ("F 摩擦轮开关  |  左键/空格 发射：短按单发 / 按住≥0.3s 连发  |  "
                  "滚轮/↑↓ 换挡  |  R 复位主板  |  Esc 退出")
         self._text(surf, self._fit(hints, self.f_body, self.w - 24),
-                   12, foot_y + 14, self.f_body, COL_TEXT, anchor="midleft")
-        info = "串口收 %d B / %d 行 (有效 %d / 坏行 %d / 格式不符 %d) · 日志: %s (%d 行)" % (
-            snap["rx_bytes"], snap["rx_lines"], snap["good_rows"],
-            snap["bad_lines"], snap["non_bench_lines"],
+                   12, foot_y + 13, self.f_body, COL_TEXT, anchor="midleft")
+        sx = 12
+        sy = foot_y + 32
+        for label, bit in (("拨盘", 0), ("左摩擦", 1), ("右摩擦", 2), ("键鼠", 3)):
+            ok = bool((stat >> bit) & 1) if stat_valid else False
+            col = COL_OK if (stat_valid and ok) else (COL_BAD if stat_valid else COL_FAINT)
+            self._dot(surf, sx + 4, sy, col, r=4)
+            r = self._text(surf, label, sx + 12, sy, self.f_small,
+                           COL_TEXT if (stat_valid and ok) else COL_MUTED,
+                           anchor="midleft")
+            sx = r.right + 10
+        fault = stat_valid and (((stat >> 4) & 1) or ((stat >> 5) & 1))
+        if not stat_valid:
+            fault_text = "--"
+        elif ((stat >> 4) & 1) and ((stat >> 5) & 1):
+            fault_text = "左+右"
+        elif (stat >> 4) & 1:
+            fault_text = "左"
+        elif (stat >> 5) & 1:
+            fault_text = "右"
+        else:
+            fault_text = "无"
+        r = self._text(surf, "ESC故障: " + fault_text, sx, sy, self.f_small,
+                       COL_BAD if fault else COL_MUTED, anchor="midleft")
+        sx = r.right + 10
+        t_text = "未收到" if age is None else "%.0f ms" % (age * 1000.0)
+        bench_text = "1" if bench_ok else ("异常" if telem_fresh else "--")
+        info = "· 遥测 %s · bench %s · 收 %d B / %d 行 (有效 %d · 坏 %d · 异 %d) · 日志: %s (%d 行)" % (
+            t_text, bench_text, snap["rx_bytes"], snap["rx_lines"],
+            snap["good_rows"], snap["bad_lines"], snap["non_bench_lines"],
             log_name or "未开启", log_rows)
-        self._text(surf, self._fit(info, self.f_small, self.w - 24),
-                   12, foot_y + 34, self.f_small, COL_MUTED, anchor="midleft")
+        self._text(surf, self._fit(info, self.f_small, max(40, self.w - 12 - sx)),
+                   sx, sy, self.f_small, COL_MUTED, anchor="midleft")
         if self.flash_msg and time.monotonic() < self.flash_until:
             self._pill(surf, self.flash_msg, self.w - 12, foot_y - 22,
                        (80, 62, 28), COL_TEXT, font=self.f_body)
 
-    # ---- 卡片 1：摩擦轮 ----
-    def _render_wheels_card(self, surf, rect, v, telem_fresh, ctrl=0):
+    # ---- 卡片：单侧摩擦轮（左右轮用同一套版式，方便逐项对读）----
+    def _render_wheel_card(self, surf, rect, label, wheel_color, actual, target,
+                           err, events, st, mean_dev, telem_fresh, ctrl,
+                           stat, stat_valid, fault_bit):
         self._panel(surf, rect)
-        x = rect.x + 12
-        y = rect.y + 8
-        self._text(surf, "摩擦轮 (rad/s)", x, y, self.f_card_title, COL_MUTED)
+        x0 = rect.x + 12
+        right = rect.right - 12
 
-        frl = v("frL")
-        frr = v("frR")
-        frlt = v("frLt")
-        frrt = v("frRt")
-        gear = v("gear")
-        enabled_l = not math.isnan(frl)
-        left_ok = False
-        right_ok = False
-        if telem_fresh and not math.isnan(gear) and gear > 1.0:
-            tol = READY_TOL
-            if not math.isnan(frlt) and not math.isnan(frl):
-                left_ok = abs(frl - frlt) <= abs(frlt) * tol and frl > 0
-            if not math.isnan(frrt) and not math.isnan(frr):
-                right_ok = (abs(frr - frrt) <= abs(frrt) * tol) and frr < 0
-        ready = left_ok and right_ok
+        # 标题 + 状态徽标（遥测不新鲜时整卡主色变暗，避免把旧数据当成实时值）
+        main_col = wheel_color if telem_fresh else COL_FAINT
+        self._dot(surf, x0 + 4, rect.y + 18, main_col, r=5)
+        r_title = self._text(surf, label, x0 + 14, rect.y + 18, self.f_badge,
+                             main_col, anchor="midleft")
+        self._text(surf, "rad/s", r_title.right + 8, rect.y + 19, self.f_small,
+                   COL_FAINT, anchor="midleft")
 
-        row1 = rect.y + 36
-        self._text(surf, "左", x, row1, self.f_body, COL_MUTED, anchor="midleft")
-        self._text(surf, _fmt(frl, 1), x + 26, row1, self.f_val, COL_CYAN,
-                   anchor="midleft")
-        self._text(surf, "→ " + _fmt(frlt, 1), rect.right - 12, row1,
-                   self.f_body, COL_CYAN_DIM, anchor="midright")
-
-        row2 = rect.y + 70
-        self._text(surf, "右", x, row2, self.f_body, COL_MUTED, anchor="midleft")
-        self._text(surf, _fmt(frr, 1), x + 26, row2, self.f_val, COL_ORANGE,
-                   anchor="midleft")
-        self._text(surf, "→ " + _fmt(frrt, 1), rect.right - 12, row2,
-                   self.f_body, COL_ORANGE_DIM, anchor="midright")
-
-        row3 = rect.y + 108
-        diff = float("nan")
-        if not math.isnan(frl) and not math.isnan(frr):
-            diff = abs(abs(frl) - abs(frr))
-        pct = float("nan")
-        if not math.isnan(diff) and not math.isnan(frl) and abs(frl) > 1.0:
-            pct = diff / abs(frl) * 100.0
-        if math.isnan(diff):
-            diff_text = "差值 --"
-        else:
-            diff_text = "差值 %s (%.1f%%)" % (
-                _fmt(diff, 1), pct if not math.isnan(pct) else 0.0)
-        self._text(surf, diff_text, x, row3 + 8, self.f_body, COL_TEXT,
-                   anchor="midleft")
-        if not telem_fresh or not enabled_l:
-            badge, bg, fg = "无数据", (54, 60, 74), COL_MUTED
+        fault = stat_valid and bool((stat >> fault_bit) & 1)
+        ready = False
+        if not (math.isnan(actual) or math.isnan(target)) and abs(target) > 1.0:
+            in_band = abs(abs(actual) - abs(target)) <= abs(target) * READY_TOL
+            ready = in_band and (actual > 0 if label == "左轮" else actual < 0)
+        if fault:
+            pill_text, pill_bg, pill_fg = "ESC故障", (80, 34, 38), COL_BAD
+        elif not telem_fresh:
+            pill_text, pill_bg, pill_fg = "无数据", (54, 60, 74), COL_MUTED
         elif ctrl == 0:
-            badge, bg, fg = "按 F 使能", (80, 62, 28), COL_WARN
+            pill_text, pill_bg, pill_fg = "按 F 使能", (80, 62, 28), COL_WARN
+        elif ctrl == 3:
+            pill_text, pill_bg, pill_fg = "连发", (26, 74, 52), COL_OK
+        elif ctrl == 2:
+            pill_text, pill_bg, pill_fg = "单发", (66, 62, 26), COL_YELLOW
         elif ready:
-            badge, bg, fg = "就绪", (26, 74, 52), COL_OK
-        elif gear <= 1.0:
-            badge, bg, fg = "失能", (54, 60, 74), COL_MUTED
+            pill_text, pill_bg, pill_fg = "就绪", (26, 74, 52), COL_OK
+        elif ctrl == 1:
+            pill_text, pill_bg, pill_fg = "未就绪", (80, 62, 28), COL_WARN
         else:
-            badge, bg, fg = "未就绪", (80, 62, 28), COL_WARN
-        self._pill(surf, badge, rect.right - 10, row3 + 11, bg, fg,
+            pill_text, pill_bg, pill_fg = "失能", (54, 60, 74), COL_MUTED
+        self._pill(surf, pill_text, rect.right - 10, rect.y + 18, pill_bg, pill_fg,
                    font=self.f_badge)
 
-    # ---- 卡片 2：挡位 ----
+        # 当前转速（大号）+ 目标 + 当前偏差
+        self._text(surf, _fmt(abs(actual) if not math.isnan(actual) else None, 1),
+                   x0, rect.y + 53, self.f_huge, main_col, anchor="midleft")
+        self._text(surf, "目标 " + _fmt(abs(target) if not math.isnan(target) else None, 1),
+                   right, rect.y + 38, self.f_small, COL_MUTED, anchor="midright")
+        dev_now = (abs(actual) - abs(target)) \
+            if not (math.isnan(actual) or math.isnan(target)) else float("nan")
+        if math.isnan(dev_now):
+            dev_col = COL_FAINT
+        elif dev_now < -3.0:
+            dev_col = COL_ORANGE
+        elif dev_now > 3.0:
+            dev_col = COL_YELLOW
+        else:
+            dev_col = COL_OK
+        self._text(surf, "Δ " + _fmt_signed(dev_now, 1), right, rect.y + 62,
+                   self.f_val, dev_col, anchor="midright")
+
+        pygame.draw.line(surf, COL_GRID, (x0, rect.y + 85), (right, rect.y + 85), 1)
+
+        # 最近一发：掉速深度 / 回弹峰值
+        last_dip = events[-1][0] if events else None
+        last_reb = events[-1][1] if events else None
+        has_reb = last_reb is not None and not (isinstance(last_reb, float) and math.isnan(last_reb))
+        dip_txt = _fmt_signed(-last_dip, 1) if last_dip is not None else "--"
+        reb_txt = _fmt_signed(last_reb, 1) if has_reb else ("…" if events else "--")
+        self._rich_line(surf, x0, rect.y + 105, [
+            ("最近一发 ", self.f_small, COL_MUTED),
+            ("掉速 ", self.f_small, COL_MUTED),
+            (dip_txt, self.f_val, COL_ORANGE if last_dip is not None else COL_FAINT),
+            (" rad/s  ", self.f_small, COL_FAINT),
+            ("回弹 ", self.f_small, COL_MUTED),
+            (reb_txt, self.f_val, COL_PINK if has_reb else COL_FAINT),
+            (" rad/s", self.f_small, COL_FAINT)], max_w=right - x0)
+
+        # 近 6s 每发统计
+        mean_txt = _fmt_signed(mean_dev, 1)
+        if st is None:
+            if not telem_fresh or math.isnan(actual):
+                line1 = "等待遥测数据"
+                line2 = "回弹 -- · 平均偏差 --"
+            else:
+                line1 = "近6s 未见发射掉速（空载/空发无挤压）"
+                line2 = "回弹 -- · 平均偏差 %s" % mean_txt
+        else:
+            line1 = "近6s 检出 %d 发 · 掉速 中位 %s 最深 %s σ %s" % (
+                st["n"], _fmt_signed(-st["dip_med"], 1),
+                _fmt_signed(-st["dip_max"], 1), _fmt(st["dip_std"], 1))
+            if st["reb_n"] > 0:
+                line2 = "回弹 中位 %s 最大 %s · 平均偏差 %s" % (
+                    _fmt_signed(st["reb_med"], 1), _fmt_signed(st["reb_max"], 1),
+                    mean_txt)
+            else:
+                line2 = "回弹 -- · 平均偏差 %s" % mean_txt
+        self._text(surf, self._fit(line1, self.f_small, right - x0), x0,
+                   rect.y + 133, self.f_small, COL_MUTED, anchor="midleft")
+        self._text(surf, self._fit(line2, self.f_small, right - x0), x0,
+                   rect.y + 151, self.f_small, COL_MUTED, anchor="midleft")
+
+    # ---- 卡片：挡位 ----
     def _render_gear_card(self, surf, rect, tx):
         self._panel(surf, rect)
-        x = rect.x + 12
-        y = rect.y + 8
-        self._text(surf, "挡位 (滚轮/↑↓)", x, y, self.f_card_title, COL_MUTED)
+        x0 = rect.x + 12
+        right = rect.right - 12
         snap = tx.snapshot()
         gear = snap["gear"]
         idx = snap["gear_index"]
-        self._text(surf, "%.0f" % gear, x, rect.y + 48, self.f_big, COL_YELLOW,
+        risk = gear_risk(gear)
+        self._text(surf, "挡位", x0, rect.y + 14, self.f_small, COL_MUTED,
                    anchor="midleft")
-        self._text(surf, "rad/s", rect.right - 12, rect.y + 52, self.f_body,
-                   COL_MUTED, anchor="midright")
-        self._text(surf, "第 %d / %d 挡" % (idx + 1, len(self.gears)), x,
-                   rect.y + 84, self.f_body, COL_TEXT, anchor="midleft")
-        dots_y = rect.y + 118
-        label = "%d~%d" % (GEAR_MIN, GEAR_MAX)
-        label_w = self.f_small.size(label)[0]
-        avail = max(40, rect.width - 24 - label_w - 8)
-        step = avail / max(1, len(self.gears) - 1)
-        radius = max(2, min(4, int(step / 2.0 - 0.5)))
-        for i in range(len(self.gears)):
-            cx = int(x + 4 + i * step)
-            if i == idx:
-                pygame.draw.circle(surf, COL_YELLOW, (cx, dots_y),
-                                   min(5, radius + 2))
-            else:
-                pygame.draw.circle(surf, COL_FAINT, (cx, dots_y), radius)
-        self._text(surf, label, rect.right - 12,
-                   rect.y + 118, self.f_small, COL_FAINT, anchor="midright")
+        if risk:
+            self._text(surf, "≥750慎用", right, rect.y + 14, self.f_small,
+                       COL_WARN, anchor="midright")
+        self._text(surf, "%.0f" % gear, x0, rect.y + 38, self.f_big,
+                   COL_WARN if risk else COL_YELLOW, anchor="midleft")
+        self._text(surf, "rad/s", right, rect.y + 33, self.f_small, COL_MUTED,
+                   anchor="midright")
+        self._text(surf, "第 %d / %d 挡" % (idx + 1, len(self.gears)), right,
+                   rect.y + 48, self.f_small, COL_TEXT, anchor="midright")
 
-    # ---- 卡片 3：拨盘 / 发射 ----
+    # ---- 卡片：拨盘 / 发射 ----
     def _render_feeder_card(self, surf, rect, v, ctrl, jam_fsm, shots_total):
         self._panel(surf, rect)
-        x = rect.x + 12
-        y = rect.y + 8
-        self._text(surf, "拨盘 / 发射", x, y, self.f_card_title, COL_MUTED)
+        x0 = rect.x + 12
+        right = rect.right - 12
+        self._text(surf, "拨盘 / 发射", x0, rect.y + 15, self.f_small, COL_MUTED,
+                   anchor="midleft")
 
-        ctrl_name = CTRL_NAMES.get(ctrl, "无数据")
-        if ctrl == 0:
-            ctrl_col = COL_BAD
-        elif ctrl == 1:
-            ctrl_col = COL_CYAN
-        elif ctrl == 2:
-            ctrl_col = COL_YELLOW
-        elif ctrl == 3:
-            ctrl_col = COL_OK
-        else:
-            ctrl_col = COL_MUTED
-        row1 = rect.y + 38
-        self._text(surf, "状态", x, row1, self.f_small, COL_MUTED,
-                   anchor="midleft")
-        self._text(surf, ctrl_name, x + 42, row1, self.f_val, ctrl_col,
-                   anchor="midleft")
+        ctrl_map = {
+            0: ("失能", (80, 34, 38), COL_BAD),
+            1: ("停火", (30, 58, 76), COL_CYAN),
+            2: ("单发", (66, 62, 26), COL_YELLOW),
+            3: ("连发", (26, 74, 52), COL_OK),
+        }
+        c_name, c_bg, c_fg = ctrl_map.get(ctrl, ("--", (54, 60, 74), COL_MUTED))
+        self._pill(surf, c_name, right + 4, rect.y + 15, c_bg, c_fg, font=self.f_small)
+
+        feed = v("feed")
+        feed_plan = v("feedPlan")
+        rate_scale = 8.0 / (2.0 * math.pi)
+        rate_feed = abs(feed) * rate_scale if not math.isnan(feed) else float("nan")
+        rate_plan = abs(feed_plan) * rate_scale if not math.isnan(feed_plan) else float("nan")
+        self._rich_line(surf, x0, rect.y + 40, [
+            ("射速 ", self.f_small, COL_MUTED),
+            (_fmt(rate_feed, 1), self.f_badge, COL_GREEN),
+            (" / " + _fmt(rate_plan, 1), self.f_body, COL_MUTED),
+            (" 发/s", self.f_small, COL_MUTED)], max_w=right - x0)
+        self._text(surf, self._fit("拨盘 %s / %s rad/s" % (_fmt(feed, 2), _fmt(feed_plan, 2)),
+                                   self.f_small, right - x0),
+                   x0, rect.y + 58, self.f_small, COL_MUTED, anchor="midleft")
 
         if self._shots_base is None and not math.isnan(v("shots")):
             self._shots_base = shots_total
         if self._shots_base is None:
             session = 0
         elif shots_total < self._shots_base:
-            # MCU 复位后累计发数归零，重设基线
-            self._shots_base = shots_total
+            self._shots_base = shots_total  # MCU 复位后累计归零，重设基线
             session = 0
         else:
             session = shots_total - self._shots_base
-        self._text(surf, "本次 %d  |  累计 %d" % (session, shots_total),
-                   x, rect.y + 70, self.f_body, COL_TEXT, anchor="midleft")
+        self._text(surf, "本次 %d · 累计 %d" % (session, shots_total),
+                   x0, rect.y + 75, self.f_small, COL_MUTED, anchor="midleft")
 
-        feed = v("feed")
-        feed_plan = v("feedPlan")
-        self._text(surf, "拨盘 %s · 规划 %s rad/s" % (
-            _fmt(feed, 2), _fmt(feed_plan, 2)),
-            x, rect.y + 94, self.f_body, COL_TEXT, anchor="midleft")
-
-        jam_col = COL_OK if jam_fsm == 0 else (
-            COL_WARN if jam_fsm == 1 else (COL_BAD if jam_fsm > 1 else COL_MUTED))
+        feed_cur = v("feedCur")
+        cur_text = "电流 %s A" % _fmt(None if math.isnan(feed_cur) else feed_cur / 1000.0, 2)
         jam_name = JAM_NAMES.get(jam_fsm, "--")
         jam_count = int(v("jamCount", 0)) if not math.isnan(v("jamCount")) else 0
-        self._text(surf, "卡弹: %s · %d 次" % (jam_name, jam_count),
-                   x, rect.y + 118, self.f_body, jam_col, anchor="midleft")
-
-    # ---- 卡片 4：状态位 ----
-    def _render_status_card(self, surf, rect, v, stat, stat_valid, snap, link,
-                            telem_fresh, age, bench_ok):
-        self._panel(surf, rect)
-        x = rect.x + 12
-        y = rect.y + 8
-        self._text(surf, "电机 / 链路", x, y, self.f_card_title, COL_MUTED)
-
-        def bit(n):
-            return (stat >> n) & 1
-
-        row1 = rect.y + 34
-        items = (("拨盘", bit(0)), ("左摩擦", bit(1)), ("右摩擦", bit(2)))
-        cx = x
-        for label, ok in items:
-            if not stat_valid:
-                col = COL_FAINT
-            else:
-                col = COL_OK if ok else COL_BAD
-            self._dot(surf, cx + 4, row1, col)
-            rect_t = self._text(surf, label, cx + 13, row1, self.f_body,
-                                COL_TEXT if (ok and stat_valid) else COL_MUTED,
-                                anchor="midleft")
-            cx = rect_t.right + 12
-
-        row2 = rect.y + 60
-        link_ok = bit(3)
-        self._dot(surf, x + 4, row2,
-                  COL_OK if (link_ok and stat_valid) else
-                  (COL_BAD if stat_valid else COL_FAINT))
-        self._text(surf, "键鼠链路", x + 13, row2, self.f_body,
-                   COL_TEXT if (link_ok and stat_valid) else COL_MUTED,
+        jam_col = COL_OK if jam_fsm == 0 else (
+            COL_WARN if jam_fsm == 1 else (COL_BAD if jam_fsm > 1 else COL_MUTED))
+        self._text(surf, cur_text, x0, rect.y + 92, self.f_small, COL_MUTED,
                    anchor="midleft")
-        fault = stat_valid and (bit(4) or bit(5))
-        if not stat_valid:
-            fault_text = "--"
-        elif bit(4) and bit(5):
-            fault_text = "左+右"
-        elif bit(4):
-            fault_text = "左"
-        elif bit(5):
-            fault_text = "右"
-        else:
-            fault_text = "无"
-        self._text(surf, "ESC故障: " + fault_text,
-                   rect.right - 12, row2, self.f_body,
-                   COL_BAD if fault else COL_MUTED, anchor="midright")
-
-        row3 = rect.y + 86
-        if age is None:
-            t_text = "遥测: 未收到"
-        else:
-            t_text = "遥测: %.0f ms 前 · %d 行" % (age * 1000.0, snap["good_rows"])
-        self._text(surf, t_text, x, row3, self.f_small, COL_MUTED,
-                   anchor="midleft")
-
-        row4 = rect.y + 110
-        if bench_ok:
-            text, col = "固件标识 bench=1", COL_OK
-        elif telem_fresh:
-            text, col = "固件标识异常 bench!=1", COL_BAD
-        else:
-            text, col = "等待固件标识", COL_FAINT
-        self._text(surf, text, x, row4, self.f_small, col, anchor="midleft")
-
-        row5 = rect.y + 130
-        extra = "收 %d B/%d 行 · 重连 %d 次" % (
-            snap["rx_bytes"], snap["rx_lines"], link["connect_count"])
-        self._text(surf, self._fit(extra, self.f_small, rect.width - 24),
-                   x, row5, self.f_small, COL_FAINT, anchor="midleft")
+        self._text(surf, "卡弹 %s(%d)" % (jam_name, jam_count), right,
+                   rect.y + 92, self.f_small, jam_col, anchor="midright")
 
     # ---- 波形面板 ----
-    def _render_plot(self, surf, rect, title, entries, series, names,
-                     fixed_range=None, min_sym=None, step=None):
-        self._panel(surf, rect)
-        x0 = rect.x + 12
-        y0 = rect.y + 8
-        self._text(surf, title, x0, y0, self.f_legend, COL_TEXT)
-
-        # 图例：从标题右侧依次排，放不下就截断
-        lx = x0 + self.f_legend.size(title)[0] + 22
-        for key, color, label, _transform in entries:
-            need = 18 + self.f_legend.size(label)[0] + 14
-            if lx + need > rect.right - 12:
-                break
-            pygame.draw.line(surf, color, (lx, y0 + 8), (lx + 14, y0 + 8), 3)
-            r = self._text(surf, label, lx + 18, y0 + 8, self.f_legend,
-                           COL_MUTED, anchor="midleft")
-            lx = r.right + 14
-
-        left = rect.x + 58
-        right = rect.right - 12
-        top = rect.y + 34
-        bottom = rect.bottom - 10
-        if right - left < 80 or bottom - top < 40:
-            return
-
-        # 计算纵轴范围
+    @staticmethod
+    def _plot_range(entries, series, fixed_range=None, min_sym=None, step=None):
+        """计算纵轴范围：固定范围，或按所有曲线最大幅值对称取整。"""
         if fixed_range is not None:
             vmin, vmax = fixed_range
         else:
@@ -991,25 +1154,23 @@ class BenchUI:
                 for val in data:
                     if transform is not None:
                         val = transform(val)
-                    if not math.isnan(val):
-                        if abs(val) > peak:
-                            peak = abs(val)
+                    if not math.isnan(val) and abs(val) > peak:
+                        peak = abs(val)
             base = min_sym if min_sym is not None else 1.0
             st = step if step is not None else 1.0
             mag = max(base, math.ceil(peak / st) * st)
             vmin, vmax = -mag, mag
         if vmax <= vmin:
             vmax = vmin + 1.0
+        return vmin, vmax
 
-        # 网格与刻度
+    def _draw_grid(self, surf, left, right, top, bottom, vmin, vmax):
+        """画网格/刻度/0 线，返回 0 线 y 坐标（不在范围里则 None）。"""
         grid_n = 4
         for k in range(grid_n + 1):
             t = k / float(grid_n)
             yy = int(bottom - (bottom - top) * t)
-            if k == 0 or k == grid_n:
-                col = COL_BORDER
-            else:
-                col = COL_GRID
+            col = COL_BORDER if (k == 0 or k == grid_n) else COL_GRID
             pygame.draw.line(surf, col, (left, yy), (right, yy), 1)
             val = vmin + (vmax - vmin) * t
             if abs(val) < 0.05:
@@ -1020,10 +1181,21 @@ class BenchUI:
                 label = "%.0f" % val
             self._text(surf, label, left - 6, yy, self.f_small, COL_FAINT,
                        anchor="midright")
+        if vmin < 0.0 < vmax:
+            zero_y = int(bottom - (0.0 - vmin) / (vmax - vmin) * (bottom - top))
+            pygame.draw.line(surf, (84, 102, 132), (left, zero_y),
+                             (right, zero_y), 1)
+            return zero_y
+        return None
+
+    def _draw_plot_area(self, surf, left, right, top, bottom, entries, series,
+                        vmin, vmax):
+        """在指定矩形内画网格/刻度/0 线与曲线（不含面板与标题）。"""
+        self._draw_grid(surf, left, right, top, bottom, vmin, vmax)
 
         has_data = any(series.get(key) for key, _c, _l, _t in entries)
         if not has_data:
-            self._text(surf, "等待遥测数据", rect.centerx,
+            self._text(surf, "等待遥测数据", (left + right) // 2,
                        (top + bottom) // 2, self.f_body, COL_MUTED,
                        anchor="center")
             return
@@ -1058,7 +1230,176 @@ class BenchUI:
             elif len(pts) == 1:
                 pygame.draw.circle(surf, color, pts[0], 2)
 
+    def _render_split_plot(self, surf, rect, title, groups, series, names=None,
+                           fixed_range=None, min_sym=None, step=None):
+        """左右分栏波形：左轮画在左半边、右轮画在右半边，共用纵轴量程。
 
+        groups: [(子标题, 子标题颜色, entries), ...]；entries 的 label 为空时不画图例。
+        """
+        self._panel(surf, rect)
+        x0 = rect.x + 12
+        self._text(surf, self._fit(title, self.f_legend, rect.width - 24), x0,
+                   rect.y + 8, self.f_legend, COL_TEXT)
+
+        all_entries = []
+        for _subtitle, _sub_color, entries in groups:
+            all_entries.extend(entries)
+        vmin, vmax = self._plot_range(all_entries, series, fixed_range,
+                                      min_sym, step)
+
+        gap_x = 26
+        total_w = rect.width - 24
+        half_w = (total_w - gap_x) // 2
+        if half_w < 120:
+            return
+        top = rect.y + 52
+        bottom = rect.bottom - 8
+        if bottom - top < 30:
+            return
+
+        mid_x = x0 + half_w + gap_x // 2
+        pygame.draw.line(surf, COL_BORDER, (mid_x, rect.y + 8),
+                         (mid_x, rect.bottom - 8), 1)
+
+        sub_y = rect.y + 34
+        for gi, (subtitle, sub_color, entries) in enumerate(groups):
+            hx = x0 + gi * (half_w + gap_x)
+            r = self._text(surf, self._fit(subtitle, self.f_legend, half_w - 4),
+                           hx, sub_y, self.f_legend, sub_color, anchor="midleft")
+            lx = r.right + 14
+            for key, color, label, _transform in entries:
+                if not label:
+                    continue
+                need = 18 + self.f_legend.size(label)[0] + 14
+                if lx + need > hx + half_w - 4:
+                    break
+                pygame.draw.line(surf, color, (lx, sub_y), (lx + 14, sub_y), 3)
+                r = self._text(surf, label, lx + 18, sub_y, self.f_legend,
+                               COL_MUTED, anchor="midleft")
+                lx = r.right + 14
+            left = hx + 46
+            right = hx + half_w - 4
+            if right - left >= 80:
+                self._draw_plot_area(surf, left, right, top, bottom, entries,
+                                     series, vmin, vmax)
+
+    def _render_split_bars_plot(self, surf, rect, title, groups):
+        """每发挤压柱图：每次事件一组柱，向下=掉速深度，向上=回弹峰值；左右分栏同量程。
+
+        groups: [(子标题, 颜色, events), ...]，events=[(掉速深度, 回弹峰值或 nan), ...]。
+        """
+        self._panel(surf, rect)
+        x0 = rect.x + 12
+        self._text(surf, self._fit(title, self.f_legend, rect.width - 24), x0,
+                   rect.y + 8, self.f_legend, COL_TEXT)
+
+        peak = 0.0
+        for _sub, _col, events in groups:
+            for dip, reb in events:
+                if dip is not None:
+                    peak = max(peak, dip)
+                if reb is not None and not (isinstance(reb, float) and math.isnan(reb)):
+                    peak = max(peak, reb)
+        mag = max(40.0, math.ceil(peak / 10.0) * 10.0)
+        vmin, vmax = -mag, mag
+
+        gap_x = 26
+        total_w = rect.width - 24
+        half_w = (total_w - gap_x) // 2
+        if half_w < 120:
+            return
+        top = rect.y + 52
+        bottom = rect.bottom - 8
+        if bottom - top < 30:
+            return
+
+        mid_x = x0 + half_w + gap_x // 2
+        pygame.draw.line(surf, COL_BORDER, (mid_x, rect.y + 8),
+                         (mid_x, rect.bottom - 8), 1)
+
+        sub_y = rect.y + 34
+        for gi, (subtitle, col, events) in enumerate(groups):
+            hx = x0 + gi * (half_w + gap_x)
+            r = self._text(surf, subtitle, hx, sub_y, self.f_legend, col,
+                           anchor="midleft")
+            lx = r.right + 14
+            # 图例：左柱=掉速（轮色），右柱=回弹（粉）
+            pygame.draw.rect(surf, col, (lx, sub_y - 3, 8, 6))
+            r = self._text(surf, "掉速", lx + 12, sub_y, self.f_small, COL_MUTED,
+                           anchor="midleft")
+            lx = r.right + 12
+            pygame.draw.rect(surf, COL_PINK, (lx, sub_y - 3, 8, 6))
+            r = self._text(surf, "回弹", lx + 12, sub_y, self.f_small, COL_MUTED,
+                           anchor="midleft")
+            lx = r.right + 12
+            self._text(surf, "最近 %d 发" % min(len(events), MAX_BAR_EVENTS),
+                       lx, sub_y, self.f_small, COL_FAINT, anchor="midleft")
+
+            left = hx + 46
+            right = hx + half_w - 4
+            if right - left < 80:
+                continue
+            zero_y = self._draw_grid(surf, left, right, top, bottom, vmin, vmax)
+            if zero_y is None:
+                continue
+            if not events:
+                self._text(surf, "等待发射数据", (left + right) // 2,
+                           (top + bottom) // 2, self.f_body, COL_MUTED,
+                           anchor="center")
+                continue
+            self._draw_bar_events(surf, left, right, top, bottom, vmin, vmax,
+                                  zero_y, events[-MAX_BAR_EVENTS:], col)
+
+    def _draw_bar_events(self, surf, left, right, top, bottom, vmin, vmax,
+                         zero_y, events, wheel_col):
+        """每发一组柱：左柱向下（-掉速深度，轮色），右柱向上（+回弹峰值，粉）。"""
+        slots = MAX_BAR_EVENTS
+        slot_w = (right - left) / float(slots)
+        bar_w = max(4, min(10, int(slot_w * 0.34)))
+        start = slots - len(events)
+
+        def y_of(val):
+            val = max(vmin, min(vmax, val))
+            return int(bottom - (val - vmin) / (vmax - vmin) * (bottom - top))
+
+        for k, (dip, reb) in enumerate(events):
+            cx = int(left + (start + k + 0.5) * slot_w)
+            if dip is not None and dip > 0.0:
+                y = y_of(-dip)
+                pygame.draw.rect(surf, wheel_col,
+                                 (cx - bar_w - 1, zero_y, bar_w, max(1, y - zero_y)),
+                                 border_radius=2)
+            if reb is not None and not (isinstance(reb, float) and math.isnan(reb)) and reb > 0.0:
+                y = y_of(reb)
+                pygame.draw.rect(surf, COL_PINK,
+                                 (cx + 1, y, bar_w, max(1, zero_y - y)),
+                                 border_radius=2)
+
+    def _render_plot(self, surf, rect, title, entries, series, names,
+                     fixed_range=None, min_sym=None, step=None):
+        """通用单栏曲线面板（保留给后续扩展；当前界面用左右分栏版本）。"""
+        self._panel(surf, rect)
+        x0 = rect.x + 12
+        y0 = rect.y + 8
+        self._text(surf, title, x0, y0, self.f_legend, COL_TEXT)
+        lx = x0 + self.f_legend.size(title)[0] + 22
+        for key, color, label, _transform in entries:
+            need = 18 + self.f_legend.size(label)[0] + 14
+            if lx + need > rect.right - 12:
+                break
+            pygame.draw.line(surf, color, (lx, y0 + 8), (lx + 14, y0 + 8), 3)
+            r = self._text(surf, label, lx + 18, y0 + 8, self.f_legend,
+                           COL_MUTED, anchor="midleft")
+            lx = r.right + 14
+        left = rect.x + 58
+        right = rect.right - 12
+        top = rect.y + 34
+        bottom = rect.bottom - 8
+        if right - left < 80 or bottom - top < 34:
+            return
+        vmin, vmax = self._plot_range(entries, series, fixed_range, min_sym, step)
+        self._draw_plot_area(surf, left, right, top, bottom, entries, series,
+                             vmin, vmax)
 # ── 运行入口 ────────────────────────────────────────────────────────────────
 def _print_port_info(port):
     """启动时列出可用串口，选错口/驱动没装一眼能看出来。"""
@@ -1221,11 +1562,12 @@ def run_console(args, tx, tel, logger, link):
                     def g(n, dec=1):
                         return _fmt(vals.get(n), dec)
                     print("[%s] 链路:%s | frL=%s frR=%s (目标 %s/%s) | "
-                          "gear=%s | 拨盘 %s/%s | shots=%s | ctrl=%s | "
+                          "gear=%s | 拨盘 %s/%s | 电流 %s/%s mA | shots=%s | ctrl=%s | "
                           "jam=%s(%s)" % (
                               time.strftime("%H:%M:%S"), link_text,
                               g("frL"), g("frR"), g("frLt"), g("frRt"),
                               g("gear", 0), g("feed", 2), g("feedPlan", 2),
+                              g("feedCmd", 0), g("feedCur", 0),
                               g("shots", 0), g("ctrl", 0),
                               g("jamFSM", 0), g("jamCount", 0)))
                 else:
@@ -1298,9 +1640,14 @@ def run_selftest(shot_dir=None):
     check("CRC 覆盖 20 字节", frame2[22] == _selftest_reference_crc(frame2[2:22]))
     check("下限幅 300", int.from_bytes(
         encode_frame(100.0)[12:14], "little", signed=True) == 3000)
-    check("上限幅 1200", int.from_bytes(
-        encode_frame(2000.0)[12:14], "little", signed=True) == 12000)
-    check("挡位表上限 1200", max(GEARS) == 1200)
+    check("上限幅 1000", int.from_bytes(
+        encode_frame(2000.0)[12:14], "little", signed=True) == 10000)
+    check("挡位表上限 1000", max(GEARS) == 1000)
+    check("默认挡位 700", abs(DEFAULT_GEAR - 700.0) < 1e-6)
+    check("默认帧 Mouse_Z=7000", int.from_bytes(
+        encode_frame(DEFAULT_GEAR)[12:14], "little", signed=True) == 7000)
+    check("≥750 挡位风险提示", (not gear_risk(700.0)) and gear_risk(750.0)
+          and gear_risk(1000.0))
     g_step = TxState(750)
     g_step.step_gear(1)
     check("滚轮单次只走一档", abs(g_step.snapshot()["gear"] - 800) < 1e-6)
@@ -1335,20 +1682,22 @@ def run_selftest(shot_dir=None):
     snap_rb = tx.snapshot()
     check("快照带 rb/home 供日志使用", snap_rb["rb"] is True and snap_rb["home"] is False)
 
-    # 3) 遥测解析（18 路空格分隔）
+    # 3) 遥测解析（20 路空格分隔）
     values = [717.2, -716.8, 750.0, -750.0, 1234.0, -1234.0,
               1200.0, -1200.0, 750.0, 12.0, 12.0, 3.14,
-              42.0, 1.0, 0.0, 0.0, 63.0, 1.0]
+              42.0, 1.0, 0.0, 0.0, 63.0, 1.0, 1350.0, 1280.0]
     row = " ".join("%.3f" % x for x in values)
     tel0 = BenchTelemetry()
     tel0.feed_bytes((row + "\r\n").encode())
     snap0 = tel0.snapshot()
-    check("18 路空格遥测直接解析", snap0["good_rows"] == 1)
+    check("20 路空格遥测直接解析", snap0["good_rows"] == 1)
     check("通道顺序与 BENCH_CHANNELS 对齐",
-          len(BENCH_CHANNELS) == 18 and
+          len(BENCH_CHANNELS) == 20 and
           abs(snap0["latest"]["frL"] - 717.2) < 1e-6 and
           abs(snap0["latest"]["stat"] - 63.0) < 1e-6 and
-          abs(snap0["latest"]["bench"] - 1.0) < 1e-6)
+          abs(snap0["latest"]["bench"] - 1.0) < 1e-6 and
+          abs(snap0["latest"]["feedCmd"] - 1350.0) < 1e-6 and
+          abs(snap0["latest"]["feedCur"] - 1280.0) < 1e-6)
     check("序列入历史", len(snap0["series"]["frL"]) == 1)
     # 跨包拆行
     tel2 = BenchTelemetry()
@@ -1360,8 +1709,8 @@ def run_selftest(shot_dir=None):
     # 列数不符 / 非数字
     tel2.feed_bytes(b"0.1 0.2 0.3\r\n")
     check("列数不符计入格式不符", tel2.snapshot()["non_bench_lines"] == 1)
-    bad18 = (" ".join(["x"] * 18) + "\r\n").encode()
-    tel2.feed_bytes(bad18)
+    bad20 = (" ".join(["x"] * 20) + "\r\n").encode()
+    tel2.feed_bytes(bad20)
     check("非数字计入坏行", tel2.snapshot()["bad_lines"] == 1)
     # 多空格兼容
     tel3 = BenchTelemetry()
@@ -1379,14 +1728,75 @@ def run_selftest(shot_dir=None):
     with open(tmp_csv, "r", encoding="utf-8-sig") as fh:
         csv_lines = fh.read().splitlines()
     check("CSV 日志写出一行", csv_log.rows == 1 and csv_log.skipped == 0)
-    check("CSV 日志 2 行 × 23 列",
-          len(csv_lines) == 2 and len(csv_lines[1].split(",")) == 23)
+    check("CSV 日志 2 行 × 25 列",
+          len(csv_lines) == 2 and len(csv_lines[1].split(",")) == 25)
     try:
         os.remove(tmp_csv)
     except OSError:
         pass
 
+    # 3.8) 摩擦轮偏差序列与掉速/波动统计
+    fake_series = {
+        "frL": [750.0, 730.0, 760.0],
+        "frLt": [750.0, 750.0, 750.0],
+        "frR": [-750.0, -748.0, -750.0],
+        "frRt": [-750.0, -750.0, -750.0],
+    }
+    err_l = friction_deviation(fake_series, "frL", "frLt")
+    err_r = friction_deviation(fake_series, "frR", "frRt")
+    check("偏差序列=实际幅值-目标幅值",
+          err_l == [0.0, -20.0, 10.0] and err_r == [0.0, -2.0, 0.0])
+    drop_stat, swing_stat = deviation_stats(err_l, err_r)
+    check("掉速/波动统计", drop_stat is not None and
+          abs(drop_stat - 20.0) < 1e-6 and abs(swing_stat - 30.0) < 1e-6)
+
+    # 3.9) 每发挤压事件（掉速深度 / 回弹峰值）与统计
+    ev_err = [0.0, -5.0, -25.0, -12.0, 2.0, 12.0, 0.0, -30.0, -15.0, 5.0, 0.0]
+    ev_tgt = [700.0] * len(ev_err)
+    evs = split_dip_events(ev_err, ev_tgt)
+    check("每发挤压事件: 掉速深度+回弹峰值",
+          len(evs) == 2 and abs(evs[0][0] - 25.0) < 1e-6 and
+          abs(evs[0][1] - 12.0) < 1e-6 and abs(evs[1][0] - 30.0) < 1e-6 and
+          abs(evs[1][1] - 5.0) < 1e-6)
+    ramp = split_dip_events([-20.0, -30.0, -25.0, 0.0], [0.0, 12.5, 25.0, 37.5])
+    check("升速/换挡斜坡不误判为掉速", ramp == [])
+    tail_ev = split_dip_events([0.0, -15.0], [700.0, 700.0])
+    check("正在下陷的一发回弹为 nan",
+          len(tail_ev) == 1 and math.isnan(tail_ev[0][1]))
+    est = shot_stats(evs)
+    check("每发统计: 中位/最深/σ/回弹", est is not None and
+          est["n"] == 2 and abs(est["dip_med"] - 27.5) < 1e-6 and
+          abs(est["dip_max"] - 30.0) < 1e-6 and abs(est["dip_std"] - 2.5) < 1e-6 and
+          abs(est["reb_med"] - 8.5) < 1e-6 and abs(est["reb_max"] - 12.0) < 1e-6)
+    check("无事件统计为空", shot_stats([]) is None)
+
     # 4) 渲染冒烟（dummy 驱动，不需要真实窗口）
+    # 用 240 行（6s @ 40Hz）合成遥测驱动界面：3 拍一发，掉速有轻散、回弹带超调，
+    # 保证偏差/每发事件/柱图/统计等派生显示都被走到。
+    demo_tel = BenchTelemetry()
+    for i in range(TELEMETRY_HISTORY):
+        k = i // 3
+        phase = i % 3
+        dip_l = 24.0 + 5.0 * math.sin(k * 0.9)
+        dip_r = 22.0 + 5.0 * math.sin(k * 0.9 + 0.3)
+        reb_l = 8.0 + 3.0 * math.sin(k * 1.3 + 0.4)
+        reb_r = 9.0 + 2.5 * math.sin(k * 1.3 + 1.0)
+        dev_l = -dip_l if phase == 0 else (reb_l if phase == 1 else 0.0)
+        dev_r = -dip_r if phase == 0 else (reb_r if phase == 1 else 0.0)
+        cmd_l = 250.0 + 4200.0 * max(0.0, -dev_l) / 29.0
+        cmd_r = -(250.0 + 4200.0 * max(0.0, -dev_r) / 27.0)
+        vals = [
+            700.0 + dev_l, -(700.0 + dev_r), 700.0, -700.0,
+            cmd_l, cmd_r,
+            cmd_l * 0.95 + 40.0 * math.sin(i * 0.7),
+            cmd_r * 0.95 - 40.0 * math.sin(i * 0.9 + 0.5),
+            700.0,
+            11.2 + 0.25 * math.sin(i * 0.5), 11.781, 0.02 * i,
+            1000.0 + int(i * 15.0 / 40.0), 3.0, 0.0, 2.0, 15.0, 1.0,
+            1400.0 + 120.0 * math.sin(i * 0.3), 1380.0 + 110.0 * math.sin(i * 0.3 + 0.2),
+        ]
+        demo_tel.feed_line(" ".join("%.3f" % x for x in vals))
+    demo_snap = demo_tel.snapshot()
     try:
         os.environ.setdefault("SDL_VIDEODRIVER", "dummy")
         pygame.display.init()
@@ -1394,15 +1804,31 @@ def run_selftest(shot_dir=None):
         for (w, h) in ((1180, 760), (1000, 680)):
             surf = pygame.Surface((w, h))
             ui = BenchUI(w, h)
+            ui._shots_base = 1000
             fake_link = {"connected": True, "error": "", "connected_since": 0.0,
                          "connect_count": 1}
-            ui.render(surf, snap0, fake_link, tx, time.perf_counter() + 0.05,
+            render_tx = TxState(DEFAULT_GEAR)
+            ui.render(surf, demo_snap, fake_link, render_tx,
+                      time.perf_counter() + 0.05,
                       log_name="launcher_bench_demo.csv", log_rows=42)
             if shot_dir:
                 os.makedirs(shot_dir, exist_ok=True)
                 path = os.path.join(shot_dir, "selftest_%dx%d.png" % (w, h))
                 pygame.image.save(surf, path)
         check("渲染 1180x760 / 1000x680 无异常", True)
+        # 空遥测 + 串口离线状态：所有派生量为空时界面也不能崩
+        empty_snap = BenchTelemetry().snapshot()
+        offline_link = {"connected": False, "error": "COM5 未打开",
+                        "connected_since": 0.0, "connect_count": 0}
+        for (w, h) in ((1180, 760), (1000, 680)):
+            surf = pygame.Surface((w, h))
+            ui = BenchUI(w, h)
+            ui.render(surf, empty_snap, offline_link, TxState(DEFAULT_GEAR),
+                      time.perf_counter())
+            if shot_dir:
+                path = os.path.join(shot_dir, "offline_%dx%d.png" % (w, h))
+                pygame.image.save(surf, path)
+        check("空数据/离线状态渲染无异常", True)
     except Exception as e:
         check("渲染无异常: %s" % e, False)
 
@@ -1457,7 +1883,7 @@ def main():
           (args.port, args.baud))
     _print_port_info(args.port)
     print("[+] 按键: F 摩擦轮开关 | 左键/空格 发射(短按单发/按住≥0.3s连发) | "
-          "滚轮/↑↓ 换挡 | R 复位主板 | Esc 退出")
+          "滚轮/↑↓ 换挡(默认 700；≥750 弹速可能超 25 m/s) | R 复位主板 | Esc 退出")
 
     if args.no_plot:
         run_console(args, tx, tel, logger, link)

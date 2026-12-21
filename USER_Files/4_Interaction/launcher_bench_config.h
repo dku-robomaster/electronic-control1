@@ -16,11 +16,13 @@
 #define LAUNCHER_BENCH 0
 #endif
 
-/* 台架调速范围（rad/s）：上位机用 mouse_z = 目标 × 10 下发，固件限幅 */
+/* 台架调速范围（rad/s）：上位机用 mouse_z = 目标 × 10 下发，固件限幅。
+ * 上限 1000：台架日志显示摩擦轮空载/带载极限约 1020 rad/s，
+ * 1050 以上目标不可达只会让电流长期饱和（反而看不出挤压掉速）。 */
 #define LAUNCHER_BENCH_GEAR_MIN_RAD_S 300.0f
-#define LAUNCHER_BENCH_GEAR_MAX_RAD_S 1200.0f
+#define LAUNCHER_BENCH_GEAR_MAX_RAD_S 1000.0f
 
 /* 台架连发射速（发/秒），与热量关闭时的全速射速一致 */
-#define LAUNCHER_BENCH_SHOOT_FREQUENCY 12.0f
+#define LAUNCHER_BENCH_SHOOT_FREQUENCY 15.0f
 
 #endif /* LAUNCHER_BENCH_CONFIG_H */

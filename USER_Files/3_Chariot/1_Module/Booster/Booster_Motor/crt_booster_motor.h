@@ -26,14 +26,22 @@ class Class_Gimbal_Pitch_Motor_DJI_GM6020;
 class Class_Booster_Friction_Motor_DJI_C620 : public Class_Motor_DJI_C620
 {
 public:
-    Class_Filter_Fourier<5> Filter_Fourier_Omega;
+    /**
+     * @brief 转速反馈滤波（2 拍滑动平均，1 kHz 采样下约 0.5 ms 群延迟）。
+     * @note 原来用 6 拍（约 3 ms 延迟），单发挤压仅持续几毫秒，
+     *       6 拍平均把掉速尖峰削掉一半，电流反应滞后（日志里掉 38 rad/s 时
+     *       下发电流只到 1.35 A）。缩短到 2 拍既保留量化平滑，
+     *       又让速度环能及时看到挤压尖峰、更快补转矩。
+     */
+    Class_Filter_Fourier<1> Filter_Fourier_Omega;
 
     /**
      * @brief 摩擦轮电机初始化
-     * @note 覆写基类 Init 只为修正 C620 的电流标定：
+     * @note 覆写基类 Init 只为显式固定 C620 的电流标定：
      *
-     * 官方 C620 手册：电流给定范围 -16384 ~ 16384 对应 -10 A ~ 10 A。
-     * 基类 Class_Motor_DJI_C620::Current_To_Out = 16384.0f/20.0f 把满量程
+     * 官方 C620 使用说明 V1.0：电流给定范围 -16384 ~ 16384 对应 -20 A ~ 20 A。
+     * 基类 Class_Motor_DJI_C620::Current_To_Out = 16384.0f/20.0f 正确；
+     * 参数与遥测中的电流单位均为真实物理 A。
      */
     void Init(CAN_HandleTypeDef *hcan, Enum_Motor_DJI_ID __CAN_Rx_ID,
               Enum_Motor_DJI_Control_Method __Motor_DJI_Control_Method = Motor_DJI_Control_Method_OMEGA,
@@ -81,6 +89,14 @@ public:
      * 稳态只要 ~0.15 A 就能维持 40 rad/s(Kv=267), 给 0.5 A 已有 3 倍余量。
      */
     float Speed_Out_Max = 0.5f;
+
+    /**
+     * @brief 本拍实际下发给电调的电流（A，已含前馈并经过限幅）。
+     * @note 遥测 frLcmd/frRcmd 上报的就是这个值，而不是 PID-only 的 Target_Current。
+     */
+    float Applied_Current = 0.0f;
+
+    inline float Get_Applied_Current();
 
     /**
      * @brief 超速比例刹车增益, A per (rad/s)。
@@ -218,6 +234,15 @@ protected:
 inline float Class_Booster_Friction_Motor_DJI_C620::Get_Now_Filter_Omega()
 {
     return (Filter_Fourier_Omega.Get_Out());
+}
+
+/**
+ * @brief 获取本拍实际下发给电调的电流, A（含前馈与限幅）
+ * @return float 下发电流, A
+ */
+inline float Class_Booster_Friction_Motor_DJI_C620::Get_Applied_Current()
+{
+    return (Applied_Current);
 }
 
 #endif

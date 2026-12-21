@@ -144,8 +144,8 @@ float GetEffectiveHeat(Class_Robot &robot)
 constexpr float kHeatFSM_Safe = Params::booster_heat_limit_slowdown_threshold;
 // 危险线：heat > Danger 时连发停火
 constexpr float kHeatFSM_Danger = Params::booster_heat_limit_ceasefire_threshold;
-// 全速射速（发/秒）= crt_booster.h 的 Target_Ammo_Shoot_Frequency
-constexpr float kHeatFSM_RateMax = 12.0f;
+// 全速射速（发/秒）= params.yaml 的 booster.target_ammo_shoot_frequency
+constexpr float kHeatFSM_RateMax = Params::booster_target_ammo_shoot_frequency;
 // / 预警区下限射速（发/秒）
 constexpr float kHeatFSM_RateMin = 4.0f;
 // / Danger 的恢复线(迟滞), 热量单位。
@@ -171,7 +171,7 @@ float g_heat_rate_limit = kHeatFSM_RateMax;
  * @brief 预警区的射速映射（线性下降）
  *
  * rate(heat) = RateMax - (RateMax - RateMin) * (heat - Safe)/(Danger - Safe)
- * heat = 40 -> 12 发/s（全速）
+ * heat = 40 -> 15 发/s（全速）
  */
 static float HeatFSM_Rate_For_Heat(float heat)
 {
@@ -309,6 +309,8 @@ void Class_Robot::Booster_Control()
     // 排队中的扳机直接存在 Booster 里。
     static bool rt_pressed_previous = false;
     static uint32_t rt_pressed_ms = 0U;
+    // 卡弹回拨锁存：防卡弹确认/处理期间强制停火，扳机必须松开再按才能重新发射。
+    static bool jam_lockout = false;
 
 #if LAUNCHER_BENCH
     // 台架版不做热量：不算热量、不限频、不拦发，射速固定为全速。
@@ -335,6 +337,7 @@ void Class_Robot::Booster_Control()
         rb_release_seen = false;
         rb_previous = false;
         trigger_armed = false;
+        jam_lockout = false;
         Booster.Set_Feeder_Pending_Shot(false);
         rt_pressed_ms = 0U;
         Booster.Set_Feeder_Continuous_Request(false);
@@ -386,6 +389,7 @@ void Class_Robot::Booster_Control()
         Booster.Set_Feeder_Continuous_Request(false);
         Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
         Booster.Set_Feeder_Pending_Shot(false);
+        jam_lockout = false;
         rt_pressed_ms = 0U;
         return;
     }
@@ -397,9 +401,38 @@ void Class_Robot::Booster_Control()
         Booster.Set_Feeder_Continuous_Request(false);
         Booster.Set_Booster_Control_Type(Booster_Control_Type_CEASEFIRE);
         trigger_armed = false;
+        jam_lockout = false;
         Booster.Set_Feeder_Pending_Shot(false);
         rt_pressed_ms = 0U;
         return;
+    }
+
+    // 卡弹回拨锁存：防卡弹确认/处理期间交互层不许把状态改回连发；
+    // 扳机一直按着也不许在回拨结束后自动重新起发，必须松开扳机再按。
+    {
+        const uint8_t jam_state = Booster.Get_Jamming_FSM_Status();
+        if (jam_state == FSM_Anti_Jamming_Status_JAMMING_CONFIRM ||
+            jam_state == FSM_Anti_Jamming_Status_PROCESSING)
+        {
+            jam_lockout = true;
+        }
+        if (jam_lockout)
+        {
+            Booster.Set_Feeder_Continuous_Request(false);
+            Booster.Set_Feeder_Pending_Shot(false);
+            Booster.Set_Booster_Control_Type(Booster_Control_Type_CEASEFIRE);
+            rt_pressed_ms = 0U;
+            trigger_armed = false;
+            rt_pressed_previous = (rt > kRtPressThreshold);
+            if ((rt <= kRtPressThreshold) &&
+                (jam_state == FSM_Anti_Jamming_Status_NORMAL))
+            {
+                // 扳机已松开且卡弹回拨结束：解除锁存，重新武装。
+                jam_lockout = false;
+                trigger_armed = true;
+            }
+            return;
+        }
     }
 
     // RT 档位。

@@ -31,14 +31,15 @@
  * @param __K_F                    前馈
  * @param __I_Out_Max              积分限幅
  * @param __Out_Max                输出限幅
- * @param __D_T                    时间片长度
+ * @param __D_T                    积分计算的时间片长度
  * @param __Dead_Zone              死区误差阈值
  * @param __I_Variable_Speed_A     变速积分误差阈值 A
  * @param __I_Variable_Speed_B     变速积分误差阈值 B
  * @param __I_Separate_Threshold   积分分离误差阈值
  * @param __D_First                是否开启微分先行
+ * @param __Integral_Anti_Windup   是否开启条件积分抗饱和
  */
-void Class_PID::Init(float __K_P, float __K_I, float __K_D, float __K_F, float __I_Out_Max, float __Out_Max, float __D_T, float __Dead_Zone, float __I_Variable_Speed_A, float __I_Variable_Speed_B, float __I_Separate_Threshold, Enum_PID_D_First __D_First)
+void Class_PID::Init(float __K_P, float __K_I, float __K_D, float __K_F, float __I_Out_Max, float __Out_Max, float __D_T, float __Dead_Zone, float __I_Variable_Speed_A, float __I_Variable_Speed_B, float __I_Separate_Threshold, Enum_PID_D_First __D_First, bool __Integral_Anti_Windup)
 {
     K_P = __K_P;
     K_I = __K_I;
@@ -52,7 +53,7 @@ void Class_PID::Init(float __K_P, float __K_I, float __K_D, float __K_F, float _
     I_Variable_Speed_B = __I_Variable_Speed_B;
     I_Separate_Threshold = __I_Separate_Threshold;
     D_First = __D_First;
-    Integral_Anti_Windup = false;
+    Integral_Anti_Windup = __Integral_Anti_Windup;
 }
 
 /**

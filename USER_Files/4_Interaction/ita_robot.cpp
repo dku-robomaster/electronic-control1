@@ -120,12 +120,11 @@ void Class_Robot::Init()
     //PID_Referee_Chassis_Power.Init(0.05f, 1.5f, 0.0f, 0.0f, 120.0f, 120.0f, 0.1f, 0.0f, 0.0f, 0.0f, 45.0f);
 
     // 底盘斜坡函数初始化
-    // 外层斜坡: 加速从 2.5 提到 5 m/s²(否则内层的加速被外层拖住);
-    // 减速保留下层 15 m/s², 内层统一 ramp_step_lin=0.035(17.5 m/s²) 时由外层限住。
+    // 唯一的底盘目标速度斜坡: 线速度加速 5 m/s²、减速 15 m/s²。
+    // 底盘内部不再做第二层斜率限制。
     Slope_Speed_X.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
     Slope_Speed_Y.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
-    // 角速度斜坡: 加速仍为 12.57 rad/s²; 减速单独加到 80 rad/s²,
-    // 配合 chassis.ramp_step_ang=0.08(40 rad/s²) 让满角速度目标约 0.31 s 归零。
+    // 唯一的角速度目标斜坡: 加速 4π≈12.57 rad/s²、减速 80 rad/s²。
     Slope_Omega.Init(4.0f * PI / 1000.0f, 80.0f / 1000.0f);
 
     // 遥控器初始化
@@ -187,8 +186,8 @@ void Class_Robot::Init()
     //   保留单一数据源（crt_booster.h + 交互层），参数改动才不会再"改了个寂寞"。
     Booster.Init();
     Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
-    // 摩擦轮目标转速：crt_booster.h 的 Friction_Omega = 700 rad/s（定稿）
-    //   【2026-11-26】对齐上游中科大框架原版（也是 700），比赛固件恒定此值。
+    // 摩擦轮目标转速：params.yaml booster.friction_omega = 700 rad/s（比赛默认）
+    //   最新摩擦轮间距下 750 rad/s 弹速已超过 25 m/s，比赛统一用 700；台架固件仍可换挡。
     // 拨盘目标射速  : crt_booster.h 的 Target_Ammo_Shoot_Frequency = 12 发/s（定稿）
     // 热量上限/冷却 : ita_booster_control.cpp 每拍下发 700 / 10（RM 规则值）
 #endif
