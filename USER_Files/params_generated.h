@@ -23,15 +23,15 @@ namespace Params
     constexpr float chassis_power_limit_max = 120.0f;  // 底盘功率上限, W（裁判系统在线时以其下发值为准）
     constexpr float chassis_wheel_resistance_omega_threshold = 1.0f;  // 摩擦阻力连续化的角速度阈值, rad/s
     constexpr float chassis_torque_constant = 0.3f;  // M3508 输出力矩常数, N·m/A: 输出力矩 = 电流 × 0.3, 所以电流 = 力矩 / 0.3。
-    constexpr float chassis_wheel_pid_kp = 0.15f;  // 四轮独立轮速 PID 比例增益, N·m/(rad/s); 每轮目标=逆解轮速, 反馈=该轮编码器实测。
-    constexpr float chassis_wheel_pid_ki = 0.12f;  // 积分增益, N·m/(rad/s·s); 消除单个轮子的稳态速度误差
-    constexpr float chassis_wheel_pid_kd = 0.0f;  // 微分增益, N·m/(rad/s²); 轮速噪声大, 先不用 D
-    constexpr float chassis_wheel_pid_feedforward = 0.0f;  // 目标变化前馈增益, N·m/(rad/s); 先不用
-    constexpr float chassis_wheel_pid_i_out_max = 0.9f;  // 单轮 PID 积分项输出上限, N·m（对应 3 A）
-    constexpr float chassis_wheel_pid_out_max = 6.0f;  // 单轮 PID 总输出上限, N·m（对应 20 A 电机电流上限）
-    constexpr float chassis_wheel_pid_d_t = 0.002f;  // 单轮 PID 计算周期, s
-    constexpr float chassis_wheel_pid_dead_zone = 0.0f;  // 单轮 PID 误差死区, rad/s（0 = 不设误差死区, 由外层零目标死区接管）
-    constexpr bool chassis_wheel_pid_anti_windup = true;  // 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
+    constexpr float chassis_wheel_pid_kp[4] = {0.15f, 0.15f, 0.15f, 0.15f};  // 四轮轮速 PID 比例增益, N·m/(rad/s); 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_ki[4] = {0.12f, 0.12f, 0.12f, 0.12f};  // 四轮轮速 PID 积分增益, N·m/(rad/s·s); 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_kd[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 微分增益, N·m/(rad/s²); 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_feedforward[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 目标变化前馈增益; 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_i_out_max[4] = {0.9f, 0.9f, 0.9f, 0.9f};  // 四轮轮速 PID 积分项输出上限, N·m; 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_out_max[4] = {6.0f, 6.0f, 6.0f, 6.0f};  // 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_d_t[4] = {0.002f, 0.002f, 0.002f, 0.002f};  // 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_dead_zone[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
+    constexpr bool chassis_wheel_pid_anti_windup[4] = {true, true, true, true};  // 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
     constexpr float chassis_yaw_angle_kp = 1.5f;  // 偏航角外环: 目标=手柄角速度指令积分得到的连续航向角, 反馈=BMI088 融合偏航角连续展开值。
     constexpr float chassis_yaw_angle_ki = 0.15f;  // 积分增益, (rad/s)/(rad·s) = 1/s²
     constexpr float chassis_yaw_angle_kd = 0.0f;  // 微分增益, s; 陀螺融合角有噪声, 先不用
@@ -43,10 +43,7 @@ namespace Params
     constexpr bool chassis_yaw_angle_anti_windup = true;  // 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
     constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);  // 轮向电机减速比
     constexpr float chassis_wheel_radius = 0.076f;  // 轮组半径, m
-    constexpr float chassis_wheel_to_core_distance_0 = 0.35f;  // 右后轮到中心的距离, m
-    constexpr float chassis_wheel_to_core_distance_1 = 0.35f;  // 左后轮到中心的距离, m
-    constexpr float chassis_wheel_to_core_distance_2 = 0.35f;  // 左前轮到中心的距离, m
-    constexpr float chassis_wheel_to_core_distance_3 = 0.35f;  // 右前轮到中心的距离, m
+    constexpr float chassis_wheel_to_core_distance[4] = {0.35f, 0.35f, 0.35f, 0.35f};  // 四轮轮心到底盘中心的距离列表, m; 顺序 wheel[0..3]=右后/左后/左前/右前
     constexpr float chassis_center_height = 0.15f;  // 底盘重心高度, m（几何量, 不是轮心高度）
     constexpr float chassis_mass = 10.0f;  // ── 底盘斜坡重力前馈 ──
     constexpr float chassis_gravity_acceleration = 9.80665f;  // 重力加速度, m/s²
@@ -54,14 +51,8 @@ namespace Params
     constexpr float chassis_gravity_comp_sign = 1.0f;  // 前馈方向符号, +1 / -1（若实车表现为往坡下加速, 先改成 -1 验证安装轴向）
     constexpr float chassis_gravity_comp_force_max = 40.0f;  // 补偿总力上限, N（防姿态角异常时猛冲）
     constexpr float chassis_gravity_comp_deadband = 0.015f;  // 坡度死区, 无量纲（水平面附近 sinθ 很小时不补, 防 pitch/roll 零偏造成平路自走）
-    constexpr float chassis_wheel_position_angle_0 = ((7.0f * kPi) / 4.0f);  // 轮心位置角, rad。坐标系: +X 车右, +Y 车头, +Z 朝上; 从 +X 向 +Y 逆时针为正。
-    constexpr float chassis_wheel_position_angle_1 = ((5.0f * kPi) / 4.0f);  // 左后轮位置角 225°, rad
-    constexpr float chassis_wheel_position_angle_2 = ((3.0f * kPi) / 4.0f);  // 左前轮位置角 135°, rad
-    constexpr float chassis_wheel_position_angle_3 = (kPi / 4.0f);  // 右前轮位置角 45°, rad
-    constexpr float chassis_wheel_azimuth_0 = (kPi / 4.0f);  // 有效滚动/推力方向角（针对电机原始正转/反馈正方向）, rad, 同一坐标系。
-    constexpr float chassis_wheel_azimuth_1 = ((7.0f * kPi) / 4.0f);  // 左后轮原始正转方向 315°, rad
-    constexpr float chassis_wheel_azimuth_2 = ((5.0f * kPi) / 4.0f);  // 左前轮原始正转方向 225°, rad
-    constexpr float chassis_wheel_azimuth_3 = ((3.0f * kPi) / 4.0f);  // 右前轮原始正转方向 135°, rad
+    constexpr float chassis_wheel_position_angle[4] = {((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f), (kPi / 4.0f)};  // 四轮位置角, rad; 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_stop_omega_deadband = 6.0f;  // 四轮都低于它就判定车没动, rad/s
     constexpr float chassis_stop_brake_gain = 0.06f;  // 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
     constexpr float chassis_stop_brake_current_max = 1.5f;  // 零指令刹停电流上限, A
@@ -70,10 +61,7 @@ namespace Params
     constexpr float chassis_stop_brake_translation_current_max = 2.5f;  // 纯平移刹停电流上限, A
     constexpr float chassis_ramp_step_lin = 0.035f;  // 底盘内部速度斜坡: 每2ms线速度最多变化量, m/s; 0.035/0.002=17.5 m/s², 加减速共用。
     constexpr float chassis_ramp_step_ang = 0.08f;  // 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
-    constexpr float chassis_dynamic_resistance_0 = 0.1f;  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
-    constexpr float chassis_dynamic_resistance_1 = 0.0f;  // 左后轮动摩擦前馈电流, A
-    constexpr float chassis_dynamic_resistance_2 = 0.1f;  // 左前轮动摩擦前馈电流, A
-    constexpr float chassis_dynamic_resistance_3 = 0.0f;  // 右前轮动摩擦前馈电流, A
+    constexpr float chassis_dynamic_resistance[4] = {0.1f, 0.0f, 0.1f, 0.0f};  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
 
     // ── gimbal ──
     constexpr float gimbal_yaw_current_sign = 1.0f;  // yaw 电流极性, +1 / -1

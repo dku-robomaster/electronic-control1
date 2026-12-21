@@ -133,25 +133,25 @@ protected:
     // 轮组半径
     const float Wheel_Radius = Params::chassis_wheel_radius;
     // 轮距中心长度
-    const float Wheel_To_Core_Distance[4] = {Params::chassis_wheel_to_core_distance_0,
-                                             Params::chassis_wheel_to_core_distance_1,
-                                             Params::chassis_wheel_to_core_distance_2,
-                                             Params::chassis_wheel_to_core_distance_3};
+    const float Wheel_To_Core_Distance[4] = {Params::chassis_wheel_to_core_distance[0],
+                                             Params::chassis_wheel_to_core_distance[1],
+                                             Params::chassis_wheel_to_core_distance[2],
+                                             Params::chassis_wheel_to_core_distance[3]};
     // 轮心位置角 (实车坐标: +X 车右, +Y 车头; 从 +X 向 +Y 逆时针为正)
-    // 参数在 params.yaml: chassis.wheel_position_angle_0..3, 下标即 wheel[i]
+    // 参数在 params.yaml: chassis.wheel_position_angle[0..3], 下标即 wheel[i]
     const float Wheel_Position_Angle[4] = {
-        Params::chassis_wheel_position_angle_0,   // wheel[0] 0x203 右后 315°
-        Params::chassis_wheel_position_angle_1,   // wheel[1] 0x204 左后 225°
-        Params::chassis_wheel_position_angle_2,   // wheel[2] 0x201 左前 135°
-        Params::chassis_wheel_position_angle_3};  // wheel[3] 0x202 右前 45°
+        Params::chassis_wheel_position_angle[0],   // wheel[0] 0x203 右后 315°
+        Params::chassis_wheel_position_angle[1],   // wheel[1] 0x204 左后 225°
+        Params::chassis_wheel_position_angle[2],   // wheel[2] 0x201 左前 135°
+        Params::chassis_wheel_position_angle[3]};  // wheel[3] 0x202 右前 45°
 
-    // 电机原始正转时的有效推力方向角, rad（params.yaml: chassis.wheel_azimuth_0..3）
+    // 电机原始正转时的有效推力方向角, rad（params.yaml: chassis.wheel_azimuth[0..3]）
     // 左后、左前已把原 Wheel_Direction 的 -1 折算成 +180°
     const float Wheel_Azimuth[4] = {
-        Params::chassis_wheel_azimuth_0,   // wheel[0] 0x203 右后 A: 45°
-        Params::chassis_wheel_azimuth_1,   // wheel[1] 0x204 左后 B: 315° (物理前进135°+180°)
-        Params::chassis_wheel_azimuth_2,   // wheel[2] 0x201 左前 A: 225° (物理前进45°+180°)
-        Params::chassis_wheel_azimuth_3};  // wheel[3] 0x202 右前 B: 135°
+        Params::chassis_wheel_azimuth[0],   // wheel[0] 0x203 右后 A: 45°
+        Params::chassis_wheel_azimuth[1],   // wheel[1] 0x204 左后 B: 315° (物理前进135°+180°)
+        Params::chassis_wheel_azimuth[2],   // wheel[2] 0x201 左前 A: 225° (物理前进45°+180°)
+        Params::chassis_wheel_azimuth[3]};  // wheel[3] 0x202 右前 B: 135°
 
     // 重心高度
     const float Center_Height = Params::chassis_center_height;
@@ -168,10 +168,10 @@ protected:
     int32_t Wheel_PID_Sign[4] = {0, 0, 0, 0};
     // 进入零指令刹停前最后一拍是不是纯平移: 平移和旋转的刹停强度分开调。
     bool Stop_Brake_Use_Translation = false;
-    float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance_0,
-                                                 Params::chassis_dynamic_resistance_1,
-                                                 Params::chassis_dynamic_resistance_2,
-                                                 Params::chassis_dynamic_resistance_3};
+    float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance[0],
+                                                 Params::chassis_dynamic_resistance[1],
+                                                 Params::chassis_dynamic_resistance[2],
+                                                 Params::chassis_dynamic_resistance[3]};
     // 轮向电机摩擦阻力连续化的角速度阈值（params.yaml: chassis.wheel_resistance_omega_threshold）
     float Wheel_Resistance_Omega_Threshold = Params::chassis_wheel_resistance_omega_threshold;
     // 读变量

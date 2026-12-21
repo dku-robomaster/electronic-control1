@@ -49,17 +49,17 @@ void Class_Chassis::Init()
     // 四轮独立轮速 PID: 目标来自运动学逆解, 反馈是该轮编码器实测转速, 输出轮端力矩 N·m。
     for (int i = 0; i < 4; i++)
     {
-        PID_Wheel[i].Init(Params::chassis_wheel_pid_kp,
-                          Params::chassis_wheel_pid_ki,
-                          Params::chassis_wheel_pid_kd,
-                          Params::chassis_wheel_pid_feedforward,
-                          Params::chassis_wheel_pid_i_out_max,
-                          Params::chassis_wheel_pid_out_max,
-                          Params::chassis_wheel_pid_d_t,
-                          Params::chassis_wheel_pid_dead_zone,
+        PID_Wheel[i].Init(Params::chassis_wheel_pid_kp[i],
+                          Params::chassis_wheel_pid_ki[i],
+                          Params::chassis_wheel_pid_kd[i],
+                          Params::chassis_wheel_pid_feedforward[i],
+                          Params::chassis_wheel_pid_i_out_max[i],
+                          Params::chassis_wheel_pid_out_max[i],
+                          Params::chassis_wheel_pid_d_t[i],
+                          Params::chassis_wheel_pid_dead_zone[i],
                           0.0f, 0.0f, 0.0f,
                           PID_D_First_DISABLE,
-                          Params::chassis_wheel_pid_anti_windup);
+                          Params::chassis_wheel_pid_anti_windup[i]);
     }
 
     // 偏航角外环: 角度误差 rad -> 角速度修正 rad/s。

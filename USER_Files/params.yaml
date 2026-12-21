@@ -49,23 +49,24 @@ chassis:
   torque_constant: 0.3
   # 四轮独立轮速 PID 比例增益, N·m/(rad/s); 每轮目标=逆解轮速, 反馈=该轮编码器实测。
   # PID 输出轮端力矩 N·m, Dynamics 再除以 torque_constant 得电流 A。
-  wheel_pid_kp: 0.15
+  # 以下四轮列表统一顺序: [0]右后, [1]左后, [2]左前, [3]右前。
+  wheel_pid_kp: [0.15, 0.15, 0.15, 0.15]             # 四轮轮速 PID 比例增益, N·m/(rad/s); 顺序=右后/左后/左前/右前
   # 积分增益, N·m/(rad/s·s); 消除单个轮子的稳态速度误差
-  wheel_pid_ki: 0.12
+  wheel_pid_ki: [0.12, 0.12, 0.12, 0.12]             # 四轮轮速 PID 积分增益, N·m/(rad/s·s); 顺序=右后/左后/左前/右前
   # 微分增益, N·m/(rad/s²); 轮速噪声大, 先不用 D
-  wheel_pid_kd: 0.0
+  wheel_pid_kd: [0.0, 0.0, 0.0, 0.0]                 # 四轮轮速 PID 微分增益, N·m/(rad/s²); 顺序=右后/左后/左前/右前
   # 目标变化前馈增益, N·m/(rad/s); 先不用
-  wheel_pid_feedforward: 0.0
+  wheel_pid_feedforward: [0.0, 0.0, 0.0, 0.0]        # 四轮轮速 PID 目标变化前馈增益; 顺序=右后/左后/左前/右前
   # 单轮 PID 积分项输出上限, N·m（对应 3 A）
-  wheel_pid_i_out_max: 0.9
+  wheel_pid_i_out_max: [0.9, 0.9, 0.9, 0.9]          # 四轮轮速 PID 积分项输出上限, N·m; 顺序=右后/左后/左前/右前
   # 单轮 PID 总输出上限, N·m（对应 20 A 电机电流上限）
-  wheel_pid_out_max: 6.0
+  wheel_pid_out_max: [6.0, 6.0, 6.0, 6.0]            # 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
   # 单轮 PID 计算周期, s
-  wheel_pid_d_t: 0.002
+  wheel_pid_d_t: [0.002, 0.002, 0.002, 0.002]        # 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
   # 单轮 PID 误差死区, rad/s（0 = 不设误差死区, 由外层零目标死区接管）
-  wheel_pid_dead_zone: 0.0
+  wheel_pid_dead_zone: [0.0, 0.0, 0.0, 0.0]          # 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
   # 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
-  wheel_pid_anti_windup: true
+  wheel_pid_anti_windup: [true, true, true, true]     # 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
   # 偏航角外环: 目标=手柄角速度指令积分得到的连续航向角, 反馈=BMI088 融合偏航角连续展开值。
   # 输出 rad/s 的偏航角速度修正, 与手柄角速度前馈相加后送给逆解。纯平移时目标角不变, 起定向保持作用。
   # 比例增益, (rad/s)/rad = 1/s
@@ -90,11 +91,8 @@ chassis:
   gearbox_rate: 3591.0f / 187.0f
   # 轮组半径, m
   wheel_radius: 0.076
-  # 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
-  wheel_to_core_distance_0: 0.350       # 右后轮到中心的距离, m
-  wheel_to_core_distance_1: 0.350       # 左后轮到中心的距离, m
-  wheel_to_core_distance_2: 0.350       # 左前轮到中心的距离, m
-  wheel_to_core_distance_3: 0.350       # 右前轮到中心的距离, m
+  # 四轮轮心到底盘中心的距离列表, m; 顺序 wheel[0..3]=右后/左后/左前/右前
+  wheel_to_core_distance: [0.350, 0.350, 0.350, 0.350]
   # 底盘重心高度, m（几何量, 不是轮心高度）
   center_height: 0.15
   # ── 底盘斜坡重力前馈 ──
@@ -115,18 +113,14 @@ chassis:
   # 轮心位置角, rad。坐标系: +X 车右, +Y 车头, +Z 朝上; 从 +X 向 +Y 逆时针为正。
   # 实车位置, 俯视车头朝上: 右前 +X+Y, 左前 -X+Y, 左后 -X-Y, 右后 +X-Y。
   # wheel[0] 右后315°(7π/4), wheel[1] 左后225°(5π/4), wheel[2] 左前135°(3π/4), wheel[3] 右前45°(π/4)
-  wheel_position_angle_0: 7.0f * PI / 4.0f
-  wheel_position_angle_1: 5.0f * PI / 4.0f  # 左后轮位置角 225°, rad
-  wheel_position_angle_2: 3.0f * PI / 4.0f  # 左前轮位置角 135°, rad
-  wheel_position_angle_3: PI / 4.0f          # 右前轮位置角 45°, rad
+  # 四轮位置角列表, rad; 顺序 wheel[0..3]=右后/左后/左前/右前
+  wheel_position_angle: [7.0f * PI / 4.0f, 5.0f * PI / 4.0f, 3.0f * PI / 4.0f, PI / 4.0f]  # 四轮位置角, rad; 顺序=右后/左后/左前/右前
   # 有效滚动/推力方向角（针对电机原始正转/反馈正方向）, rad, 同一坐标系。
   # 轮型: 右后/左前是 A 轮, 左后/右前是 B 轮。物理前进推力: A 指向右前45°, B 指向左前135°。
   # Wheel_Direction 已删除: 原左侧电机(左后、左前)的 -1 极性折进角度(+180°), 所以：
   # wheel[0] 右后 A: 45°; wheel[1] 左后 B: 315°; wheel[2] 左前 A: 225°; wheel[3] 右前 B: 135°
-  wheel_azimuth_0: PI / 4.0f
-  wheel_azimuth_1: 7.0f * PI / 4.0f  # 左后轮原始正转方向 315°, rad
-  wheel_azimuth_2: 5.0f * PI / 4.0f  # 左前轮原始正转方向 225°, rad
-  wheel_azimuth_3: 3.0f * PI / 4.0f  # 右前轮原始正转方向 135°, rad
+  # 四轮电机原始正转的推力方向角列表, rad; 顺序 wheel[0..3]=右后/左后/左前/右前
+  wheel_azimuth: [PI / 4.0f, 7.0f * PI / 4.0f, 5.0f * PI / 4.0f, 3.0f * PI / 4.0f]  # 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
   # 四轮都低于它就判定车没动, rad/s
   stop_omega_deadband: 6.0
   # 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
@@ -148,10 +142,8 @@ chassis:
   #   同样目标下右前 RF、左后 LB 一直转得更快, 对角 A 轮左前(2)、右后(0) 始终最慢,
   #   松手后 RF/LB 也最后停, 残留速度把车往前左/后右带。先给慢的这对 A 轮(2、0)各补 0.10 A
   #   顺目标转速方向的驱动电流, 快的右前(3)和左后(1)不补。只是临时试验值, 不是标定值。
-  dynamic_resistance_0: 0.10
-  dynamic_resistance_1: 0.0   # 左后轮动摩擦前馈电流, A
-  dynamic_resistance_2: 0.10  # 左前轮动摩擦前馈电流, A
-  dynamic_resistance_3: 0.0   # 右前轮动摩擦前馈电流, A
+  # 四轮动摩擦前馈电流列表, A; 顺序 wheel[0..3]=右后/左后/左前/右前
+  dynamic_resistance: [0.10, 0.0, 0.10, 0.0]
 # ──────────────────────────────────────────────────────────────────
 # 云台
 # 键名对应 gimbal_test_config.h 里的 GIMBAL_TEST_* 宏。

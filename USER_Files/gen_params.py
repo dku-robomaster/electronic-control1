@@ -11,7 +11,8 @@
     3591.0f / 187.0f        # + - * / ** 和括号
     30deg / 30° / 30度       # 角度直接写, 自动换成 30*PI/180 弧度
     sin45 / cos30 / tan22.5 # 三角函数简写, 数字就是角度(度), 生成 float
-不支持 YAML 列表和引号字符串 —— 故意做窄, STM32 构建里不塞完整 yaml 解析器。
+支持行内列表，例如 [0.15, 0.15, 0.15, 0.15]，生成同长度的 constexpr 数组。
+不支持多行块列表和引号字符串 —— 故意做窄, STM32 构建里不塞完整 yaml 解析器。
 
 生成的名字是路径按 _ 连接：motor.c620.power_k0 -> Params::motor_c620_power_k0
 每个参数前的最后一行注释（或同一行的行尾注释）会带到生成头文件的对应常量后面。
@@ -103,6 +104,26 @@ def _eval_expression(text, lineno):
 
 def parse_scalar(text, lineno):
     s = text.strip()
+    if s.startswith("[") or s.endswith("]"):
+        if not (s.startswith("[") and s.endswith("]")):
+            raise ValueError("第 %d 行：列表要用 [a, b, c] 完整括号" % lineno)
+        body = s[1:-1].strip()
+        if not body:
+            raise ValueError("第 %d 行：列表不能为空" % lineno)
+        kinds = set()
+        vals = []
+        exprs = []
+        for part in body.split(","):
+            item = parse_scalar(part.strip(), lineno)
+            if item[0] not in ("int", "float", "bool"):
+                raise ValueError("第 %d 行：不支持嵌套列表" % lineno)
+            kinds.add(item[0])
+            vals.append(item[1])
+            exprs.append(item[2] if len(item) > 2 else None)
+        if len(kinds) != 1:
+            raise ValueError("第 %d 行：列表元素类型必须一致" % lineno)
+        kind = next(iter(kinds))
+        return (kind + "_list", vals, exprs)
     low = s.lower()
     if low in ("true", "yes", "on"):
         return ("bool", True)
@@ -200,6 +221,20 @@ def render(flat, source_name):
             decl = "constexpr bool %s = %s;" % (name, literal)
         elif kind == "int":
             decl = "constexpr int %s = %d;" % (name, val)
+        elif kind.endswith("_list"):
+            base = kind[:-5]
+            items = []
+            for idx, item in enumerate(val):
+                if base == "bool":
+                    items.append("true" if item else "false")
+                elif base == "int":
+                    items.append("%d" % item)
+                elif expr is not None and expr[idx] is not None:
+                    items.append(expr[idx])
+                else:
+                    items.append("%sf" % repr(float(item)).rstrip("f"))
+            ctype = {"float": "float", "int": "int", "bool": "bool"}[base]
+            decl = "constexpr %s %s[%d] = {%s};" % (ctype, name, len(val), ", ".join(items))
         elif expr is not None:
             # 保留 yaml 里写的人能看懂的原式, 由 C++ 自己求值。
             decl = "constexpr float %s = %s;" % (name, expr)
