@@ -563,19 +563,42 @@ float Class_Chassis::__Wheel_Power_Limit_Control(float wheel_available_power, fl
 
 void Class_Chassis::Velocity_Ramp_Update()
 {
-    // 目标已由交互层的 Slope_Speed_X/Y、Slope_Omega 做过斜坡, 这里不再做第二层斜率限制。
-    // 只负责失能清零, 以及把极小残留目标归零, 让后面干净地进入主动刹停死区。
-    if (Chassis_Control_Type == Chassis_Control_Type_DISABLE)
+    // 底盘目标速度的唯一一层斜坡: 交互层 Set_Target_* 给原始目标, 这里每2ms限制变化量。
+    // 平滑输出 Target_*_Smooth 才给逆解、轮速 PID 和偏航角外环使用。
+    static bool prev_disabled = true;
+    const bool now_disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
+    if (now_disabled)
     {
         Target_Velocity_X_Smooth = 0.0f;
         Target_Velocity_Y_Smooth = 0.0f;
         Target_Omega_Smooth      = 0.0f;
+        prev_disabled = true;
+        return;
+    }
+    if (prev_disabled)
+    {
+        // 刚从失能恢复: 平滑起点取当前实测, 避免拿0和实际速度之间的突变去冲击电机。
+        Target_Velocity_X_Smooth = Now_Velocity_X;
+        Target_Velocity_Y_Smooth = Now_Velocity_Y;
+        Target_Omega_Smooth      = 0.0f;
+        prev_disabled = false;
         return;
     }
 
-    Target_Velocity_X_Smooth = Target_Velocity_X;
-    Target_Velocity_Y_Smooth = Target_Velocity_Y;
-    Target_Omega_Smooth      = Target_Omega;
+    const float max_step_lin = Params::chassis_ramp_step_lin;
+    const float max_step_ang = Params::chassis_ramp_step_ang;
+    float dvx = Target_Velocity_X - Target_Velocity_X_Smooth;
+    float dvy = Target_Velocity_Y - Target_Velocity_Y_Smooth;
+    float dw  = Target_Omega - Target_Omega_Smooth;
+    if      (dvx >  max_step_lin) dvx =  max_step_lin;
+    else if (dvx < -max_step_lin) dvx = -max_step_lin;
+    if      (dvy >  max_step_lin) dvy =  max_step_lin;
+    else if (dvy < -max_step_lin) dvy = -max_step_lin;
+    if      (dw >  max_step_ang) dw =  max_step_ang;
+    else if (dw < -max_step_ang) dw = -max_step_ang;
+    Target_Velocity_X_Smooth += dvx;
+    Target_Velocity_Y_Smooth += dvy;
+    Target_Omega_Smooth      += dw;
 
     const float dead_zone = 0.005f;
     if (fabsf(Target_Velocity_X_Smooth) < dead_zone) Target_Velocity_X_Smooth = 0.0f;

@@ -68,6 +68,8 @@ namespace Params
     constexpr float chassis_stop_brake_omega_deadband = 0.8f;  // 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
     constexpr float chassis_stop_brake_translation_gain = 0.13f;  // 纯平移零指令刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
     constexpr float chassis_stop_brake_translation_current_max = 2.5f;  // 纯平移刹停电流上限, A
+    constexpr float chassis_ramp_step_lin = 0.035f;  // 底盘内部速度斜坡: 每2ms线速度最多变化量, m/s; 0.035/0.002=17.5 m/s², 加减速共用。
+    constexpr float chassis_ramp_step_ang = 0.08f;  // 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
     constexpr float chassis_dynamic_resistance_0 = 0.1f;  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
     constexpr float chassis_dynamic_resistance_1 = 0.0f;  // 左后轮动摩擦前馈电流, A
     constexpr float chassis_dynamic_resistance_2 = 0.1f;  // 左前轮动摩擦前馈电流, A

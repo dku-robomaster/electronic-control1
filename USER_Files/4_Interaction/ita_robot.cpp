@@ -119,14 +119,6 @@ void Class_Robot::Init()
     // 底盘裁判系统功率控制PID初始化
     //PID_Referee_Chassis_Power.Init(0.05f, 1.5f, 0.0f, 0.0f, 120.0f, 120.0f, 0.1f, 0.0f, 0.0f, 0.0f, 45.0f);
 
-    // 底盘斜坡函数初始化
-    // 唯一的底盘目标速度斜坡: 线速度加速 5 m/s²、减速 15 m/s²。
-    // 底盘内部不再做第二层斜率限制。
-    Slope_Speed_X.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
-    Slope_Speed_Y.Init(5.0f / 1000.0f, 15.0f / 1000.0f);
-    // 唯一的角速度目标斜坡: 加速 4π≈12.57 rad/s²、减速 80 rad/s²。
-    Slope_Omega.Init(4.0f * PI / 1000.0f, 80.0f / 1000.0f);
-
     // 遥控器初始化
     DR16.Init(&huart1);
 
