@@ -9,6 +9,7 @@
 数值可以写简单算术表达式（比单调一长串小数可读）:
     4.0f * PI / 3.0f        # PI 是圆周率, 数值后的 f 后缀可省略
     3591.0f / 187.0f        # + - * / ** 和括号
+    30deg / 30° / 30度       # 角度直接写, 自动换成 30*PI/180 弧度
     sin45 / cos30 / tan22.5 # 三角函数简写, 数字就是角度(度), 生成 float
 不支持 YAML 列表和引号字符串 —— 故意做窄, STM32 构建里不塞完整 yaml 解析器。
 
@@ -24,6 +25,7 @@ import sys
 INT_RE = re.compile(r"[-+]?\d+$")
 FLOAT_RE = re.compile(r"[-+]?(\d+\.\d*|\.\d+|\d+)([eE][-+]?\d+)?$")
 TRIG_SHORT_RE = re.compile(r"\b(sin|cos|tan)(\d+(?:\.\d+)?)(?![A-Za-z0-9_])")
+DEGREE_LITERAL_RE = re.compile(r"(?<![\w.])(\d+(?:\.\d+)?|\.\d+)\s*(?:deg|°|度)")
 _EXPR_CONST = {"PI": math.pi, "pi": math.pi}
 _EXPR_TRIG = {"sin": math.sin, "cos": math.cos, "tan": math.tan}
 
@@ -37,6 +39,7 @@ def _eval_expression(text, lineno):
     """只允许数字、PI、四则/乘方和 sin45 这类角度简写的安全算术表达式。"""
     # 允许 C++ 风格的 4.0f 后缀（仅去掉数值后紧跟的小写/大写 f）
     src = re.sub(r"(?<=\d)[fF]\b", "", text.strip())
+    src = DEGREE_LITERAL_RE.sub(lambda m: "(%s * pi / 180.0)" % m.group(1), src)
 
     def trig_degree(m):
         radians = math.radians(float(m.group(2)))

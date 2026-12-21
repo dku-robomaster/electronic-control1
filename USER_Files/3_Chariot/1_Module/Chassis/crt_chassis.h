@@ -71,6 +71,10 @@ public:
     // 输出为该轮轮端力矩指令 N·m, Dynamics 再除以力矩常数得到电流。
     Class_PID PID_Wheel[4];
 
+    // 偏航角外环: 目标为期望航向连续角, 反馈为 BMI088 融合偏航角连续展开值;
+    // 输出 rad/s 角速度修正, 与手柄角速度前馈相加后交给逆解与四轮内环。
+    Class_PID PID_YawAngle;
+
     // 底盘陀螺仪
     Class_AHRS_BMI088 *AHRS_Chassis;
 
@@ -214,6 +218,18 @@ protected:
     float Target_Velocity_Y_Smooth = 0.0f;
     float Target_Omega_Smooth = 0.0f;
 
+    // 陀螺偏航角连续展开值, rad。Angle_Yaw 每圈在 ±π 跳变, 这里按每拍增量展开。
+    float Gyro_Yaw_Angle = 0.0f;
+    float Gyro_Yaw_Raw_Prev = 0.0f;
+    bool Gyro_Yaw_Angle_Valid = false;
+    // 手柄角速度指令积分得到的目标航向角, rad（连续, 可超过 ±π）。
+    float Target_Gyro_Yaw_Angle = 0.0f;
+    bool Yaw_Angle_Hold_Ready = false;
+    // 上一拍旋转指令方向 -1/0/+1; 正反转切换时丢掉旧方向的角度超前量。
+    int32_t Prev_Yaw_Command_Direction = 0;
+    // 角速度前馈 + 偏航角外环修正后的最终期望角速度, rad/s; 逆解使用它。
+    float Effective_Target_Omega = 0.0f;
+
     // 内部函数
 
     void Self_Resolution();
@@ -225,6 +241,8 @@ protected:
     void Output_To_Motor();
     
     void Velocity_Ramp_Update();
+
+    void Yaw_Angle_Loop_Update();
 
     void _Power_Limit_Control();
 

@@ -214,9 +214,9 @@ void Class_Robot::Gimbal_Control()
     // 速率前馈最多再顶这么久，超时就交给位置环。
     static uint16_t s_pitch_home_ff_ticks = 0U;
 
-    // pitch 零点基准没锁存前，软件角没有物理意义：
+    // pitch 水平零位没校准前，俯仰角没有物理意义：
     // 持久目标角不初始化、归位斜坡不启动、目标角锁在当前角。
-    // 这样基准锁上的那一拍软件角怎么跳，位置误差都是 0。
+    // 这样基准锁上的那一拍俯仰角怎么跳，位置误差都是 0。
     const bool pitch_level_ready = (Gimbal.Get_Pitch_Level_Ready() != 0U);
     if (!pitch_level_ready)
     {
@@ -514,7 +514,7 @@ void Class_Robot::Gimbal_Control()
 
     // pitch 的目标角：一种控制律、两种模式完全一致
     {
-        // 归位斜坡这一拍的目标角速率（软件角域，正 = 抬头）。
+        // 归位斜坡这一拍的目标角速率（实际俯仰角域，正 = 抬头）。
         // 位置环是纯 P：跟匀速斜坡之间差一个 v/Kp 的稳态滞后，
         // 斜坡末尾会剩一段位置误差顶着转子慢慢磨。速率当前馈进去就没有。
         float pitch_home_ff = 0.0f;

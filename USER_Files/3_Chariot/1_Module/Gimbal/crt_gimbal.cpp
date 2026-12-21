@@ -95,29 +95,27 @@ void Class_Gimbal::TIM_1ms_Control_PeriodElapsedCallback()
 
 // pitch操作窗口与回正
 static bool  pitch_home_armed    = false;  // 正在回正
-static float pitch_home_target   = 0.0f;  // 回正过程中的绝对目标角（软件角）
-static float pitch_home_goal     = 0.0f;  // 回正目标角（软件角）
+static float pitch_home_target   = 0.0f;  // 回正过程中的目标俯仰角, 相对底盘水平, 抬头为正
+static float pitch_home_goal     = 0.0f;  // 回正终点俯仰角, 相对底盘水平, 抬头为正
 static bool  pitch_home_just_end = false;  // 上一拍刚结束回正
 static uint16_t pitch_home_ticks  = 0U;  // 回正计时（超时保护）
 // 回正结束后的冷却计数（防止立刻重新武装）。
 static uint16_t pitch_home_cooldown = 0U;
 
-// pitch绝对角基准的两个参考量
-static float pitch_abs_acc_po = 0.0f;
-static float pitch_abs_raw_po = 0.0f;
 /**
  * @brief 由单圈绝对编码器算出 pitch 的零点偏移
  *
- * 软件角 = -累加角 - Pitch_Angle_Offset
- * 真实水平处的累加角 = 上电累加角 + d
+ * 回调函数用的角度坐标: 相对底盘水平, 水平=0, 抬头为正, rad。
+ * 计算出的俯仰角 = -累加角 - Pitch_Angle_Offset。
+ * 已知水平处的单圈绝对角 home_raw 和当前单圈 raw_now, 取最近一圈差 d,
+ * 则水平处的累加角 = acc_now + d。令该处俯仰角为 0, 得 offset = -(acc_now+d)。
  */
 static float Gimbal_Pitch_Abs_Offset(float acc_now, float raw_now, float home_raw)
 {
-    (void)acc_now;
-    float d = home_raw - pitch_abs_raw_po;
+    float d = home_raw - raw_now;
     while (d > PI)  { d -= 2.0f * PI; }
     while (d < -PI) { d += 2.0f * PI; }
-    return (-(GIMBAL_TEST_PITCH_LEVEL_SOFTWARE + pitch_abs_acc_po + d));
+    return (-(acc_now + d));
 }
 
 /**
@@ -146,32 +144,26 @@ void Class_Gimbal::Self_Resolution()
         (Motor_Pitch.Get_Status() == Motor_DJI_Status_ENABLE) &&
         (Motor_Pitch.Get_Encoder_Ready() != 0U))
     {
-        // 零点基准有两种模式
-        pitch_abs_acc_po = Motor_Pitch.Get_Now_Angle();
-        pitch_abs_raw_po = Motor_Pitch.Get_Single_Turn_Angle();
+        // 用已标定的水平单圈角把编码器原始角换算成相对底盘水平的实际俯仰角。
         if (GIMBAL_TEST_PITCH_ABS_HOME_RAW > 0.0f)
         {
             Pitch_Angle_Offset = Gimbal_Pitch_Abs_Offset(
-                pitch_abs_acc_po, pitch_abs_raw_po, GIMBAL_TEST_PITCH_ABS_HOME_RAW);
+                Motor_Pitch.Get_Now_Angle(),
+                Motor_Pitch.Get_Single_Turn_Angle(),
+                GIMBAL_TEST_PITCH_ABS_HOME_RAW);
+            Pitch_Angle_Offset_Locked = true;
+            pitch_latched_now = true;
         }
-        else
-        {
-            Pitch_Angle_Offset = -Motor_Pitch.Get_Now_Angle() - GIMBAL_TEST_PITCH_ZERO_OFFSET;
-        }
-        Pitch_Angle_Offset_Locked = true;
-        pitch_latched_now = true;
     }
 
-    // pitch 轴角度：保持编码器累加角的连续域，不做 2π 归一化。
+    // pitch 实际俯仰角：相对底盘水平为0，抬头为正，单位 rad，连续累加不做 2π 归一化。
     // 用带限角度：墙的回拉、窗口判定、重力前馈都必须看干净信号，
     // 否则原始角度上的噪声会被回拉增益放大成假的速度需求。
     Now_Pitch_Angle = -Motor_Pitch.Get_Now_Angle_Filtered() - Pitch_Angle_Offset;
 
     if (pitch_latched_now)
     {
-        // 软件角刚换域：位置环的目标与积分必须跟着换域。
-        // 不同步的话，锁存那一拍位置误差凭空多出一个零偏（实测约 1 rad），
-        // 位置环满电流把 pitch 顶在墙上 —— 表现就是"上电就转不动"。
+        // 刚建立零点时位置环的目标与积分必须对齐到新坐标, 否则旧目标/积分会造成冲击。
         Target_Pitch_Angle = Now_Pitch_Angle;
         Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
         Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
@@ -345,9 +337,9 @@ static float Gimbal_Pitch_Wall_Recovery(float sw_now, float min_sw, float max_sw
 static void Gimbal_Pitch_Apply_Wall_Speed_Limit(
     Class_Gimbal_Pitch_Motor_DJI_GM6020 &motor, float sw_now)
 {
-    // 抬头方向的上限（软件角域，正 = 抬头）
+    // 抬头方向的速度上限（实际俯仰角域，正 = 抬头）
     float v_up = GIMBAL_TEST_MAX_OMEGA_TOTAL;
-    // 低头方向的上限（软件角域，负 = 低头，这里存绝对值）
+    // 低头方向的速度上限（实际俯仰角域，负 = 低头，这里存绝对值）
     float v_dn = GIMBAL_TEST_MAX_OMEGA_TOTAL;
 
     const float d_up = GIMBAL_TEST_PITCH_OP_MAX_ANGLE - sw_now;
@@ -369,7 +361,7 @@ static void Gimbal_Pitch_Apply_Wall_Speed_Limit(
         }
     }
 
-    // 电机域：正 = 低头、负 = 抬头（软件角取反）
+    // 电机编码器域：正 = 低头、负 = 抬头（与俯仰角取反）
     motor.Set_Speed_Limit(-v_up, v_dn, 1U);
 }
 
@@ -495,7 +487,7 @@ void Class_Gimbal::Output()
 
         // ⚠ 这里不能调 _Motor_Nearest_Transposition()。
         {
-            // 零点没锁存前软件角没有物理意义，一律不动目标。
+            // 水平零位没校准前俯仰角没有物理意义，一律不动目标。
             if (Pitch_Angle_Offset_Locked)
             {
                 if (pitch_home_just_end)
@@ -566,7 +558,7 @@ void Class_Gimbal::Output()
         // ── 俯仰轴重力补偿 ───────────────────────────────────────────
         {
             // 模型加零点偏置：
-            // I = SIGN * K * sin(软件角 + OFFSET)
+            // I = SIGN * K * sin(实际俯仰角 + 重力模型相位偏置)
             float gravity_ff = GIMBAL_TEST_PITCH_GRAVITY_FF_SIGN * GIMBAL_TEST_PITCH_GRAVITY_FF *
                               arm_sin_f32(Now_Pitch_Angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
             Math_Constrain(&gravity_ff, -GIMBAL_TEST_PITCH_GRAVITY_FF_MAX,

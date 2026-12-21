@@ -1,8 +1,8 @@
 # Infantry_v1 整车可调参数
 #
 # 改这里，重新编译就生效。USER_Files/params_generated.h 由 gen_params.py 生成，别手改。
-# 数值支持简单表达式，比长小数直观：4.0f * PI / 3.0f、3591.0f / 187.0f、sin45、cos30、tan22.5。
-# PI 是圆周率；sin45 等三角函数简写里是角度(度)。支持 + - * / ** 和括号。
+# 数值支持简单表达式：4.0f * PI / 3.0f、3591.0f / 187.0f、30deg/30°/30度、sin45、cos30。
+# PI 是圆周率；角度常量带 deg/°/度 自动转弧度；sin45 的45也是度。支持 + - * / ** 和括号。
 # 生成的 C++ 名字 = 段名 + '_' + 键名：
 #   chassis.pid_velocity_x_kp  对应  Params::chassis_pid_velocity_x_kp
 # 每条注释写清楚"这段在干什么"和单位。
@@ -66,6 +66,26 @@ chassis:
   wheel_pid_dead_zone: 0.0
   # 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
   wheel_pid_anti_windup: true
+  # 偏航角外环: 目标=手柄角速度指令积分得到的连续航向角, 反馈=BMI088 融合偏航角连续展开值。
+  # 输出 rad/s 的偏航角速度修正, 与手柄角速度前馈相加后送给逆解。纯平移时目标角不变, 起定向保持作用。
+  # 比例增益, (rad/s)/rad = 1/s
+  yaw_angle_kp: 1.5
+  # 积分增益, (rad/s)/(rad·s) = 1/s²
+  yaw_angle_ki: 0.15
+  # 微分增益, s; 陀螺融合角有噪声, 先不用
+  yaw_angle_kd: 0.0
+  # 前馈增益, 先不用（期望角速度已直接作为前馈）
+  yaw_angle_feedforward: 0.0
+  # 积分项输出上限, rad/s
+  yaw_angle_i_out_max: 0.20
+  # 角度环总速度修正上限, rad/s
+  yaw_angle_out_max: 0.80
+  # 角度目标最多允许领先/落后实际陀螺航向多少, rad; 防高速旋转达不到时目标角无限跑远
+  yaw_angle_max_lead: 0.20
+  # 角度环计算周期, s
+  yaw_angle_d_t: 0.002
+  # 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
+  yaw_angle_anti_windup: true
   # 轮向电机减速比
   gearbox_rate: 3591.0f / 187.0f
   # 轮组半径, m
@@ -159,14 +179,14 @@ gimbal:
   pitch_speed_lsq_window_ticks: 24
   # pitch 角度测量的带限时间常数, s
   pitch_angle_fb_filter_tau: 0.015
-  # pitch 软件限位下限, rad
-  pitch_min_angle: -0.12
-  # pitch 软件限位上限, rad
-  pitch_max_angle: 2.05
-  # pitch 操作窗口下限, rad（真实水平 -30°）
-  pitch_op_min_angle: 0.673
-  # pitch 操作窗口上限, rad（真实水平 +30°）
-  pitch_op_max_angle: 1.721
+  # pitch 机械保护下限, rad（相对底盘水平, 水平=0, 抬头为正；约低头75.5°）
+  pitch_min_angle: -1.317
+  # pitch 机械保护上限, rad（相对底盘水平, 抬头为正；约抬头48.9°）
+  pitch_max_angle: 0.853
+  # pitch 操作窗口下限, rad; 直接写 -30deg 即相对底盘水平 -30°
+  pitch_op_min_angle: -30deg
+  # pitch 操作窗口上限, rad; 直接写 30deg 即相对底盘水平 +30°
+  pitch_op_max_angle: 30deg
   # 回正触发的迟滞带, rad
   pitch_recover_margin: 0.15
   # pitch 限位的越界余量, rad
@@ -175,10 +195,8 @@ gimbal:
   pitch_limit_decel: 13.0
   # 限位前馈的斜率, rad/s per rad
   pitch_limit_ff_gain: 8.0
-  # pitch 软件角零点偏置, rad
-  pitch_zero_offset: 0.0
-  # 上电/回正的目标角, rad（真实水平）
-  pitch_home_angle: 1.2
+  # 上电/回正的目标 pitch 角, rad（水平0 + 0.003静差补偿）
+  pitch_home_angle: 0.003
   # 回正到位死区, rad
   pitch_home_band: 0.05
   # 回正速度, rad/s
@@ -250,8 +268,8 @@ gimbal:
   pitch_gravity_ff_max: 0.6
   # pitch 重力补偿符号, +1 / -1
   pitch_gravity_ff_sign: -1.0
-  # pitch 重力模型零点偏置, rad
-  pitch_gravity_ff_angle_offset: 0.8701
+  # pitch 重力模型 sin(俯仰角+偏置) 的相位偏置, rad（已按水平0坐标折算）
+  pitch_gravity_ff_angle_offset: 2.0671
   # yaw 前馈底值, A
   yaw_speed_ff_base: 0.05
   # yaw 前馈斜率, A/(rad/s)
@@ -284,8 +302,6 @@ gimbal:
   zero_brake_max_omega: 0.85
   # 真实水平处的单圈绝对角, rad
   pitch_abs_home_raw: 0.0023009711
-  # 真实水平对应的软件角, rad
-  pitch_level_software: 1.197
   # yaw 摇杆给出的最大角速度, rad/s
   yaw_max_omega: 3.5
   # pitch 摇杆给出的最大角速度, rad/s

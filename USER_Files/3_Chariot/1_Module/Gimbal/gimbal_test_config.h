@@ -63,7 +63,7 @@
 
 // pitch自动回零（回水平）
 #define GIMBAL_TEST_PITCH_HOME_ENABLE 1U
-#define GIMBAL_TEST_PITCH_HOME_ANGLE (Params::gimbal_pitch_home_angle)  // rad，软件角 = 真实水平（1.197）+ 静差补偿
+#define GIMBAL_TEST_PITCH_HOME_ANGLE (Params::gimbal_pitch_home_angle)  // rad，水平0 + 静差补偿
 #define GIMBAL_TEST_PITCH_HOME_BAND (Params::gimbal_pitch_home_band)  // rad，到位死区
 #define GIMBAL_TEST_PITCH_HOME_RATE (Params::gimbal_pitch_home_rate)  // rad/s，回正速度
 
@@ -92,9 +92,6 @@
 #define GIMBAL_TEST_PITCH_LIMIT_FF_GAIN (Params::gimbal_pitch_limit_ff_gain)
 // 限速减速度, rad/s^2。
 #define GIMBAL_TEST_PITCH_LIMIT_DECEL (Params::gimbal_pitch_limit_decel)
-
-// pitch 软件角的零点, rad。
-#define GIMBAL_TEST_PITCH_ZERO_OFFSET (Params::gimbal_pitch_zero_offset)
 
 // 摇杆给出的最大角速度（按轴）。总速度的上限见 MAX_OMEGA_TOTAL。
 #define GIMBAL_TEST_YAW_MAX_OMEGA (Params::gimbal_yaw_max_omega)
@@ -174,9 +171,8 @@
 // B 键底盘对准云台的减速角加速度, rad/s^2。
 #define GIMBAL_TEST_CHASSIS_ALIGN_DECEL (Params::gimbal_chassis_align_decel)
 
-// pitch 绝对角基准：真实水平处的单圈绝对角，以及对应的软件角。
+// pitch 水平零位：枪管相对底盘水平时，pitch 电机单圈绝对编码器的读数, rad。
 #define GIMBAL_TEST_PITCH_ABS_HOME_RAW (Params::gimbal_pitch_abs_home_raw)
-#define GIMBAL_TEST_PITCH_LEVEL_SOFTWARE (Params::gimbal_pitch_level_software)
 
 // 角度环（位置环）增益, rad/s per rad。
 #define GIMBAL_TEST_ANGLE_KP (Params::gimbal_angle_kp)

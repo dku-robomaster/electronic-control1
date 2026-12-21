@@ -75,7 +75,7 @@ public:
 
     inline float Get_Now_Pitch_Angle();
 
-    // pitch 零点基准是否已锁存：没锁存时软件角没有物理意义。
+    // pitch 水平零位是否已校准：没校准时俯仰角没有物理意义。
     inline uint8_t Get_Pitch_Level_Ready();
 
     // yaw 车头基准是否已建立：没建立时"相对车头"的角没有物理意义。
@@ -116,7 +116,7 @@ public:
     // 告诉云台层"上电归位斜坡进行中"。
     inline void Set_Pitch_Home_Ramp_Active(uint8_t active);
 
-    // 设定归位斜坡这一拍的目标角速率（软件角域，正 = 抬头）。
+    // 设定归位斜坡这一拍的目标角速率（实际俯仰角域，正 = 抬头）。
     inline void Set_Pitch_Home_Ramp_Rate(float rate);
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
@@ -148,7 +148,7 @@ protected:
 
     // yaw轴当前角度
     float Now_Yaw_Angle = 0.0f;
-    // pitch轴当前角度
+    // pitch 当前实际俯仰角, rad; 相对底盘水平, 水平=0, 抬头为正
     float Now_Pitch_Angle = 0.0f;
 
     // 写变量
@@ -168,7 +168,7 @@ protected:
     // pitch轴目标角速度
     float Target_Pitch_Omega = 0.0f;
 
-    // pitch 归位斜坡这一拍的目标角速率, rad/s（软件角域，正 = 抬头）。
+    // pitch 归位斜坡这一拍的目标角速率, rad/s（实际俯仰角域，正 = 抬头）。
     float Pitch_Home_Ramp_Rate = 0.0f;
 
     // 内部函数
@@ -211,7 +211,7 @@ inline float Class_Gimbal::Get_Now_Pitch_Angle()
 
 /**
  * @brief pitch 零点基准是否已锁存
- * @return uint8_t 1 = 已锁存（软件角有物理意义）, 0 = 未锁存
+ * @return uint8_t 1 = 已校准（俯仰角有物理意义）, 0 = 未校准
  */
 inline uint8_t Class_Gimbal::Get_Pitch_Level_Ready()
 {
