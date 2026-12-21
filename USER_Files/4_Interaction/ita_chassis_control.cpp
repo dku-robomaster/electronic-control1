@@ -45,11 +45,7 @@ void Class_Robot::Chassis_Control()
         tmp_chassis_power_limit_max = 25.0f;
     }
 
-    // 根据超级电容决定功率
-    // ⚠ 这一段现在【永远进不去】：超级电容还没装，Supercap.Init() 是注释状态，
-    //   Get_Status() 恒为 DISABLE。所以下面 +250W / +75W 的加速补偿都不会生效，
-    //   底盘功率上限就是上面那张表算出来的值。
-    //   保住这段代码是为了装上超容后直接可用，不要因为它不生效就删掉。
+    // 根据超级电容决定功率。为了和以后的超级电容适配
     if (Supercap.Get_Status() == Supercap_24_Status_ENABLE && Supercap_Enable == true)
     {
         // 超级电容在线且启用
@@ -72,14 +68,10 @@ void Class_Robot::Chassis_Control()
             }
         }
     }
-    /*if (Supercap.Get_Status() == Supercap_24_Status_ENABLE)
+    if (Supercap.Get_Status() == Supercap_24_Status_ENABLE)
     {
-        tmp_chassis_power_limit_max += PID_Referee_Chassis_Power.Get_Out();
-    }
-    else
-    {
-        tmp_chassis_power_limit_max += PID_Referee_Chassis_Power.Get_Out();
-    }*/
+        tmp_chassis_power_limit_max += PID_Referee_Chassis_Power.Get_Out();}
+   
     Chassis.Set_Power_Limit_Max(tmp_chassis_power_limit_max);
 
     // 速度上限与加减速规划控制
@@ -120,11 +112,6 @@ void Class_Robot::Chassis_Control()
 
         // 底盘速度期望值
         volatile float tmp_expect_direction_omega;
-        // 底盘速度经过斜坡函数的值
-        //float tmp_planning_chassis_velocity_x, tmp_planning_chassis_velocity_y, tmp_planning_chassis_omega;
-        // 底盘速度传参值
-        //float tmp_chassis_velocity_x, tmp_chassis_velocity_y, tmp_chassis_omega;
-
         // 遥控器摇杆值
         float dr16_left_x = DR16.Get_Left_X();
         float dr16_left_y = DR16.Get_Left_Y();
@@ -134,31 +121,7 @@ void Class_Robot::Chassis_Control()
 
         // 摇杆控制
         // 车体坐标系按前进/左右平移定义，使用左摇杆 Y 作为前后、X 作为左右。
-        tmp_expect_direction_omega = 0;//dr16_yaw * tmp_chassis_omega_max;
-
-        // 键鼠控制
-
-        if (DR16.Get_Keyboard_Key_Ctrl() == DR16_Key_Status_FREE)
-        {
-            // 没有按下Ctrl
-
-        /*    if (DR16.Get_Keyboard_Key_W() == DR16_Key_Status_PRESSED)
-            {
-                tmp_expect_direction_velocity_x += tmp_chassis_velocity_max;
-            }
-            if (DR16.Get_Keyboard_Key_S() == DR16_Key_Status_PRESSED)
-            {
-                tmp_expect_direction_velocity_x -= tmp_chassis_velocity_max;
-            }
-            if (DR16.Get_Keyboard_Key_A() == DR16_Key_Status_PRESSED)
-            {
-                tmp_expect_direction_velocity_y += tmp_chassis_velocity_max;
-            }
-            if (DR16.Get_Keyboard_Key_D() == DR16_Key_Status_PRESSED)
-            {
-                tmp_expect_direction_velocity_y -= tmp_chassis_velocity_max;
-            }*/
-        }
+        tmp_expect_direction_omega = 0;
 
         // 小陀螺状态控制
 
@@ -212,56 +175,6 @@ void Class_Robot::Chassis_Control()
             }
         }
 
-        // 速度斜坡函数
-
-        // 底盘相对于云台角度
-        /*float cos_yaw, sin_yaw;
-        cos_yaw = arm_cos_f32(-Gimbal.Get_Now_Yaw_Angle());
-        sin_yaw = arm_sin_f32(-Gimbal.Get_Now_Yaw_Angle());
-        // 底盘相对于云台运动方向
-        float chassis_now_vx, chassis_now_vy;
-        chassis_now_vx = Chassis.Get_Now_Velocity_X() * cos_yaw + Chassis.Get_Now_Velocity_Y() * (-sin_yaw);
-        chassis_now_vy = Chassis.Get_Now_Velocity_X() * sin_yaw + Chassis.Get_Now_Velocity_Y() * cos_yaw;
-        // 规划速度
-        Slope_Speed_X.Set_Now_Real(chassis_now_vx);
-        Slope_Speed_Y.Set_Now_Real(chassis_now_vy);
-        Slope_Speed_X.Set_Target(tmp_expect_direction_velocity_x);
-        Slope_Speed_Y.Set_Target(tmp_expect_direction_velocity_y);
-        Slope_Speed_X.TIM_Calculate_PeriodElapsedCallback();
-        Slope_Speed_Y.TIM_Calculate_PeriodElapsedCallback();
-        // 保存规划后结果
-        tmp_planning_chassis_velocity_x = Slope_Speed_X.Get_Out();
-        tmp_planning_chassis_velocity_y = Slope_Speed_Y.Get_Out();*/
-
-        // 小陀螺模式前馈适配平动速度
-
-        // 云台相对于底盘角度加前馈三角函数
-        /*float cos_yaw_feedforward, sin_yaw_feedforward;
-        if (Posture.AHRS_Chassis.Get_Status() == AHRS_BMI088_Status_ENABLE)
-        {
-            cos_yaw_feedforward = arm_cos_f32(Gimbal.Get_Now_Yaw_Angle() - Posture.Get_Chassis_Omega() * AHRS_Chassis_Omega_Feedforward);
-            sin_yaw_feedforward = arm_sin_f32(Gimbal.Get_Now_Yaw_Angle() - Posture.Get_Chassis_Omega() * AHRS_Chassis_Omega_Feedforward);
-        }
-        else
-        {
-            cos_yaw_feedforward = arm_cos_f32(Gimbal.Get_Now_Yaw_Angle() - Posture.Get_Chassis_Omega() * Chassis_Omega_Feedforward);
-            sin_yaw_feedforward = arm_sin_f32(Gimbal.Get_Now_Yaw_Angle() - Posture.Get_Chassis_Omega() * Chassis_Omega_Feedforward);
-        }*/
-        // 确保第一人称直线，乘上旋转矩阵
-        //tmp_chassis_velocity_x = tmp_planning_chassis_velocity_x * cos_yaw_feedforward + tmp_planning_chassis_velocity_y * (-sin_yaw_feedforward);
-        //tmp_chassis_velocity_y = tmp_planning_chassis_velocity_x * sin_yaw_feedforward + tmp_planning_chassis_velocity_y * cos_yaw_feedforward;
-
-        // 角速度斜坡函数
-        //Slope_Omega.Set_Target(tmp_expect_direction_omega);
-        //Slope_Omega.Set_Now_Real(Posture.Get_Chassis_Omega());
-        //Slope_Omega.TIM_Calculate_PeriodElapsedCallback();
-        //tmp_planning_chassis_omega = Slope_Omega.Get_Out();
-
-        //tmp_chassis_omega = tmp_planning_chassis_omega;
-
-        //Chassis.Set_Target_Velocity_X(tmp_chassis_velocity_x);
-        //Chassis.Set_Target_Velocity_Y(tmp_chassis_velocity_y);
-        //Chassis.Set_Target_Omega(tmp_chassis_omega);
     // ── 完整速度规划链 ────────────────────────────────────────────────
     //
     //  摇杆给的是【云台坐标系】下的速度意图（操作员视角：前 = 云台枪口方向），
@@ -275,9 +188,8 @@ void Class_Robot::Chassis_Control()
     //    ④ 云台系规划结果 -> 底盘系（乘旋转矩阵）
     //    ⑤ 角速度斜坡（底盘自转）
     //
-    //  ④ 用的角度是 yaw - omega * T，不是裸 yaw：陀螺仪采样有延迟，
-    //  减掉 omega*T 相当于把角度往前推一个采样周期，补偿小陀螺时的相位滞后。
-    //  T 取 AHRS_Chassis_Omega_Feedforward（ita_robot.h，0.07 s）。
+    //  ④ 用枪口相对车头角 + 实测陀螺角速度×提前时间做采样延迟补偿，
+    //    提前时间 T 取 AHRS_Chassis_Omega_Feedforward（ita_robot.h，0.07 s）。
 
     // ① 云台系目标：左摇杆 Y = 前后，X = 左右
     // 左摇杆前推时 DR16 的 Left_Y 是负值（手柄 Y 轴向上为负），
@@ -325,8 +237,7 @@ void Class_Robot::Chassis_Control()
     const float plan_vy_g = Slope_Speed_Y.Get_Out();
 
     // ④ 云台系规划 -> 底盘系，角度带采样延迟前馈
-    //    Posture.Get_Chassis_Omega() 恒为 0（Posture 从未 Init），
-    //    改用板载 BMI088 的实测角速度。
+    //    用板载 BMI088 的实测角速度，不用过时的 Posture.Get_Chassis_Omega()。
     const float chassis_omega_now = Chassis.Get_Now_AHRS_Omega();
     // 采样延迟补偿：把角度往前推一个采样周期。
     // yaw_now 是逆时针为正；Chassis.Get_Now_AHRS_Omega() 按执行器正方向返回顺时针为正。
