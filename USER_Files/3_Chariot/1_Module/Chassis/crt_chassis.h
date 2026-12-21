@@ -71,6 +71,10 @@ public:
     // 输出为该轮轮端力矩指令 N·m, Dynamics 再除以力矩常数得到电流。
     Class_PID PID_Wheel[4];
 
+    // 偏航角外环: 目标为期望航向连续角, 反馈为 BMI088 融合偏航角连续展开值;
+    // 输出 rad/s 角速度修正, 与手柄角速度前馈相加后交给逆解与四轮内环。
+    Class_PID PID_YawAngle;
+
     // 底盘陀螺仪
     Class_AHRS_BMI088 *AHRS_Chassis;
 
@@ -86,6 +90,12 @@ public:
     inline float Get_Now_Velocity_Y();
 
     inline float Get_Now_AHRS_Omega();
+
+    // 连续展开的陀螺偏航角, rad（执行器正方向为正, 上电后从初始读数开始累加, 过±π不跳变）。
+    inline float Get_Gyro_Yaw_Angle();
+
+    // 上面的陀螺偏航角是否有效（AHRS 已就绪并至少采到一帧）。
+    inline bool Is_Gyro_Yaw_Angle_Valid();
 
     inline float Get_Angle_Pitch();
 
@@ -129,25 +139,25 @@ protected:
     // 轮组半径
     const float Wheel_Radius = Params::chassis_wheel_radius;
     // 轮距中心长度
-    const float Wheel_To_Core_Distance[4] = {Params::chassis_wheel_to_core_distance_0,
-                                             Params::chassis_wheel_to_core_distance_1,
-                                             Params::chassis_wheel_to_core_distance_2,
-                                             Params::chassis_wheel_to_core_distance_3};
+    const float Wheel_To_Core_Distance[4] = {Params::chassis_wheel_to_core_distance[0],
+                                             Params::chassis_wheel_to_core_distance[1],
+                                             Params::chassis_wheel_to_core_distance[2],
+                                             Params::chassis_wheel_to_core_distance[3]};
     // 轮心位置角 (实车坐标: +X 车右, +Y 车头; 从 +X 向 +Y 逆时针为正)
-    // 参数在 params.yaml: chassis.wheel_position_angle_0..3, 下标即 wheel[i]
+    // 参数在 params.yaml: chassis.wheel_position_angle[0..3], 下标即 wheel[i]
     const float Wheel_Position_Angle[4] = {
-        Params::chassis_wheel_position_angle_0,   // wheel[0] 0x203 右后 315°
-        Params::chassis_wheel_position_angle_1,   // wheel[1] 0x204 左后 225°
-        Params::chassis_wheel_position_angle_2,   // wheel[2] 0x201 左前 135°
-        Params::chassis_wheel_position_angle_3};  // wheel[3] 0x202 右前 45°
+        Params::chassis_wheel_position_angle[0],   // wheel[0] 0x203 右后 315°
+        Params::chassis_wheel_position_angle[1],   // wheel[1] 0x204 左后 225°
+        Params::chassis_wheel_position_angle[2],   // wheel[2] 0x201 左前 135°
+        Params::chassis_wheel_position_angle[3]};  // wheel[3] 0x202 右前 45°
 
-    // 电机原始正转时的有效推力方向角, rad（params.yaml: chassis.wheel_azimuth_0..3）
+    // 电机原始正转时的有效推力方向角, rad（params.yaml: chassis.wheel_azimuth[0..3]）
     // 左后、左前已把原 Wheel_Direction 的 -1 折算成 +180°
     const float Wheel_Azimuth[4] = {
-        Params::chassis_wheel_azimuth_0,   // wheel[0] 0x203 右后 A: 45°
-        Params::chassis_wheel_azimuth_1,   // wheel[1] 0x204 左后 B: 315° (物理前进135°+180°)
-        Params::chassis_wheel_azimuth_2,   // wheel[2] 0x201 左前 A: 225° (物理前进45°+180°)
-        Params::chassis_wheel_azimuth_3};  // wheel[3] 0x202 右前 B: 135°
+        Params::chassis_wheel_azimuth[0],   // wheel[0] 0x203 右后 A: 45°
+        Params::chassis_wheel_azimuth[1],   // wheel[1] 0x204 左后 B: 315° (物理前进135°+180°)
+        Params::chassis_wheel_azimuth[2],   // wheel[2] 0x201 左前 A: 225° (物理前进45°+180°)
+        Params::chassis_wheel_azimuth[3]};  // wheel[3] 0x202 右前 B: 135°
 
     // 重心高度
     const float Center_Height = Params::chassis_center_height;
@@ -164,10 +174,10 @@ protected:
     int32_t Wheel_PID_Sign[4] = {0, 0, 0, 0};
     // 进入零指令刹停前最后一拍是不是纯平移: 平移和旋转的刹停强度分开调。
     bool Stop_Brake_Use_Translation = false;
-    float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance_0,
-                                                 Params::chassis_dynamic_resistance_1,
-                                                 Params::chassis_dynamic_resistance_2,
-                                                 Params::chassis_dynamic_resistance_3};
+    float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance[0],
+                                                 Params::chassis_dynamic_resistance[1],
+                                                 Params::chassis_dynamic_resistance[2],
+                                                 Params::chassis_dynamic_resistance[3]};
     // 轮向电机摩擦阻力连续化的角速度阈值（params.yaml: chassis.wheel_resistance_omega_threshold）
     float Wheel_Resistance_Omega_Threshold = Params::chassis_wheel_resistance_omega_threshold;
     // 读变量
@@ -214,6 +224,18 @@ protected:
     float Target_Velocity_Y_Smooth = 0.0f;
     float Target_Omega_Smooth = 0.0f;
 
+    // 陀螺偏航角连续展开值, rad。Angle_Yaw 每圈在 ±π 跳变, 这里按每拍增量展开。
+    float Gyro_Yaw_Angle = 0.0f;
+    float Gyro_Yaw_Raw_Prev = 0.0f;
+    bool Gyro_Yaw_Angle_Valid = false;
+    // 手柄角速度指令积分得到的目标航向角, rad（连续, 可超过 ±π）。
+    float Target_Gyro_Yaw_Angle = 0.0f;
+    bool Yaw_Angle_Hold_Ready = false;
+    // 上一拍旋转指令方向 -1/0/+1; 正反转切换时丢掉旧方向的角度超前量。
+    int32_t Prev_Yaw_Command_Direction = 0;
+    // 角速度前馈 + 偏航角外环修正后的最终期望角速度, rad/s; 逆解使用它。
+    float Effective_Target_Omega = 0.0f;
+
     // 内部函数
 
     void Self_Resolution();
@@ -225,6 +247,8 @@ protected:
     void Output_To_Motor();
     
     void Velocity_Ramp_Update();
+
+    void Yaw_Angle_Loop_Update();
 
     void _Power_Limit_Control();
 
@@ -280,6 +304,16 @@ inline float Class_Chassis::Get_Now_AHRS_Omega()
         return 0.0f;   // 陀螺仪未就绪: 没有可信角速度, 不给旧值/伪造值
     }
     return (-AHRS_Chassis->Get_Omega_Z());
+}
+
+inline float Class_Chassis::Get_Gyro_Yaw_Angle()
+{
+    return (Gyro_Yaw_Angle);
+}
+
+inline bool Class_Chassis::Is_Gyro_Yaw_Angle_Valid()
+{
+    return Gyro_Yaw_Angle_Valid;
 }
 
 /**

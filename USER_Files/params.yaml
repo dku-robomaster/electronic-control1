@@ -1,8 +1,8 @@
 # Infantry_v1 整车可调参数
 #
 # 改这里，重新编译就生效。USER_Files/params_generated.h 由 gen_params.py 生成，别手改。
-# 数值支持简单表达式，比长小数直观：4.0f * PI / 3.0f、3591.0f / 187.0f、sin45、cos30、tan22.5。
-# PI 是圆周率；sin45 等三角函数简写里是角度(度)。支持 + - * / ** 和括号。
+# 数值支持简单表达式：4.0f * PI / 3.0f、3591.0f / 187.0f、30deg/30°/30度、sin45、cos30。
+# PI 是圆周率；角度常量带 deg/°/度 自动转弧度；sin45 的45也是度。支持 + - * / ** 和括号。
 # 生成的 C++ 名字 = 段名 + '_' + 键名：
 #   chassis.pid_velocity_x_kp  对应  Params::chassis_pid_velocity_x_kp
 # 每条注释写清楚"这段在干什么"和单位。
@@ -49,32 +49,50 @@ chassis:
   torque_constant: 0.3
   # 四轮独立轮速 PID 比例增益, N·m/(rad/s); 每轮目标=逆解轮速, 反馈=该轮编码器实测。
   # PID 输出轮端力矩 N·m, Dynamics 再除以 torque_constant 得电流 A。
-  wheel_pid_kp: 0.15
+  # 以下四轮列表统一顺序: [0]右后, [1]左后, [2]左前, [3]右前。
+  wheel_pid_kp: [0.15, 0.15, 0.15, 0.15]             # 四轮轮速 PID 比例增益, N·m/(rad/s); 顺序=右后/左后/左前/右前
   # 积分增益, N·m/(rad/s·s); 消除单个轮子的稳态速度误差
-  wheel_pid_ki: 0.12
+  wheel_pid_ki: [0.12, 0.12, 0.12, 0.12]             # 四轮轮速 PID 积分增益, N·m/(rad/s·s); 顺序=右后/左后/左前/右前
   # 微分增益, N·m/(rad/s²); 轮速噪声大, 先不用 D
-  wheel_pid_kd: 0.0
+  wheel_pid_kd: [0.0, 0.0, 0.0, 0.0]                 # 四轮轮速 PID 微分增益, N·m/(rad/s²); 顺序=右后/左后/左前/右前
   # 目标变化前馈增益, N·m/(rad/s); 先不用
-  wheel_pid_feedforward: 0.0
+  wheel_pid_feedforward: [0.0, 0.0, 0.0, 0.0]        # 四轮轮速 PID 目标变化前馈增益; 顺序=右后/左后/左前/右前
   # 单轮 PID 积分项输出上限, N·m（对应 3 A）
-  wheel_pid_i_out_max: 0.9
+  wheel_pid_i_out_max: [0.9, 0.9, 0.9, 0.9]          # 四轮轮速 PID 积分项输出上限, N·m; 顺序=右后/左后/左前/右前
   # 单轮 PID 总输出上限, N·m（对应 20 A 电机电流上限）
-  wheel_pid_out_max: 6.0
+  wheel_pid_out_max: [6.0, 6.0, 6.0, 6.0]            # 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
   # 单轮 PID 计算周期, s
-  wheel_pid_d_t: 0.002
+  wheel_pid_d_t: [0.002, 0.002, 0.002, 0.002]        # 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
   # 单轮 PID 误差死区, rad/s（0 = 不设误差死区, 由外层零目标死区接管）
-  wheel_pid_dead_zone: 0.0
+  wheel_pid_dead_zone: [0.0, 0.0, 0.0, 0.0]          # 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
   # 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
-  wheel_pid_anti_windup: true
+  wheel_pid_anti_windup: [true, true, true, true]     # 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
+  # 偏航角外环: 目标=手柄角速度指令积分得到的连续航向角, 反馈=BMI088 融合偏航角连续展开值。
+  # 输出 rad/s 的偏航角速度修正, 与手柄角速度前馈相加后送给逆解。纯平移时目标角不变, 起定向保持作用。
+  # 比例增益, (rad/s)/rad = 1/s
+  yaw_angle_kp: 1.5
+  # 积分增益, (rad/s)/(rad·s) = 1/s²
+  yaw_angle_ki: 0.15
+  # 微分增益, s; 陀螺融合角有噪声, 先不用
+  yaw_angle_kd: 0.0
+  # 前馈增益, 先不用（期望角速度已直接作为前馈）
+  yaw_angle_feedforward: 0.0
+  # 积分项输出上限, rad/s
+  yaw_angle_i_out_max: 0.20
+  # 角度环总速度修正上限, rad/s
+  yaw_angle_out_max: 0.80
+  # 角度目标最多允许领先/落后实际陀螺航向多少, rad; 防高速旋转达不到时目标角无限跑远
+  yaw_angle_max_lead: 0.20
+  # 角度环计算周期, s
+  yaw_angle_d_t: 0.002
+  # 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
+  yaw_angle_anti_windup: true
   # 轮向电机减速比
   gearbox_rate: 3591.0f / 187.0f
   # 轮组半径, m
   wheel_radius: 0.076
-  # 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
-  wheel_to_core_distance_0: 0.2758
-  wheel_to_core_distance_1: 0.2758      # 左后轮到中心的距离, m
-  wheel_to_core_distance_2: 0.2758      # 左前轮到中心的距离, m
-  wheel_to_core_distance_3: 0.2758      # 右前轮到中心的距离, m
+  # 四轮轮心到底盘中心的距离列表, m; 顺序 wheel[0..3]=右后/左后/左前/右前
+  wheel_to_core_distance: [0.350, 0.350, 0.350, 0.350]
   # 底盘重心高度, m（几何量, 不是轮心高度）
   center_height: 0.15
   # ── 底盘斜坡重力前馈 ──
@@ -95,18 +113,14 @@ chassis:
   # 轮心位置角, rad。坐标系: +X 车右, +Y 车头, +Z 朝上; 从 +X 向 +Y 逆时针为正。
   # 实车位置, 俯视车头朝上: 右前 +X+Y, 左前 -X+Y, 左后 -X-Y, 右后 +X-Y。
   # wheel[0] 右后315°(7π/4), wheel[1] 左后225°(5π/4), wheel[2] 左前135°(3π/4), wheel[3] 右前45°(π/4)
-  wheel_position_angle_0: 7.0f * PI / 4.0f
-  wheel_position_angle_1: 5.0f * PI / 4.0f  # 左后轮位置角 225°, rad
-  wheel_position_angle_2: 3.0f * PI / 4.0f  # 左前轮位置角 135°, rad
-  wheel_position_angle_3: PI / 4.0f          # 右前轮位置角 45°, rad
+  # 四轮位置角列表, rad; 顺序 wheel[0..3]=右后/左后/左前/右前
+  wheel_position_angle: [7.0f * PI / 4.0f, 5.0f * PI / 4.0f, 3.0f * PI / 4.0f, PI / 4.0f]  # 四轮位置角, rad; 顺序=右后/左后/左前/右前
   # 有效滚动/推力方向角（针对电机原始正转/反馈正方向）, rad, 同一坐标系。
   # 轮型: 右后/左前是 A 轮, 左后/右前是 B 轮。物理前进推力: A 指向右前45°, B 指向左前135°。
   # Wheel_Direction 已删除: 原左侧电机(左后、左前)的 -1 极性折进角度(+180°), 所以：
   # wheel[0] 右后 A: 45°; wheel[1] 左后 B: 315°; wheel[2] 左前 A: 225°; wheel[3] 右前 B: 135°
-  wheel_azimuth_0: PI / 4.0f
-  wheel_azimuth_1: 7.0f * PI / 4.0f  # 左后轮原始正转方向 315°, rad
-  wheel_azimuth_2: 5.0f * PI / 4.0f  # 左前轮原始正转方向 225°, rad
-  wheel_azimuth_3: 3.0f * PI / 4.0f  # 右前轮原始正转方向 135°, rad
+  # 四轮电机原始正转的推力方向角列表, rad; 顺序 wheel[0..3]=右后/左后/左前/右前
+  wheel_azimuth: [PI / 4.0f, 7.0f * PI / 4.0f, 5.0f * PI / 4.0f, 3.0f * PI / 4.0f]  # 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
   # 四轮都低于它就判定车没动, rad/s
   stop_omega_deadband: 6.0
   # 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
@@ -119,15 +133,17 @@ chassis:
   # 纯平移零指令刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
   stop_brake_translation_gain: 0.13
   stop_brake_translation_current_max: 2.5  # 纯平移刹停电流上限, A
+  # 底盘内部速度斜坡: 每2ms线速度最多变化量, m/s; 0.035/0.002=17.5 m/s², 加减速共用。
+  ramp_step_lin: 0.035
+  # 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
+  ramp_step_ang: 0.08
   # 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
   # 2026-12-18 架空日志 telemetry_20261218_221314.csv:
   #   同样目标下右前 RF、左后 LB 一直转得更快, 对角 A 轮左前(2)、右后(0) 始终最慢,
   #   松手后 RF/LB 也最后停, 残留速度把车往前左/后右带。先给慢的这对 A 轮(2、0)各补 0.10 A
   #   顺目标转速方向的驱动电流, 快的右前(3)和左后(1)不补。只是临时试验值, 不是标定值。
-  dynamic_resistance_0: 0.10
-  dynamic_resistance_1: 0.0   # 左后轮动摩擦前馈电流, A
-  dynamic_resistance_2: 0.10  # 左前轮动摩擦前馈电流, A
-  dynamic_resistance_3: 0.0   # 右前轮动摩擦前馈电流, A
+  # 四轮动摩擦前馈电流列表, A; 顺序 wheel[0..3]=右后/左后/左前/右前
+  dynamic_resistance: [0.10, 0.0, 0.10, 0.0]
 # ──────────────────────────────────────────────────────────────────
 # 云台
 # 键名对应 gimbal_test_config.h 里的 GIMBAL_TEST_* 宏。
@@ -159,14 +175,14 @@ gimbal:
   pitch_speed_lsq_window_ticks: 24
   # pitch 角度测量的带限时间常数, s
   pitch_angle_fb_filter_tau: 0.015
-  # pitch 软件限位下限, rad
-  pitch_min_angle: -0.12
-  # pitch 软件限位上限, rad
-  pitch_max_angle: 2.05
-  # pitch 操作窗口下限, rad（真实水平 -30°）
-  pitch_op_min_angle: 0.673
-  # pitch 操作窗口上限, rad（真实水平 +30°）
-  pitch_op_max_angle: 1.721
+  # pitch 机械保护下限, rad（相对底盘水平, 水平=0, 抬头为正；约低头75.5°）
+  pitch_min_angle: -1.317
+  # pitch 机械保护上限, rad（相对底盘水平, 抬头为正；约抬头48.9°）
+  pitch_max_angle: 0.853
+  # pitch 操作窗口下限, rad; 直接写 -30deg 即相对底盘水平 -30°
+  pitch_op_min_angle: -30deg
+  # pitch 操作窗口上限, rad; 直接写 30deg 即相对底盘水平 +30°
+  pitch_op_max_angle: 30deg
   # 回正触发的迟滞带, rad
   pitch_recover_margin: 0.15
   # pitch 限位的越界余量, rad
@@ -175,10 +191,8 @@ gimbal:
   pitch_limit_decel: 13.0
   # 限位前馈的斜率, rad/s per rad
   pitch_limit_ff_gain: 8.0
-  # pitch 软件角零点偏置, rad
-  pitch_zero_offset: 0.0
-  # 上电/回正的目标角, rad（真实水平）
-  pitch_home_angle: 1.2
+  # 上电/回正的目标 pitch 角, rad（水平0 + 0.003静差补偿）
+  pitch_home_angle: 0.003
   # 回正到位死区, rad
   pitch_home_band: 0.05
   # 回正速度, rad/s
@@ -250,8 +264,8 @@ gimbal:
   pitch_gravity_ff_max: 0.6
   # pitch 重力补偿符号, +1 / -1
   pitch_gravity_ff_sign: -1.0
-  # pitch 重力模型零点偏置, rad
-  pitch_gravity_ff_angle_offset: 0.8701
+  # pitch 重力模型 sin(俯仰角+偏置) 的相位偏置, rad（已按水平0坐标折算）
+  pitch_gravity_ff_angle_offset: 2.0671
   # yaw 前馈底值, A
   yaw_speed_ff_base: 0.05
   # yaw 前馈斜率, A/(rad/s)
@@ -284,8 +298,6 @@ gimbal:
   zero_brake_max_omega: 0.85
   # 真实水平处的单圈绝对角, rad
   pitch_abs_home_raw: 0.0023009711
-  # 真实水平对应的软件角, rad
-  pitch_level_software: 1.197
   # yaw 摇杆给出的最大角速度, rad/s
   yaw_max_omega: 3.5
   # pitch 摇杆给出的最大角速度, rad/s

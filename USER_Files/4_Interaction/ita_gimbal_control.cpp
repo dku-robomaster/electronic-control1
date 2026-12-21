@@ -14,9 +14,6 @@
 // 反向补偿（底盘偏航前馈）的武装状态。遥测 gyroArm 列直接打这个,
 volatile uint8_t Gimbal_Gyro_Compensation_Armed = 0U;
 
-// X 键短按 toggle 的状态。
-volatile uint8_t Gimbal_Gyro_Compensation_Toggle = 0U;
-
 // yaw 控制模式（A 键 toggle）：1 = 速控，0 = 位控。上电默认速控。
 volatile uint8_t Gimbal_Yaw_Speed_Mode = 1U;
 
@@ -138,24 +135,6 @@ void Class_Robot::Gimbal_Control()
     const bool mode_key_now = (mode_key_state == DR16_Key_Status_TRIG_FREE_PRESSED) ||
                               (mode_key_state == DR16_Key_Status_PRESSED);
 
-    // X 键 toggle: 反向补偿的开/关（短按一下就切）。
-    static bool gyro_x_previous_pressed = false;
-    static bool gyro_x_release_seen = false;
-    const uint8_t gyro_x_key = DR16.Get_Pad_Button_X();
-    const bool gyro_x_pressed = (gyro_x_key == DR16_Key_Status_TRIG_FREE_PRESSED) ||
-                                (gyro_x_key == DR16_Key_Status_PRESSED);
-    if (!gyro_x_pressed)
-    {
-        gyro_x_release_seen = true;
-    }
-    else if (!gyro_x_previous_pressed && gyro_x_release_seen)
-    {
-        Gimbal_Gyro_Compensation_Toggle = (Gimbal_Gyro_Compensation_Toggle == 0U) ? 1U : 0U;
-        // 角度误差积分由 Posture 在关闭期间清零。
-        gyro_x_release_seen = false;
-    }
-    gyro_x_previous_pressed = gyro_x_pressed;
-
     // 摇杆读取、死区、陀螺补偿、斜坡 —— 都要算。
     const bool input_ok = (DR16.Get_Status() == DR16_Status_ENABLE);
     // 两台电机的在线状态分开看：掉一台不能连坐另一台。
@@ -214,9 +193,9 @@ void Class_Robot::Gimbal_Control()
     // 速率前馈最多再顶这么久，超时就交给位置环。
     static uint16_t s_pitch_home_ff_ticks = 0U;
 
-    // pitch 零点基准没锁存前，软件角没有物理意义：
+    // pitch 水平零位没校准前，俯仰角没有物理意义：
     // 持久目标角不初始化、归位斜坡不启动、目标角锁在当前角。
-    // 这样基准锁上的那一拍软件角怎么跳，位置误差都是 0。
+    // 这样基准锁上的那一拍俯仰角怎么跳，位置误差都是 0。
     const bool pitch_level_ready = (Gimbal.Get_Pitch_Level_Ready() != 0U);
     if (!pitch_level_ready)
     {
@@ -281,9 +260,6 @@ void Class_Robot::Gimbal_Control()
         ramped_yaw_omega = 0.0f;
         ramped_pitch_omega = 0.0f;
 
-        Gimbal_Gyro_Compensation_Toggle = 0U;
-        gyro_x_release_seen = false;
-        gyro_x_previous_pressed = false;
         s_pitch_home_key_previous = false;
         s_pitch_home_key_release_seen = false;
         Gimbal_Gyro_Compensation_Armed = 0U;
@@ -397,13 +373,8 @@ void Class_Robot::Gimbal_Control()
 
 #if POSTURE_GYRO_COMPENSATION_ENABLE
     // 反向补偿交给 Posture 算：它拿底盘 Z 角速度与世界系误差积分，
-    // 输出一个和底盘自转对抗的 yaw 角速度增量。
-    // 小陀螺与 B 键底盘对准期间必须强制打开，否则云台跟着底盘转，
-    // 枪口系平动与底盘对准都无从谈起。
-    const bool gyro_comp_needed =
-        (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE) ||
-        Chassis_Align_Mode_Status;
-    Posture.Set_Enabled((Gimbal_Gyro_Compensation_Toggle != 0U || gyro_comp_needed) ? 1U : 0U);
+    // 输出一个和底盘自转对抗的 yaw 角速度增量。默认常开，没有操作开关。
+    Posture.Set_Enabled(1U);
     Posture.TIM_1ms_Calculate_PeriodElapsedCallback(ramped_yaw_omega,
                                                      s_yaw_home_ff_rate,
                                                      has_target,
@@ -476,7 +447,7 @@ void Class_Robot::Gimbal_Control()
         // 归位整段：高增益位置环 + 关掉反向制动。
         s_pitch_home_seq = true;
         s_pitch_home_seq_ticks = 0U;
-        // 底盘去对准云台：云台保持世界系朝向（反向补偿在 B 期间强制打开），
+        // 底盘去对准云台：云台反向补偿常开，保持世界系朝向，
         // 底盘在 Chassis_Control 里按最近的转向把车头转到枪口方向。
         if (yaw_heading_ready)
         {
@@ -514,7 +485,7 @@ void Class_Robot::Gimbal_Control()
 
     // pitch 的目标角：一种控制律、两种模式完全一致
     {
-        // 归位斜坡这一拍的目标角速率（软件角域，正 = 抬头）。
+        // 归位斜坡这一拍的目标角速率（实际俯仰角域，正 = 抬头）。
         // 位置环是纯 P：跟匀速斜坡之间差一个 v/Kp 的稳态滞后，
         // 斜坡末尾会剩一段位置误差顶着转子慢慢磨。速率当前馈进去就没有。
         float pitch_home_ff = 0.0f;

@@ -137,15 +137,6 @@ public:
     // 裁判系统对底盘功率控制PID
     Class_PID PID_Referee_Chassis_Power;
 
-    // 斜坡函数底盘速度x
-    Class_Slope Slope_Speed_X;
-
-    // 斜坡函数底盘速度y
-    Class_Slope Slope_Speed_Y;
-
-    // 斜坡函数底盘角速度
-    Class_Slope Slope_Omega;
-
     // 遥控器
     Class_DR16 DR16;
 

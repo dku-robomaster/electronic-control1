@@ -49,18 +49,30 @@ void Class_Chassis::Init()
     // 四轮独立轮速 PID: 目标来自运动学逆解, 反馈是该轮编码器实测转速, 输出轮端力矩 N·m。
     for (int i = 0; i < 4; i++)
     {
-        PID_Wheel[i].Init(Params::chassis_wheel_pid_kp,
-                          Params::chassis_wheel_pid_ki,
-                          Params::chassis_wheel_pid_kd,
-                          Params::chassis_wheel_pid_feedforward,
-                          Params::chassis_wheel_pid_i_out_max,
-                          Params::chassis_wheel_pid_out_max,
-                          Params::chassis_wheel_pid_d_t,
-                          Params::chassis_wheel_pid_dead_zone,
+        PID_Wheel[i].Init(Params::chassis_wheel_pid_kp[i],
+                          Params::chassis_wheel_pid_ki[i],
+                          Params::chassis_wheel_pid_kd[i],
+                          Params::chassis_wheel_pid_feedforward[i],
+                          Params::chassis_wheel_pid_i_out_max[i],
+                          Params::chassis_wheel_pid_out_max[i],
+                          Params::chassis_wheel_pid_d_t[i],
+                          Params::chassis_wheel_pid_dead_zone[i],
                           0.0f, 0.0f, 0.0f,
                           PID_D_First_DISABLE,
-                          Params::chassis_wheel_pid_anti_windup);
+                          Params::chassis_wheel_pid_anti_windup[i]);
     }
+
+    // 偏航角外环: 角度误差 rad -> 角速度修正 rad/s。
+    PID_YawAngle.Init(Params::chassis_yaw_angle_kp,
+                      Params::chassis_yaw_angle_ki,
+                      Params::chassis_yaw_angle_kd,
+                      Params::chassis_yaw_angle_feedforward,
+                      Params::chassis_yaw_angle_i_out_max,
+                      Params::chassis_yaw_angle_out_max,
+                      Params::chassis_yaw_angle_d_t,
+                      0.0f, 0.0f, 0.0f, 0.0f,
+                      PID_D_First_DISABLE,
+                      Params::chassis_yaw_angle_anti_windup);
 
     // 轮向电机初始化 (C620 × 4, 麦轮无需舵向电机)
     // 减速比在 params.yaml 的 chassis.gearbox_rate —— 换减速箱只改那里
@@ -112,6 +124,8 @@ void Class_Chassis::TIM_2ms_Resolution_PeriodElapsedCallback()
 void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
 {  
     Velocity_Ramp_Update();
+
+    Yaw_Angle_Loop_Update();
 
     Kinematics_Inverse_Resolution();
 
@@ -182,6 +196,103 @@ void Class_Chassis::Self_Resolution()
 }
 
 /**
+ * @brief 偏航角外环: 陀螺角度反馈, 输出角速度修正; 与角速度前馈合成最终期望角速度
+ *
+ */
+void Class_Chassis::Yaw_Angle_Loop_Update()
+{
+    const bool gyro_ok = (AHRS_Chassis != nullptr) &&
+                         (AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE);
+    if (!gyro_ok)
+    {
+        Gyro_Yaw_Angle_Valid = false;
+        Yaw_Angle_Hold_Ready = false;
+        Prev_Yaw_Command_Direction = 0;
+        Effective_Target_Omega = Target_Omega_Smooth;  // 没陀螺角度时退化为原来的速度模式
+        PID_YawAngle.Set_Target(0.0f);
+        PID_YawAngle.Set_Now(0.0f);
+        PID_YawAngle.Set_Integral_Error(0.0f);
+        PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
+        return;
+    }
+
+    // BMI088 的 Angle_Yaw 是 ±π 的融合角, 且其正方向与执行器正角速度相反。
+    // 先取反到执行器同向, 再按相邻拍增量展开成连续角, 跨 ±π 时不会跳成几千度误差。
+    const float raw_yaw = -AHRS_Chassis->Get_Angle_Yaw();
+    if (!Gyro_Yaw_Angle_Valid)
+    {
+        Gyro_Yaw_Raw_Prev = raw_yaw;
+        Gyro_Yaw_Angle = raw_yaw;
+        Gyro_Yaw_Angle_Valid = true;
+    }
+    else
+    {
+        float delta = raw_yaw - Gyro_Yaw_Raw_Prev;
+        while (delta > PI)  delta -= 2.0f * PI;
+        while (delta < -PI) delta += 2.0f * PI;
+        Gyro_Yaw_Angle += delta;
+        Gyro_Yaw_Raw_Prev = raw_yaw;
+    }
+
+    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
+    const bool dead_zone = !disabled &&
+        fabsf(Target_Velocity_X_Smooth) < 0.01f &&
+        fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
+        fabsf(Target_Omega_Smooth)    < 0.01f;
+    if (disabled || dead_zone)
+    {
+        Yaw_Angle_Hold_Ready = false;
+        Prev_Yaw_Command_Direction = 0;
+        Effective_Target_Omega = 0.0f;
+        PID_YawAngle.Set_Target(0.0f);
+        PID_YawAngle.Set_Now(0.0f);
+        PID_YawAngle.Set_Integral_Error(0.0f);
+        PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
+        return;
+    }
+
+    const float omega_ff = Target_Omega_Smooth;
+    if (!Yaw_Angle_Hold_Ready)
+    {
+        // 使能/重新起步: 目标角从当前实际航向开始, 第一拍修正为 0。
+        Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle;
+        Yaw_Angle_Hold_Ready = true;
+        Prev_Yaw_Command_Direction = 0;
+        PID_YawAngle.Set_Integral_Error(0.0f);
+    }
+    else
+    {
+        int32_t dir = 0;
+        if (omega_ff > 0.05f) dir = 1;
+        else if (omega_ff < -0.05f) dir = -1;
+        // 正转直接给反转: 旧方向留下的超前角立刻作废, 从当前实际航向重新起算。
+        if (dir != 0 && Prev_Yaw_Command_Direction != 0 && dir != Prev_Yaw_Command_Direction)
+        {
+            Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle;
+            PID_YawAngle.Set_Integral_Error(0.0f);
+        }
+        if (dir != 0) Prev_Yaw_Command_Direction = dir;
+        // 手柄角度指令 = 期望角速度积分。目标连续累加, 不受 ±π 限制。
+        Target_Gyro_Yaw_Angle += omega_ff * Params::chassis_yaw_angle_d_t;
+    }
+
+    // 防参考角累积失控: 高速旋转实际跟不上时, 目标最多领先实际 max_lead;
+    // 松杆后目标不会留在几百弧度之外, 不会一直追旧目标。
+    const float max_lead = Params::chassis_yaw_angle_max_lead;
+    if (Target_Gyro_Yaw_Angle > Gyro_Yaw_Angle + max_lead)
+        Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle + max_lead;
+    else if (Target_Gyro_Yaw_Angle < Gyro_Yaw_Angle - max_lead)
+        Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle - max_lead;
+
+    PID_YawAngle.Set_Target(Target_Gyro_Yaw_Angle);
+    PID_YawAngle.Set_Now(Gyro_Yaw_Angle);
+    PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
+    float omega_trim = PID_YawAngle.Get_Out();
+    if (isnan(omega_trim)) omega_trim = 0.0f;
+    Effective_Target_Omega = omega_ff + omega_trim;
+}
+
+/**
  * @brief 运动学逆解算 (麦轮: 反解到每个轮子的"沿推力方向"的线速度)
  *
  */
@@ -190,8 +301,8 @@ void Class_Chassis::Kinematics_Inverse_Resolution()
     for (int i = 0; i < 4; i++)
     {
         // 轮心速度（由平动+转动合成）
-        float vx_c = Target_Velocity_X_Smooth - Target_Omega_Smooth * Wheel_To_Core_Distance[i] * arm_sin_f32(Wheel_Position_Angle[i]);
-        float vy_c = Target_Velocity_Y_Smooth + Target_Omega_Smooth * Wheel_To_Core_Distance[i] * arm_cos_f32(Wheel_Position_Angle[i]);
+        float vx_c = Target_Velocity_X_Smooth - Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_sin_f32(Wheel_Position_Angle[i]);
+        float vy_c = Target_Velocity_Y_Smooth + Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_cos_f32(Wheel_Position_Angle[i]);
         
         // 沿推力方向投影
         float v_linear = vx_c * arm_cos_f32(Wheel_Azimuth[i]) + vy_c * arm_sin_f32(Wheel_Azimuth[i]);
@@ -227,9 +338,6 @@ void Class_Chassis::Output_To_Dynamics()
         return;
     }
 
-    // 只有四轮轮速 PID, 没有整车外环:
-    // Target_Wheel_Omega[i] 已经是期望车体速度/角速度经逆解得到的该轮最终目标转速。
-    // 反馈直接是该轮编码器实测转速; PID 输出轮端力矩指令 N·m。
     for (int i = 0; i < 4; i++)
     {
         const float target_omega = Target_Wheel_Omega[i];
@@ -455,19 +563,42 @@ float Class_Chassis::__Wheel_Power_Limit_Control(float wheel_available_power, fl
 
 void Class_Chassis::Velocity_Ramp_Update()
 {
-    // 目标已由交互层的 Slope_Speed_X/Y、Slope_Omega 做过斜坡, 这里不再做第二层斜率限制。
-    // 只负责失能清零, 以及把极小残留目标归零, 让后面干净地进入主动刹停死区。
-    if (Chassis_Control_Type == Chassis_Control_Type_DISABLE)
+    // 底盘目标速度的唯一一层斜坡: 交互层 Set_Target_* 给原始目标, 这里每2ms限制变化量。
+    // 平滑输出 Target_*_Smooth 才给逆解、轮速 PID 和偏航角外环使用。
+    static bool prev_disabled = true;
+    const bool now_disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
+    if (now_disabled)
     {
         Target_Velocity_X_Smooth = 0.0f;
         Target_Velocity_Y_Smooth = 0.0f;
         Target_Omega_Smooth      = 0.0f;
+        prev_disabled = true;
+        return;
+    }
+    if (prev_disabled)
+    {
+        // 刚从失能恢复: 平滑起点取当前实测, 避免拿0和实际速度之间的突变去冲击电机。
+        Target_Velocity_X_Smooth = Now_Velocity_X;
+        Target_Velocity_Y_Smooth = Now_Velocity_Y;
+        Target_Omega_Smooth      = 0.0f;
+        prev_disabled = false;
         return;
     }
 
-    Target_Velocity_X_Smooth = Target_Velocity_X;
-    Target_Velocity_Y_Smooth = Target_Velocity_Y;
-    Target_Omega_Smooth      = Target_Omega;
+    const float max_step_lin = Params::chassis_ramp_step_lin;
+    const float max_step_ang = Params::chassis_ramp_step_ang;
+    float dvx = Target_Velocity_X - Target_Velocity_X_Smooth;
+    float dvy = Target_Velocity_Y - Target_Velocity_Y_Smooth;
+    float dw  = Target_Omega - Target_Omega_Smooth;
+    if      (dvx >  max_step_lin) dvx =  max_step_lin;
+    else if (dvx < -max_step_lin) dvx = -max_step_lin;
+    if      (dvy >  max_step_lin) dvy =  max_step_lin;
+    else if (dvy < -max_step_lin) dvy = -max_step_lin;
+    if      (dw >  max_step_ang) dw =  max_step_ang;
+    else if (dw < -max_step_ang) dw = -max_step_ang;
+    Target_Velocity_X_Smooth += dvx;
+    Target_Velocity_Y_Smooth += dvy;
+    Target_Omega_Smooth      += dw;
 
     const float dead_zone = 0.005f;
     if (fabsf(Target_Velocity_X_Smooth) < dead_zone) Target_Velocity_X_Smooth = 0.0f;
