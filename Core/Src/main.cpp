@@ -333,8 +333,8 @@ int main(void)
               b.Motor_Friction_Right.Get_Now_Omega(),
               b.Get_Friction_Target_Omega_Left(),
               b.Get_Friction_Target_Omega_Right(),
-              b.Motor_Friction_Left.Get_Target_Current() * 1000.0f,
-              b.Motor_Friction_Right.Get_Target_Current() * 1000.0f,
+              b.Motor_Friction_Left.Get_Applied_Current() * 1000.0f,
+              b.Motor_Friction_Right.Get_Applied_Current() * 1000.0f,
               b.Motor_Friction_Left.Get_Now_Current() * 1000.0f,
               b.Motor_Friction_Right.Get_Now_Current() * 1000.0f,
               b.Get_Friction_Omega(),
@@ -347,6 +347,8 @@ int main(void)
               (float)b.Get_Jamming_Count(),
               0.0f,  // 16 stat
               1.0f,  // 17 bench 身份位
+              b.Motor_Driver.Get_Target_Current() * 1000.0f,  // 18 feedCmd 拨盘指令电流 mA
+              b.Motor_Driver.Get_Now_Current() * 1000.0f,     // 19 feedCur 拨盘反馈电流 mA
           };
           uint16_t stat = 0U;
           if (b.Motor_Driver.Get_Status() == Motor_DJI_Status_ENABLE) stat |= 1U;
@@ -356,11 +358,11 @@ int main(void)
           if (b.Motor_Friction_Left.ESC_Fault) stat |= 16U;
           if (b.Motor_Friction_Right.ESC_Fault) stat |= 32U;
           telemetry[16] = (float)stat;
-          static_assert(sizeof(telemetry) / sizeof(telemetry[0]) == 18U,
-                        "台架遥测 18 个通道");
-          static_assert(18U <= DR16_TELEMETRY_MAX_CHANNEL,
+          static_assert(sizeof(telemetry) / sizeof(telemetry[0]) == 20U,
+                        "台架遥测 20 个通道");
+          static_assert(20U <= DR16_TELEMETRY_MAX_CHANNEL,
                         "遥测道数不得超过 DR16_TELEMETRY_MAX_CHANNEL");
-          robot.DR16.Send_Telemetry(telemetry, 18);
+          robot.DR16.Send_Telemetry(telemetry, 20);
         }
       }
 #else
