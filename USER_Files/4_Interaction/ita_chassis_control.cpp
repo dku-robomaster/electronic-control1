@@ -16,6 +16,10 @@
 
 void Class_Robot::Chassis_Control()
 {
+    // 无 yaw 云台时用底盘自身陀螺：记录本次连续旋转开始时车头的世界航向角。
+    static float s_no_gimbal_spin_reference = 0.0f;
+    static bool s_no_gimbal_spin_reference_valid = false;
+
     // 根据裁判系统是否在线与可信决定功率
     float tmp_chassis_power_limit_max = 0.0f;
     if (Referee.Get_Status() == Referee_Status_DISABLE || Referee.Get_Referee_Trust_Status() == Referee_Data_Status_DISABLE)
@@ -96,12 +100,14 @@ void Class_Robot::Chassis_Control()
     {
         // 上电前 1ms: 啥都不干
         Chassis_Align_Mode_Status = false;
+        s_no_gimbal_spin_reference_valid = false;
         Chassis.Set_Chassis_Control_Type(Chassis_Control_Type_DISABLE);
         return;
     }
     if (DR16.Get_Status() == DR16_Status_DISABLE) //|| DR16.Get_Left_Switch() == DR16_Switch_Status_DOWN)
     {
         Chassis_Align_Mode_Status = false;
+        s_no_gimbal_spin_reference_valid = false;
         Chassis.Set_Chassis_Control_Type(Chassis_Control_Type_DISABLE);
         return;
     }
@@ -190,11 +196,40 @@ void Class_Robot::Chassis_Control()
     const float target_vx_g = -stick_y * tmp_chassis_velocity_max;
     const float target_vy_g = -stick_x * tmp_chassis_velocity_max;
 
-    // ② 枪口系原始目标 -> 底盘系原始目标, 补偿枪口相对角的采样延迟。
-    //    Get_Yaw_Heading_Angle(): 枪口相对车头, 顺时针为正; 取反成逆时针正的旋转角。
-    //    实测底盘角速度正方向(执行器域顺时针)会增大该逆时针角, 所以提前量用加号。
+    // ② 操纵向 -> 底盘系原始目标, 补偿参考方向相对车头的采样延迟。
+    //    有 yaw 云台且车头基准已建立: 操纵向 = 枪口相对世界/车头方向, 用编码器相对角。
+    //    无 yaw 云台或基准未建立: 操纵向以底盘车头为参考。
+    //      · 纯平移/未旋转: yaw_now=0, 车头前进就是正前, 不经过云台角。
+    //      · 小陀螺阶段: 进入旋转时记录当前车头陀螺航向作为固定参考, 整个旋转阶段
+    //        都用“当前陀螺航向-进入时航向”, 摇杆前方固定在开始旋转时的车头方向。
+    //    实测底盘角速度正方向与外推角同号, 所以提前量用加号。
     const float chassis_omega_now = Chassis.Get_Now_AHRS_Omega();
-    const float yaw_now = -Gimbal.Get_Yaw_Heading_Angle();
+    float yaw_now = 0.0f;
+    if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
+    {
+        yaw_now = -Gimbal.Get_Yaw_Heading_Angle();
+        s_no_gimbal_spin_reference_valid = false;
+    }
+    else
+    {
+        const bool spinning = (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE);
+        if (spinning && Chassis.Is_Gyro_Yaw_Angle_Valid())
+        {
+            const float gyro_yaw = Chassis.Get_Gyro_Yaw_Angle();
+            if (!s_no_gimbal_spin_reference_valid)
+            {
+                s_no_gimbal_spin_reference = gyro_yaw;
+                s_no_gimbal_spin_reference_valid = true;
+            }
+            yaw_now = gyro_yaw - s_no_gimbal_spin_reference;
+        }
+        else
+        {
+            // 纯平动以当前车头为正前方; 旋转结束也退出固定参考。
+            s_no_gimbal_spin_reference_valid = false;
+            yaw_now = 0.0f;
+        }
+    }
     const float yaw_feedforward =
         yaw_now + chassis_omega_now * AHRS_Chassis_Omega_Feedforward;
     const float cos_fwd = arm_cos_f32(yaw_feedforward);
@@ -210,4 +245,3 @@ void Class_Robot::Chassis_Control()
     Chassis.Set_Target_Omega(tmp_expect_direction_omega);
     }
 }
-

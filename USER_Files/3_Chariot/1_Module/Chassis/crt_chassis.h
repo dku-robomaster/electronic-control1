@@ -91,6 +91,12 @@ public:
 
     inline float Get_Now_AHRS_Omega();
 
+    // 连续展开的陀螺偏航角, rad（执行器正方向为正, 上电后从初始读数开始累加, 过±π不跳变）。
+    inline float Get_Gyro_Yaw_Angle();
+
+    // 上面的陀螺偏航角是否有效（AHRS 已就绪并至少采到一帧）。
+    inline bool Is_Gyro_Yaw_Angle_Valid();
+
     inline float Get_Angle_Pitch();
 
     inline float Get_Angle_Roll();
@@ -298,6 +304,16 @@ inline float Class_Chassis::Get_Now_AHRS_Omega()
         return 0.0f;   // 陀螺仪未就绪: 没有可信角速度, 不给旧值/伪造值
     }
     return (-AHRS_Chassis->Get_Omega_Z());
+}
+
+inline float Class_Chassis::Get_Gyro_Yaw_Angle()
+{
+    return (Gyro_Yaw_Angle);
+}
+
+inline bool Class_Chassis::Is_Gyro_Yaw_Angle_Valid()
+{
+    return Gyro_Yaw_Angle_Valid;
 }
 
 /**
