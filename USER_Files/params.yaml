@@ -71,10 +71,10 @@ chassis:
   # 轮组半径, m
   wheel_radius: 0.076
   # 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
-  wheel_to_core_distance_0: 0.2758
-  wheel_to_core_distance_1: 0.2758      # 左后轮到中心的距离, m
-  wheel_to_core_distance_2: 0.2758      # 左前轮到中心的距离, m
-  wheel_to_core_distance_3: 0.2758      # 右前轮到中心的距离, m
+  wheel_to_core_distance_0: 0.350       # 右后轮到中心的距离, m
+  wheel_to_core_distance_1: 0.350       # 左后轮到中心的距离, m
+  wheel_to_core_distance_2: 0.350       # 左前轮到中心的距离, m
+  wheel_to_core_distance_3: 0.350       # 右前轮到中心的距离, m
   # 底盘重心高度, m（几何量, 不是轮心高度）
   center_height: 0.15
   # ── 底盘斜坡重力前馈 ──

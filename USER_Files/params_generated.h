@@ -34,10 +34,10 @@ namespace Params
     constexpr bool chassis_wheel_pid_anti_windup = true;  // 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
     constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);  // 轮向电机减速比
     constexpr float chassis_wheel_radius = 0.076f;  // 轮组半径, m
-    constexpr float chassis_wheel_to_core_distance_0 = 0.2758f;  // 轮心到底盘中心的距离, m（按 wheel[0..3] 顺序, 四轮相同但分开存便于单轮标定）
-    constexpr float chassis_wheel_to_core_distance_1 = 0.2758f;  // 左后轮到中心的距离, m
-    constexpr float chassis_wheel_to_core_distance_2 = 0.2758f;  // 左前轮到中心的距离, m
-    constexpr float chassis_wheel_to_core_distance_3 = 0.2758f;  // 右前轮到中心的距离, m
+    constexpr float chassis_wheel_to_core_distance_0 = 0.35f;  // 右后轮到中心的距离, m
+    constexpr float chassis_wheel_to_core_distance_1 = 0.35f;  // 左后轮到中心的距离, m
+    constexpr float chassis_wheel_to_core_distance_2 = 0.35f;  // 左前轮到中心的距离, m
+    constexpr float chassis_wheel_to_core_distance_3 = 0.35f;  // 右前轮到中心的距离, m
     constexpr float chassis_center_height = 0.15f;  // 底盘重心高度, m（几何量, 不是轮心高度）
     constexpr float chassis_mass = 10.0f;  // ── 底盘斜坡重力前馈 ──
     constexpr float chassis_gravity_acceleration = 9.80665f;  // 重力加速度, m/s²

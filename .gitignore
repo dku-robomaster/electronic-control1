@@ -14,6 +14,7 @@ stlinkgdbserver*.txt
 # 本机专用配置（tasks.json 等含个人工具链路径）
 .clangd
 .vscode/
+.settings/
 
 # CubeMX 生成的本地工程元数据（source/CMake 配置本身已入库）
 .mxproject
