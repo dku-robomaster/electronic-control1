@@ -258,7 +258,8 @@ protected:
 
     void _Power_Limit_Control();
 
-    float __Wheel_Power_Limit_Control(float wheel_available_power, float wheel_consume_power);
+    // 用四轮请求电流乘 k 后代入各自功率模型，求使总功率等于目标的公共缩放系数 k∈[0,1]。
+    float __Calculate_Power_Scale(float power_target);
 };
 
 /* Exported variables --------------------------------------------------------*/

@@ -488,6 +488,9 @@ public:
 
     inline float Get_Power_Estimate();
 
+    // 转子侧角速度 rad/s = 输出轴实测角速度 × 减速比，与功率模型口径一致。
+    inline float Get_Rotor_Omega();
+
     inline Enum_Motor_DJI_Control_Method Get_Control_Method();
 
     inline float Get_Target_Angle();
@@ -598,7 +601,6 @@ protected:
 
     void PID_Calculate();
 
-    void Power_Limit_Control();
 
     void Output();
 };
@@ -1237,6 +1239,11 @@ inline float Class_Motor_DJI_C620::Get_Now_Angle()
 inline float Class_Motor_DJI_C620::Get_Now_Omega()
 {
     return (Rx_Data.Now_Omega);
+}
+
+inline float Class_Motor_DJI_C620::Get_Rotor_Omega()
+{
+    return (Rx_Data.Now_Omega * Gearbox_Rate);
 }
 
 /**

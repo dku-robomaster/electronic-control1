@@ -1016,11 +1016,7 @@ void Class_Motor_DJI_C620::TIM_Calculate_PeriodElapsedCallback()
  */
 void Class_Motor_DJI_C620::TIM_Power_Limit_After_Calculate_PeriodElapsedCallback()
 {
-    if (Power_Limit_Status == Motor_DJI_Power_Limit_Status_ENABLE)
-    {
-        Power_Limit_Control();
-    }
-
+    // 功率缩放由底盘用四轮整机功率模型统一求出 k 并乘到目标电流，这里只做电流上限和 CAN 输出。
     Math_Constrain(&Target_Current, -Current_Max, Current_Max);
     Out = Target_Current * Current_To_Out;
 
@@ -1157,16 +1153,6 @@ void Class_Motor_DJI_C620::PID_Calculate()
  * @brief 功率控制算法, 修改电流目标值
  *
  */
-void Class_Motor_DJI_C620::Power_Limit_Control()
-{
-    // 功率限制按同一个0~1系数缩放四个轮子的请求电流，保持轮间电流比例。
-    // 负功率回馈已计入底盘请求净功率和允许预算，这里不再只对正功率轮限流。
-    if (Power_Factor >= 0.0f && Power_Factor < 1.0f)
-    {
-        Target_Current *= Power_Factor;
-    }
-}
-
 /**
  * @brief 电机数据输出到CAN总线发送缓冲区
  *

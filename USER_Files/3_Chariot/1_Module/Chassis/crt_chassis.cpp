@@ -512,52 +512,93 @@ void Class_Chassis::Output_To_Motor()
  */
 void Class_Chassis::_Power_Limit_Control()
 {
-    // 功率上限由外环直接给出（或离线固定120W）；不再做功率PID内环。
+    // 外环直接给出修正后的功率上限；该值就是本次功率限制的目标，不再有功率PID内环。
     Power_Budget = Power_Limit_Max;
     if (Chassis_Control_Type == Chassis_Control_Type_DISABLE)
     {
         Wheel_Factor = 1.0f;
-        for (int i = 0; i < 4; i++)
-        {
-            Motor_Wheel[i].Set_Power_Factor(1.0f);
-        }
         return;
     }
 
-    // 四轮请求功率按带符号净值累计：驱动耗电为正，制动回馈为负。
-    float requested_net_power = 0.0f;
-    for (int i = 0; i < 4; i++)
-    {
-        requested_net_power += Motor_Wheel[i].Get_Power_Estimate();
-    }
+    // 求出0~1的公共电流缩放系数k。四轮原目标电流均乘同一个k，保持轮间电流/力矩比例。
+    Wheel_Factor = __Calculate_Power_Scale(Power_Budget);
+    if (Wheel_Factor < 0.0f) Wheel_Factor = 0.0f;
+    if (Wheel_Factor > 1.0f) Wheel_Factor = 1.0f;
 
-    // 请求净功率不超过上限：系数1，原样放行；超过上限：按上限/请求净功率同比例缩小四轮电流。
-    Wheel_Factor = __Wheel_Power_Limit_Control(Power_Budget, requested_net_power);
     for (int i = 0; i < 4; i++)
     {
-        Motor_Wheel[i].Set_Power_Factor(Wheel_Factor);
+        float requested_current = Motor_Wheel[i].Get_Target_Current();
+        const float current_max = Motor_Wheel[i].Get_Current_Max();
+        if (requested_current > current_max) requested_current = current_max;
+        if (requested_current < -current_max) requested_current = -current_max;
+        // 实际写入电调的值 = 轮速PID算出的目标电流 × k。
+        Motor_Wheel[i].Set_Target_Current(requested_current * Wheel_Factor);
     }
 }
 
 /**
- * @brief 轮向电机功率控制
+ * @brief 用四轮功率模型反解公共电流缩放系数k
  *
- * @param wheel_available_power 轮向电机可用功率
- * @param wheel_consume_power 轮向电机消耗功率
- * @return 功率因数
+ * 单轮模型: P_i(kI_i)=K2*I_i^2*k^2 + K0*I_i*w_i*k + (K1*w_i^2+A)。
+ * 四轮求和: P(k)=a*k^2+b*k+c。I_i为功率限制前轮速PID给出的目标电流，w_i为实测转子角速度。
+ * k限定0~1；若k=1时总功率就不超过目标，返回1不放大电流。若超限，取使总功率等于目标的较大根。
  */
-float Class_Chassis::__Wheel_Power_Limit_Control(float wheel_available_power, float wheel_consume_power)
+float Class_Chassis::__Calculate_Power_Scale(float power_target)
 {
-    if (wheel_consume_power <= wheel_available_power)
+    float a = 0.0f;
+    float b = 0.0f;
+    float c = 0.0f;
+    for (int i = 0; i < 4; i++)
     {
-        // 无需功率控制
-        return (1.0f);
+        float current = Motor_Wheel[i].Get_Target_Current();
+        const float current_max = Motor_Wheel[i].Get_Current_Max();
+        if (current > current_max) current = current_max;
+        if (current < -current_max) current = -current_max;
+        const float omega = Motor_Wheel[i].Get_Rotor_Omega();
+        const float k0 = Motor_Wheel[i].Get_Power_K_0();
+        const float k1 = Motor_Wheel[i].Get_Power_K_1();
+        const float k2 = Motor_Wheel[i].Get_Power_K_2();
+        const float constant = Motor_Wheel[i].Get_Power_A();
+        if (isnan(current) || isnan(omega) || isnan(k0) || isnan(k1) || isnan(k2) || isnan(constant)) continue;
+        a += k2 * current * current;
+        b += k0 * current * omega;
+        c += k1 * omega * omega + constant;
     }
-    else
+
+    const float power_at_full_current = a + b + c;
+    if (power_at_full_current <= power_target)
     {
-        // 功率分配因子计算
-        return (wheel_available_power / wheel_consume_power);
+        return 1.0f; // 请求本身不超限，不缩放，更不能放大电流。
     }
+
+    if (a <= 1e-12f)
+    {
+        return 1.0f; // 四轮请求电流均为0，缩放电流无法改变模型的静止功耗项。
+    }
+
+    // P(k)是开口向上的抛物线。先找[0,1]内的最低可达功率点。
+    float vertex = -b / (2.0f * a);
+    if (vertex < 0.0f) vertex = 0.0f;
+    if (vertex > 1.0f) vertex = 1.0f;
+    const float min_power = a * vertex * vertex + b * vertex + c;
+
+    // 目标低于这条曲线能降到的最小功率：选[0,1]内让功率最小的k（尽力减小）。
+    if (power_target <= min_power)
+    {
+        return vertex;
+    }
+
+    // 目标位于最低点与k=1功率之间，求 P(k)=target 的两个根，取较大的可行根。
+    const float discriminant = b * b - 4.0f * a * (c - power_target);
+    if (discriminant <= 0.0f)
+    {
+        return vertex;
+    }
+    float root = sqrtf(discriminant);
+    float k = (-b + root) / (2.0f * a);
+    if (k < 0.0f) k = 0.0f;
+    if (k > 1.0f) k = 1.0f;
+    return k;
 }
 
 void Class_Chassis::Velocity_Ramp_Update()
