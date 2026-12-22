@@ -577,27 +577,3 @@ interaction:
   restrict_disable_buffer_energy: 55
   # 自瞄时底盘跟随的前馈系数
   autoaiming_chassis_omega_feedforward: 0.016
-  # 机器人等级（裁判系统掉线时的默认值）
-  robot_level: 1
-  # 功率优先模式各等级的底盘功率上限, W（0 级为当前默认等级；调试临时 120 W）
-  power_first_0: 120.0
-  power_first_1: 60.0   # 功率优先 1 级底盘功率上限, W
-  power_first_2: 65.0   # 功率优先 2 级底盘功率上限, W
-  power_first_3: 70.0   # 功率优先 3 级底盘功率上限, W
-  power_first_4: 75.0   # 功率优先 4 级底盘功率上限, W
-  power_first_5: 80.0   # 功率优先 5 级底盘功率上限, W
-  power_first_6: 85.0   # 功率优先 6 级底盘功率上限, W
-  power_first_7: 90.0   # 功率优先 7 级底盘功率上限, W
-  power_first_8: 95.0   # 功率优先 8 级底盘功率上限, W
-  power_first_9: 100.0  # 功率优先 9 级底盘功率上限, W
-  # 血量优先模式各等级的底盘功率上限, W（Robot_Chassis_Type 默认 HP，0 级临时 120 W）
-  hp_first_0: 120.0
-  hp_first_1: 50.0   # 血量优先 1 级底盘功率上限, W
-  hp_first_2: 55.0   # 血量优先 2 级底盘功率上限, W
-  hp_first_3: 60.0   # 血量优先 3 级底盘功率上限, W
-  hp_first_4: 65.0   # 血量优先 4 级底盘功率上限, W
-  hp_first_5: 70.0   # 血量优先 5 级底盘功率上限, W
-  hp_first_6: 75.0   # 血量优先 6 级底盘功率上限, W
-  hp_first_7: 80.0   # 血量优先 7 级底盘功率上限, W
-  hp_first_8: 90.0   # 血量优先 8 级底盘功率上限, W
-  hp_first_9: 100.0  # 血量优先 9 级底盘功率上限, W

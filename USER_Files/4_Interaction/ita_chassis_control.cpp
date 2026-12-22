@@ -20,33 +20,15 @@ void Class_Robot::Chassis_Control()
     static float s_no_gimbal_spin_reference = 0.0f;
     static bool s_no_gimbal_spin_reference_valid = false;
 
-    // 根据裁判系统是否在线与可信决定功率
-    float tmp_chassis_power_limit_max = 0.0f;
-    if (Referee.Get_Status() == Referee_Status_DISABLE || Referee.Get_Referee_Trust_Status() == Referee_Data_Status_DISABLE)
+    // 无裁判或数据不可信时固定用调试兜底 120 W; 裁判在线且可信时只信裁判下发的功率上限。
+    float tmp_chassis_power_limit_max = Params::chassis_power_limit_max;
+    if (Referee.Get_Status() != Referee_Status_DISABLE &&
+        Referee.Get_Referee_Trust_Status() != Referee_Data_Status_DISABLE)
     {
-        // 裁判系统掉线或远端信息不可信
-        if (Robot_Chassis_Type == Robot_Chassis_Type_POWER)
-        {
-            tmp_chassis_power_limit_max = chassis_power_first_power[0];//[Robot_Level - 1];
-        }
-        else if (Robot_Chassis_Type == Robot_Chassis_Type_HP)
-        {
-            tmp_chassis_power_limit_max = chassis_hp_first_power[Robot_Level - 1];
-        }
-    }
-    else
-    {
-        // 裁判系统可信
-        tmp_chassis_power_limit_max = Referee.Get_Self_Chassis_Power_Max();
-    }
-
-    // 调试模式兜底：上述两个分支理论上都不会让 power_limit = 0,
-    // 但若 Referee/Supercap 均未 Init 时 (Referee 零初始化 -> Status=DISABLE,
-    // 且 Robot_Level/Type 取了未初始化的非 1/HP 值), 数组越界会让结果为 0,
-    // 进而压垮底盘电流. 显式做一个最小值保底.
-    if (tmp_chassis_power_limit_max < 1.0f)
-    {
-        tmp_chassis_power_limit_max = 25.0f;
+        const float referee_power_limit_max = Referee.Get_Self_Chassis_Power_Max();
+        // 在线但数据异常为0时不给底盘120 W, 沿用25 W最小安全兜底。
+        tmp_chassis_power_limit_max = (referee_power_limit_max >= 1.0f)
+                                      ? referee_power_limit_max : 25.0f;
     }
 
     // 根据超级电容决定功率。为了和以后的超级电容适配

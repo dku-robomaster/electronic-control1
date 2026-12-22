@@ -13,76 +13,6 @@
 
 #include "ita_robot.h"
 
-/* Private macros ------------------------------------------------------------*/
-
-/* 私有类型 ---- */
-
-/* 私有变量 ------ */
-
-// 爆发优先热量打表
-static const float booster_burst_first_heat_max[10] = {200.0f,
-                                                       250.0f,
-                                                       300.0f,
-                                                       350.0f,
-                                                       400.0f,
-                                                       450.0f,
-                                                       500.0f,
-                                                       550.0f,
-                                                       600.0f,
-                                                       650.0f,};
-
-// 爆发优先冷却打表
-static const float booster_burst_first_heat_cd[10] = {10.0f,
-                                                      15.0f,
-                                                      20.0f,
-                                                      25.0f,
-                                                      30.0f,
-                                                      35.0f,
-                                                      40.0f,
-                                                      45.0f,
-                                                      50.0f,
-                                                      60.0f,};
-
-// 冷却优先热量打表
-static const float booster_cd_first_heat_max[10] = {50.0f,
-                                                    85.0f,
-                                                    120.0f,
-                                                    155.0f,
-                                                    190.0f,
-                                                    225.0f,
-                                                    260.0f,
-                                                    295.0f,
-                                                    330.0f,
-                                                    400.0f,};
-
-// 冷却优先冷却打表
-static const float booster_cd_first_heat_cd[10] = {40.0f,
-                                                   45.0f,
-                                                   50.0f,
-                                                   55.0f,
-                                                   60.0f,
-                                                   65.0f,
-                                                   70.0f,
-                                                   75.0f,
-                                                   80.0f,
-                                                   80.0f,};
-
-/* Private function declarations ---------------------------------------------*/
-
-/* 函数原型声明 -- */
-
-/**
- * @brief 长按左键有限自动机
- *
- */
- 
-
-/**
- * @brief 热量自检测逻辑
- *
- */
- 
-
 /**
  * @brief 控制交互端初始化
  *
@@ -129,24 +59,11 @@ void Class_Robot::Init()
     Posture.Init(&BMI088_Chassis);
 
     // 视觉Manifold初始化
-    // 视觉Manifold初始化（融合后接在 USART6，C 板的 J29 三线口；
-    // 队友工程里原本挂的是 UART3，C 板上没有引出，所以一直是注释状态）
     Manifold.Init(&huart6);
 
     // 超级电容初始化
-    // ⚠ 超级电容暂时【没有接入】，这一行保持注释状态。
-    //
-    // 后果（不是 bug，是现状，别被下面那些代码误导）：
-    //   · Supercap 对象从未 Init，Get_Status() 恒为 Supercap_24_Status_DISABLE；
-    //   · 所以 Chassis_Control() 里"超容在线则加功率"那一段永远进不去；
-    //   · Supercap_Control() 整个函数没有任何调用点；
-    //   · 下面两个 TIM 回调照调不误（对象存在、BSS 清零，不会崩），
-    //     但它们算出来的东西没有任何地方消费。
-    //
-    // 等真的装了超容再打开这一行，并确认：
-    //   CAN 总线（现在是 CAN1 还是单独一条）、容量、充电/放电电流上限、
-    //   以及 chassis_power_first_power / chassis_hp_first_power 那两张表要不要跟着改。
-    //Supercap.Init(&hcan1);
+    // 参数：can线+can地址
+    //Supercap.Init()
 
     // 裁判系统
     //Referee.Init(&huart6);

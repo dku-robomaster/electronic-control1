@@ -275,27 +275,6 @@ namespace Params
     constexpr int interaction_restrict_enable_buffer_energy = 20;  // 缓冲能量低于它才允许重新开超容, J
     constexpr int interaction_restrict_disable_buffer_energy = 55;  // 缓冲能量高于它就断开超容, J
     constexpr float interaction_autoaiming_chassis_omega_feedforward = 0.016f;  // 自瞄时底盘跟随的前馈系数
-    constexpr int interaction_robot_level = 1;  // 机器人等级（裁判系统掉线时的默认值）
-    constexpr float interaction_power_first_0 = 120.0f;  // 功率优先模式各等级的底盘功率上限, W（0 级为当前默认等级；调试临时 120 W）
-    constexpr float interaction_power_first_1 = 60.0f;  // 功率优先 1 级底盘功率上限, W
-    constexpr float interaction_power_first_2 = 65.0f;  // 功率优先 2 级底盘功率上限, W
-    constexpr float interaction_power_first_3 = 70.0f;  // 功率优先 3 级底盘功率上限, W
-    constexpr float interaction_power_first_4 = 75.0f;  // 功率优先 4 级底盘功率上限, W
-    constexpr float interaction_power_first_5 = 80.0f;  // 功率优先 5 级底盘功率上限, W
-    constexpr float interaction_power_first_6 = 85.0f;  // 功率优先 6 级底盘功率上限, W
-    constexpr float interaction_power_first_7 = 90.0f;  // 功率优先 7 级底盘功率上限, W
-    constexpr float interaction_power_first_8 = 95.0f;  // 功率优先 8 级底盘功率上限, W
-    constexpr float interaction_power_first_9 = 100.0f;  // 功率优先 9 级底盘功率上限, W
-    constexpr float interaction_hp_first_0 = 120.0f;  // 血量优先模式各等级的底盘功率上限, W（Robot_Chassis_Type 默认 HP，0 级临时 120 W）
-    constexpr float interaction_hp_first_1 = 50.0f;  // 血量优先 1 级底盘功率上限, W
-    constexpr float interaction_hp_first_2 = 55.0f;  // 血量优先 2 级底盘功率上限, W
-    constexpr float interaction_hp_first_3 = 60.0f;  // 血量优先 3 级底盘功率上限, W
-    constexpr float interaction_hp_first_4 = 65.0f;  // 血量优先 4 级底盘功率上限, W
-    constexpr float interaction_hp_first_5 = 70.0f;  // 血量优先 5 级底盘功率上限, W
-    constexpr float interaction_hp_first_6 = 75.0f;  // 血量优先 6 级底盘功率上限, W
-    constexpr float interaction_hp_first_7 = 80.0f;  // 血量优先 7 级底盘功率上限, W
-    constexpr float interaction_hp_first_8 = 90.0f;  // 血量优先 8 级底盘功率上限, W
-    constexpr float interaction_hp_first_9 = 100.0f;  // 血量优先 9 级底盘功率上限, W
 }
 
 #endif

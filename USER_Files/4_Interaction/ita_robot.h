@@ -32,40 +32,6 @@
 
 /* 宏定义 -------- */
 
-/* 打表常量 ------ */
-
-// 功率优先 / 血量优先的功率上限表，按 RoboMaster 等级索引。
-//
-// 为什么放在头文件而不是 ita_robot.cpp：
-//   Chassis_Control() 已经拆到 ita_chassis_control.cpp，
-//   原来的 static const 定义在 ita_robot.cpp 里，别的翻译单元看不到。
-//   C++17 起 inline constexpr 变量可以有外部链接且只实例化一份，放头文件最合适。
-inline constexpr float chassis_power_first_power[10] = {
-    Params::interaction_power_first_0,
-    Params::interaction_power_first_1,
-    Params::interaction_power_first_2,
-    Params::interaction_power_first_3,
-    Params::interaction_power_first_4,
-    Params::interaction_power_first_5,
-    Params::interaction_power_first_6,
-    Params::interaction_power_first_7,
-    Params::interaction_power_first_8,
-    Params::interaction_power_first_9,
-};
-
-inline constexpr float chassis_hp_first_power[10] = {
-    Params::interaction_hp_first_0,
-    Params::interaction_hp_first_1,
-    Params::interaction_hp_first_2,
-    Params::interaction_hp_first_3,
-    Params::interaction_hp_first_4,
-    Params::interaction_hp_first_5,
-    Params::interaction_hp_first_6,
-    Params::interaction_hp_first_7,
-    Params::interaction_hp_first_8,
-    Params::interaction_hp_first_9,
-};
-
 /* 类型定义 ------ */
 
 /**
@@ -82,16 +48,6 @@ enum Enum_FSM_Press_Hold_Status
 };
 
 /**
- * @brief 底盘类型
- *
- */
-enum Enum_Robot_Chassis_Type
-{
-    Robot_Chassis_Type_POWER = 0,
-    Robot_Chassis_Type_HP,
-};
-
-/**
  * @brief 小陀螺类型
  *
  */
@@ -100,16 +56,6 @@ enum Enum_Robot_Gyroscope_Type
     Robot_Gyroscope_Type_DISABLE = 0,
     Robot_Gyroscope_Type_CLOCKWISE,
     Robot_Gyroscope_Type_COUNTERCLOCKWISE,
-};
-
-/**
- * @brief 发射机构类型
- *
- */
-enum Enum_Robot_Booster_Type
-{
-    Robot_Booster_Type_BURST = 0,
-    Robot_Booster_Type_CD,
 };
 
 class Class_Robot;
@@ -229,14 +175,6 @@ protected:
     // 自瞄优先级
     Enum_Manifold_Aiming_Priority Manifold_Aiming_Priority = Manifold_Aiming_Priority_ARMOR;
     float Autoaiming_Chassis_Omega_Feedforward = Params::interaction_autoaiming_chassis_omega_feedforward;
-
-    // 底盘属性
-    Enum_Robot_Chassis_Type Robot_Chassis_Type = Robot_Chassis_Type_HP;
-    // 发射机构属性
-    Enum_Robot_Booster_Type Robot_Booster_Type = Robot_Booster_Type_CD;
-    // 机器人等级（params.yaml: interaction.robot_level）
-    // 注意：等级也会被裁判系统覆盖，这里只是没接裁判时的默认值
-    int32_t Robot_Level = Params::interaction_robot_level;
 
     // UI初始化属性
     bool UI_Init_Status = false;
