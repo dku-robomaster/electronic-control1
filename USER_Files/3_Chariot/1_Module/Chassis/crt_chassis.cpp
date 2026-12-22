@@ -74,20 +74,6 @@ void Class_Chassis::Init()
                       PID_D_First_DISABLE,
                       Params::chassis_yaw_angle_anti_windup);
 
-    // 功率内环: 目标 W, 反馈为四轮实际估算总功率 W, 输出直接作为允许功率预算 W。
-    PID_Power.Init(Params::power_control_power_pid_kp,
-                   Params::power_control_power_pid_ki,
-                   Params::power_control_power_pid_kd,
-                   0.0f,
-                   Params::power_control_power_pid_i_out_max,
-                   Params::power_control_power_pid_out_max,
-                   Params::power_control_power_pid_d_t,
-                   Params::power_control_power_pid_dead_zone,
-                   0.0f, 0.0f, 0.0f,
-                   PID_D_First_ENABLE,
-                   Params::power_control_power_pid_anti_windup);
-    PID_Power.Set_Out_Min(0.0f);
-
     // 轮向电机初始化 (C620 × 4, 麦轮无需舵向电机)
     // 减速比在 params.yaml 的 chassis.gearbox_rate —— 换减速箱只改那里
 
@@ -424,10 +410,19 @@ void Class_Chassis::Output_To_Motor()
     }
     else
     {
-        // 记下当前是否纯平移, 供随后零指令刹停选对应强度。
-        Stop_Brake_Use_Translation =
-            (fabsf(Target_Velocity_X_Smooth) > 0.05f || fabsf(Target_Velocity_Y_Smooth) > 0.05f) &&
-            (fabsf(Target_Omega_Smooth) < 0.05f);
+        // 按操作手原始指令记住这次运动的类型；松手后原始目标变0时不改标志，
+        // 让斜坡衰减到零进入刹停分支时仍使用这次运动对应的刹停强度。
+        const bool commanded_translation =
+            fabsf(Target_Velocity_X) > 0.001f || fabsf(Target_Velocity_Y) > 0.001f;
+        const bool commanded_rotation = fabsf(Target_Omega) > 0.001f;
+        if (commanded_rotation)
+        {
+            Stop_Brake_Use_Translation = false; // 旋转或混合运动用普通刹停参数
+        }
+        else if (commanded_translation)
+        {
+            Stop_Brake_Use_Translation = true;  // 只有纯平移指令才用平移刹停参数
+        }
 
         // 底盘斜坡重力前馈（备用, 当前 gravity_comp_scale=0 不生效）。
         float gravity_force_x = 0.0f;
@@ -517,30 +512,10 @@ void Class_Chassis::Output_To_Motor()
  */
 void Class_Chassis::_Power_Limit_Control()
 {
-    // 内环测量：四轮反馈电流×转速估算的实际总功率（带符号，制动回馈的负功率计入净值）。
-    float raw_estimated_power = 0.0f;
-    for (int i = 0; i < 4; i++)
-    {
-        raw_estimated_power += Motor_Wheel[i].Get_Now_Power();
-    }
-    const float filter_tau = Params::power_control_estimated_power_filter_tau;
-    if (filter_tau > 0.0f)
-    {
-        const float alpha = Params::power_control_power_pid_d_t / (filter_tau + Params::power_control_power_pid_d_t);
-        Now_Power_Estimate += alpha * (raw_estimated_power - Now_Power_Estimate);
-    }
-    else
-    {
-        Now_Power_Estimate = raw_estimated_power;
-    }
-
+    // 功率上限由外环直接给出（或离线固定120W）；不再做功率PID内环。
+    Power_Budget = Power_Limit_Max;
     if (Chassis_Control_Type == Chassis_Control_Type_DISABLE)
     {
-        PID_Power.Set_Integral_Error(0.0f);
-        PID_Power.Set_Target(0.0f);
-        PID_Power.Set_Now(Now_Power_Estimate);
-        PID_Power.TIM_Calculate_PeriodElapsedCallback();
-        Power_Budget = 0.0f;
         Wheel_Factor = 1.0f;
         for (int i = 0; i < 4; i++)
         {
@@ -549,24 +524,14 @@ void Class_Chassis::_Power_Limit_Control()
         return;
     }
 
-    // 内环位置式PID：目标=Power_Limit_Max（有裁判时是能量外环修正后的目标，否则是120W）。
-    // PID输出直接是本拍允许功率预算，不再加回目标；随后用同一个比例因子缩放四轮请求电流。
-    PID_Power.Set_Target(Power_Limit_Max);
-    PID_Power.Set_Now(Now_Power_Estimate);
-    PID_Power.TIM_Calculate_PeriodElapsedCallback();
-    Power_Budget = PID_Power.Get_Out();
-
+    // 四轮请求功率按带符号净值累计：驱动耗电为正，制动回馈为负。
     float requested_net_power = 0.0f;
-
     for (int i = 0; i < 4; i++)
     {
-        // 请求总功率按带符号净值累计：正值为驱动耗电，负值为制动回馈，可抵消耗电需求。
         requested_net_power += Motor_Wheel[i].Get_Power_Estimate();
     }
 
-    // 四轮使用同一个系数，保持轮速PID给出的各轮目标电流比例；系数只会在0~1之间。
-    // 请求净功率不超过预算时系数为1，负功率回馈已经体现在净功率里。
-
+    // 请求净功率不超过上限：系数1，原样放行；超过上限：按上限/请求净功率同比例缩小四轮电流。
     Wheel_Factor = __Wheel_Power_Limit_Control(Power_Budget, requested_net_power);
     for (int i = 0; i < 4; i++)
     {

@@ -20,8 +20,8 @@ void Class_Robot::Chassis_Control()
     static float s_no_gimbal_spin_reference = 0.0f;
     static bool s_no_gimbal_spin_reference_valid = false;
 
-    // 功率级联控制。只有链路在线、可信且0x0201/0x0202都新鲜时才启用能量外环。
-    static float s_power_inner_target = Params::chassis_power_limit_max;
+    // 能量外环只修正在线时的功率上限；只有链路在线、可信且0x0201/0x0202都新鲜时才启用。
+    static float s_chassis_power_limit_adjusted = Params::chassis_power_limit_max;
     static uint16_t s_energy_pid_divider = 0U;
     const bool referee_power_reliable =
         (Referee.Get_Status() == Referee_Status_ENABLE) &&
@@ -42,23 +42,23 @@ void Class_Robot::Chassis_Control()
             PID_Chassis_Energy.Set_Now(Referee.Get_Chassis_Energy_Buffer());
             PID_Chassis_Energy.TIM_Calculate_PeriodElapsedCallback();
             float energy_power_correction = -PID_Chassis_Energy.Get_Out();
-            float inner_target = power_feedforward + energy_power_correction;
-            if (inner_target < 0.0f) inner_target = 0.0f;
+            float adjusted_limit = power_feedforward + energy_power_correction;
+            if (adjusted_limit < 0.0f) adjusted_limit = 0.0f;
             const float target_upper = power_feedforward + Params::power_control_energy_pid_out_max;
-            if (inner_target > target_upper) inner_target = target_upper;
-            s_power_inner_target = inner_target;
+            if (adjusted_limit > target_upper) adjusted_limit = target_upper;
+            s_chassis_power_limit_adjusted = adjusted_limit;
         }
         if (++s_energy_pid_divider >= 100U) s_energy_pid_divider = 0U;
     }
     else
     {
-        // 无可靠裁判：关掉能量外环，只保留底盘功率内环，内环目标只用设定值120W。
+        // 无可靠裁判：关掉能量外环，底盘功率上限直接使用设定值120W。
         PID_Chassis_Energy.Set_Integral_Error(0.0f);
         s_energy_pid_divider = 0U;
-        s_power_inner_target = Params::chassis_power_limit_max;
+        s_chassis_power_limit_adjusted = Params::chassis_power_limit_max;
     }
-    // Chassis.PID_Power每2ms以该值为目标；其输出再经比例系数限制四轮功率。
-    Chassis.Set_Power_Limit_Max(s_power_inner_target);
+    // 该上限直接交给底盘：估计功率不超限就原样放行，超限才按比例缩放四轮电流。
+    Chassis.Set_Power_Limit_Max(s_chassis_power_limit_adjusted);
 
     // 速度上限与加减速规划控制
     float tmp_chassis_velocity_max, tmp_chassis_omega_max;

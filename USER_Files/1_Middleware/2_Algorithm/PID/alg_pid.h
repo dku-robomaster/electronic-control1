@@ -58,9 +58,6 @@ public:
 
     inline void Set_Out_Max(float __Out_Max);
 
-    // 启用非对称下限；不启用时保持原来的 ±Out_Max 对称限幅。
-    inline void Set_Out_Min(float __Out_Min);
-
     inline void Set_I_Variable_Speed_A(float __Variable_Speed_I_A);
 
     inline void Set_I_Variable_Speed_B(float __Variable_Speed_I_B);
@@ -119,9 +116,6 @@ protected:
     float I_Out_Max = 0;
     // 输出限幅，0 为不限制
     float Out_Max = 0;
-    // 可选输出下限；默认不启用，仍按 -Out_Max 限制。
-    float Out_Min = 0.0f;
-    bool Output_Lower_Limit_Enable = false;
 
     // 变速积分定速内段阈值，0 为不限制
     float I_Variable_Speed_A = 0.0f;
@@ -235,12 +229,6 @@ inline void Class_PID::Set_I_Out_Max(float __I_Out_Max)
 inline void Class_PID::Set_Out_Max(float __Out_Max)
 {
     Out_Max = __Out_Max;
-}
-
-inline void Class_PID::Set_Out_Min(float __Out_Min)
-{
-    Out_Min = __Out_Min;
-    Output_Lower_Limit_Enable = true;
 }
 
 /**

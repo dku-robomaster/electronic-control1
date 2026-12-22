@@ -172,13 +172,10 @@ void Class_PID::TIM_Calculate_PeriodElapsedCallback()
 
         const float candidate_i_out = K_I * candidate_integral_error;
         const float candidate_unsaturated_out = p_out + candidate_i_out + d_out + f_out;
-        const bool has_upper_limit = (Out_Max != 0.0f);
-        const bool has_lower_limit = Output_Lower_Limit_Enable || (Out_Max != 0.0f);
-        const float lower_limit = Output_Lower_Limit_Enable ? Out_Min : -Out_Max;
         const bool pushes_high_saturation =
-            has_upper_limit && (candidate_unsaturated_out > Out_Max) && (error > 0.0f);
+            (Out_Max != 0.0f) && (candidate_unsaturated_out > Out_Max) && (error > 0.0f);
         const bool pushes_low_saturation =
-            has_lower_limit && (candidate_unsaturated_out < lower_limit) && (error < 0.0f);
+            (Out_Max != 0.0f) && (candidate_unsaturated_out < -Out_Max) && (error < 0.0f);
 
         // 只拒绝会继续推向饱和方向的积分。误差反向时，
         // 允许积分回退已经积累的状态。
@@ -190,12 +187,7 @@ void Class_PID::TIM_Calculate_PeriodElapsedCallback()
     }
 
     Out = p_out + i_out + d_out + f_out;
-    if (Output_Lower_Limit_Enable)
-    {
-        if (Out < Out_Min) Out = Out_Min;
-        if (Out_Max != 0.0f && Out > Out_Max) Out = Out_Max;
-    }
-    else if (Out_Max != 0.0f)
+    if (Out_Max != 0.0f)
     {
         Math_Constrain(&Out, -Out_Max, Out_Max);
     }

@@ -75,10 +75,6 @@ public:
     // 输出 rad/s 角速度修正, 与手柄角速度前馈相加后交给逆解与四轮内环。
     Class_PID PID_YawAngle;
 
-    // 功率内环PID：目标=能量外环给出的功率目标(或离线固定120W), 反馈=四轮反馈电流估算的实际功率和,
-    // 输出直接是本拍允许功率预算 W（不是修正量）。
-    Class_PID PID_Power;
-
     // 底盘陀螺仪
     Class_AHRS_BMI088 *AHRS_Chassis;
 
@@ -89,10 +85,7 @@ public:
 
     inline float Get_Wheel_Factor();
 
-    // 四轮由反馈电流和转速估算的底盘实际总功率, W（内环测量值，带符号，负值为制动回馈）。
-    inline float Get_Now_Power_Estimate();
-
-    // 功率内环本拍输出的允许功率预算, W；随后用同一个比例系数缩放四轮请求电流（含制动轮）。
+    // 本拍实际使用的功率上限, W（能量外环修正后的上限，或离线固定120W）。
     inline float Get_Power_Budget();
 
     inline float Get_Now_Velocity_X();
@@ -195,8 +188,7 @@ protected:
     // 轮向电机功率因数
     float Wheel_Factor = 0.0f;
 
-    // 实际底盘功率估计与功率内环输出预算
-    float Now_Power_Estimate = 0.0f;
+    // 当前功率预算，仅用于诊断；正常控制直接以 Power_Limit_Max 为上限。
     float Power_Budget = 0.0f;
 
     // 当前速度X
@@ -281,11 +273,6 @@ protected:
 inline float Class_Chassis::Get_Wheel_Factor()
 {
     return (Wheel_Factor);
-}
-
-inline float Class_Chassis::Get_Now_Power_Estimate()
-{
-    return (Now_Power_Estimate);
 }
 
 inline float Class_Chassis::Get_Power_Budget()
