@@ -26,7 +26,7 @@
 #include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
 #include "3_Chariot/1_Module/Chassis/crt_chassis.h"
 #include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_trace.h"
-#include "4_Interaction/ita_robot.h"
+#include "4_Interaction/robot/ita_robot.h"
 #include "1_Middleware/1_Driver/UART/drv_uart.h"
 extern volatile uint8_t DR16_Launcher_RB;
 extern volatile uint8_t DR16_Launcher_RT;
@@ -46,7 +46,7 @@ extern volatile uint32_t Gimbal_Ctrl_Tick_Count;
 extern volatile uint32_t Gimbal_Ctrl_Last_Tick;
 #include "1_Middleware/1_Driver/CAN/drv_can.h"
 #include "1_Middleware/1_Driver/TIM/drv_tim.h"
-#include "4_Interaction/ita_robot_scheduler.h"
+#include "4_Interaction/robot/ita_robot_scheduler.h"
 #include <cstdint>
 #include <cstdio>
 #include <cstring>

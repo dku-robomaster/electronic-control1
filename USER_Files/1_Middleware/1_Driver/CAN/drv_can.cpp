@@ -11,7 +11,7 @@
 /* 头文件包含 ---- */
 
 #include "drv_can.h"
-#include "4_Interaction/launcher_bench_config.h"
+#include "4_Interaction/config/launcher_bench_config.h"
 
 /* 私有宏定义 -- */
 

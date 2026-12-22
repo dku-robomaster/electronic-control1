@@ -2,7 +2,7 @@
  * @file ita_vision_control.cpp
  * @brief 视觉 Manifold 交互逻辑：目标消费约定与状态回填
  */
-#include "ita_robot.h"
+#include "../robot/ita_robot.h"
 #include <math.h>
 
 /**

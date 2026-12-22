@@ -22,9 +22,8 @@
 #include "2_Device/Manifold/dvc_manifold.h"
 #include "2_Device/Supercap/Supercap_24/dvc_supercap_24.h"
 #include "2_Device/Referee/dvc_referee.h"
-#include "1_Middleware/2_Algorithm/Timer/alg_timer.h"
 #include "params_generated.h"
-#include "launcher_bench_config.h"
+#include "../config/launcher_bench_config.h"
 #include "1_Middleware/2_Algorithm/Queue/alg_queue.h"
 #include "1_Middleware/2_Algorithm/Slope/alg_slope.h"
 #include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
@@ -33,19 +32,6 @@
 /* 宏定义 -------- */
 
 /* 类型定义 ------ */
-
-/**
- * @brief 长按左键状态类型
- *
- */
-enum Enum_FSM_Press_Hold_Status
-{
-    FSM_Press_Hold_Status_STOP = 0,
-    FSM_Press_Hold_Status_FREE,
-    FSM_Press_Hold_Status_PRESSED,
-    FSM_Press_Hold_Status_CLICK,
-    FSM_Press_Hold_Status_HOLD,
-};
 
 /**
  * @brief 小陀螺类型
@@ -67,15 +53,6 @@ class Class_Robot;
 class Class_Robot
 {
 public:
-
-    // 云台角度接管定时器
-    Class_Timer Timer_Turn_About;
-
-    // 视觉切换目标定时器
-    Class_Timer Timer_Switch_Target;
-
-    // 能量机关切换回装甲板定时器
-    Class_Timer Timer_Rune_To_Armor;
 
     // 底盘功率外环：目标=裁判缓冲能量上限，反馈=裁判当前缓冲能量，输出=允许功率的修正量。
     Class_PID PID_Chassis_Energy;
@@ -114,8 +91,6 @@ public:
     void TIM_1000ms_Alive_PeriodElapsedCallback();
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
-
-    void TIM_100ms_Calculate_Callback();
 
     void TIM_2ms_Calculate_PeriodElapsedCallback();
 
@@ -182,6 +157,10 @@ protected:
 
     // 内部函数
 
+    // 裁判系统存活检测，实现位于 referee/ita_referee_control.cpp
+    void Referee_Alive_PeriodElapsedCallback();
+
+    // 旧版裁判 UI，实现归档在 referee/ita_referee_control.cpp，当前未启用
     void Referee_Draw_Static_UI();
 
     void Referee_Draw_Dynamic_UI();

@@ -11,7 +11,7 @@
  * 底盘特有的逻辑（功率上限、超容补偿、小陀螺、B 键底盘对准云台、
  * 云台系<->底盘系速度换算）都收在这里。
  */
-#include "ita_robot.h"
+#include "../robot/ita_robot.h"
 #include <math.h>
 
 void Class_Robot::Chassis_Control()

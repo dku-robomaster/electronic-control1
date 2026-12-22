@@ -2,7 +2,7 @@
  * @file ita_supercap_control.cpp
  * @brief 超级电容上层控制（当前未安装、未初始化；整段实现保持注释，等硬件接入再启用）
  */
-#include "ita_robot.h"
+#include "../robot/ita_robot.h"
 
 /**
  * @brief 超级电容控制逻辑

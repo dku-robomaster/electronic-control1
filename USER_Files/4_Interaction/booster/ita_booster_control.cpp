@@ -8,7 +8,7 @@
  * 交互层采用四态有限状态机：
  * 失能(DISABLE) / 停火(CEASEFIRE) / 单发(SPOT) / 连发(CONTINUOUS)
  */
-#include "ita_robot.h"
+#include "../robot/ita_robot.h"
 #include "booster_heat_config.h"
 #include <math.h>
 

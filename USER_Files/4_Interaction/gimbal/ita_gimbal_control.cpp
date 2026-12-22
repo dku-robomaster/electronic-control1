@@ -8,7 +8,7 @@
  * 本工程只有一颗 C 板 BMI088，其 Z 轴陀螺用于测量底盘偏航角速度；
  * 独立的云台 IMU 融合通路保持关闭，云台相对角度与角速度由 GM6020 编码器提供。
  */
-#include "ita_robot.h"
+#include "../robot/ita_robot.h"
 #include <math.h>
 
 // 反向补偿（底盘偏航前馈）的武装状态。遥测 gyroArm 列直接打这个,

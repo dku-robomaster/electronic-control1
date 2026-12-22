@@ -49,7 +49,8 @@ file(GLOB APP_SRCS_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/3_Chariot/1_Module/Gimbal/Gimbal_Motor/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/3_Chariot/2_Posture/Posture/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/3_Chariot/1_Module/Chassis/*.cpp
-    ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/4_Interaction/*.cpp
+    # 交互层按功能分目录: robot/chassis/gimbal/booster/supercap/vision/referee
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/4_Interaction/*/*.cpp
    )
 
 set(MX_Application_Src
@@ -128,7 +129,7 @@ endif()
 # ---------------------------------------------------------------------------
 # 发射机构【热量限制】开关
 #
-# 默认值在 USER_Files/4_Interaction/booster_heat_config.h 里（宏 BOOSTER_HEAT_ENABLE）。
+# 默认值在 USER_Files/4_Interaction/booster/booster_heat_config.h 里（宏 BOOSTER_HEAT_ENABLE）。
 # 这里只提供【命令行覆盖】通道，不改默认值：
 #   cmake -S infantry1 -B build/xxx -DBOOSTER_HEAT_ENABLE=ON    → 热量限制生效
 #   cmake -S infantry1 -B build/xxx -DBOOSTER_HEAT_ENABLE=OFF   → 热量限制关掉
