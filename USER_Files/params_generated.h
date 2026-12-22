@@ -63,6 +63,26 @@ namespace Params
     constexpr float chassis_ramp_step_ang = 0.08f;  // 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
     constexpr float chassis_dynamic_resistance[4] = {0.1f, 0.0f, 0.1f, 0.0f};  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
 
+    // ── power_control ──
+    constexpr float power_control_buffer_energy_target = 60.0f;  // 缓冲能量外环目标, J；2027 联盟赛规则缓冲能量上限 Q=60 J，也作为满能量目标。
+    constexpr float power_control_energy_pid_kp = 2.0f;  // 能量外环比例增益, W/J；能量低于目标时降低内环功率目标给缓冲充电。
+    constexpr float power_control_energy_pid_ki = 0.0f;  // 能量外环积分增益, W/(J·s)；目标在物理上限，初值置0防积分长期压低功率。
+    constexpr float power_control_energy_pid_kd = 0.0f;  // 能量外环微分增益, W·s/J；缓冲能量是10Hz整数，初值不用D。
+    constexpr float power_control_energy_pid_i_out_max = 0.0f;  // 能量外环积分项输出上限, W（Ki=0时不用）。
+    constexpr float power_control_energy_pid_out_max = 30.0f;  // 能量外环修正幅值上限, W；限制最多从裁判功率上限中扣多少。
+    constexpr float power_control_energy_pid_d_t = 0.1f;  // 能量外环周期, s；与裁判0x0202的10Hz更新一致。
+    constexpr float power_control_energy_pid_dead_zone = 0.1f;  // 能量外环误差死区, J；过滤1J量化边界附近的抖动。
+    constexpr bool power_control_energy_pid_anti_windup = true;  // 能量外环条件积分抗饱和开关。
+    constexpr float power_control_estimated_power_filter_tau = 0.05f;  // 估算底盘功率的一阶低通时间常数, s；0 = 不滤波。
+    constexpr float power_control_power_pid_kp = 0.35f;  // 功率内环比例增益：输出功率修正W / 功率误差W，初值0.35。
+    constexpr float power_control_power_pid_ki = 0.0f;  // 功率内环积分增益, W/(W·s)；初值0，实车标定后再决定是否启用。
+    constexpr float power_control_power_pid_kd = 0.0f;  // 功率内环微分增益, W·s/W；估算功率有噪声，初值不用D。
+    constexpr float power_control_power_pid_i_out_max = 20.0f;  // 功率内环积分项输出上限, W（Ki=0时不用）。
+    constexpr float power_control_power_pid_out_max = 40.0f;  // 功率内环修正幅值上限, W；正量放宽，负量收紧。
+    constexpr float power_control_power_pid_d_t = 0.002f;  // 功率内环周期, s；与底盘2ms控制周期一致。
+    constexpr float power_control_power_pid_dead_zone = 0.2f;  // 功率内环误差死区, W。
+    constexpr bool power_control_power_pid_anti_windup = true;  // 功率内环条件积分抗饱和开关。
+
     // ── gimbal ──
     constexpr float gimbal_yaw_current_sign = 1.0f;  // yaw 电流极性, +1 / -1
     constexpr float gimbal_pitch_current_sign = 1.0f;  // pitch 电流极性, +1 / -1

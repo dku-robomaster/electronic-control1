@@ -77,11 +77,8 @@ public:
     // 能量机关切换回装甲板定时器
     Class_Timer Timer_Rune_To_Armor;
 
-    // 超级电容对底盘功率控制PID
-    Class_PID PID_Supercap_Chassis_Power;
-
-    // 裁判系统对底盘功率控制PID
-    Class_PID PID_Referee_Chassis_Power;
+    // 底盘功率外环：目标=裁判缓冲能量上限，反馈=裁判当前缓冲能量，输出=允许功率的修正量。
+    Class_PID PID_Chassis_Energy;
 
     // 遥控器
     Class_DR16 DR16;
@@ -119,8 +116,6 @@ public:
     void TIM_100ms_Alive_PeriodElapsedCallback();
 
     void TIM_100ms_Calculate_Callback();
-
-    void TIM_10ms_Calculate_PeriodElapsedCallback();
 
     void TIM_2ms_Calculate_PeriodElapsedCallback();
 

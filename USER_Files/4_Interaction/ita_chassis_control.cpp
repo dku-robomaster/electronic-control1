@@ -20,45 +20,45 @@ void Class_Robot::Chassis_Control()
     static float s_no_gimbal_spin_reference = 0.0f;
     static bool s_no_gimbal_spin_reference_valid = false;
 
-    // 无裁判或数据不可信时固定用调试兜底 120 W; 裁判在线且可信时只信裁判下发的功率上限。
-    float tmp_chassis_power_limit_max = Params::chassis_power_limit_max;
-    if (Referee.Get_Status() != Referee_Status_DISABLE &&
-        Referee.Get_Referee_Trust_Status() != Referee_Data_Status_DISABLE)
-    {
-        const float referee_power_limit_max = Referee.Get_Self_Chassis_Power_Max();
-        // 在线但数据异常为0时不给底盘120 W, 沿用25 W最小安全兜底。
-        tmp_chassis_power_limit_max = (referee_power_limit_max >= 1.0f)
-                                      ? referee_power_limit_max : 25.0f;
-    }
+    // 功率级联控制。只有链路在线、可信且0x0201/0x0202都新鲜时才启用能量外环。
+    static float s_power_inner_target = Params::chassis_power_limit_max;
+    static uint16_t s_energy_pid_divider = 0U;
+    const bool referee_power_reliable =
+        (Referee.Get_Status() == Referee_Status_ENABLE) &&
+        (Referee.Get_Referee_Trust_Status() == Referee_Data_Status_ENABLE) &&
+        (Referee.Get_Robot_Status_Ready() == Referee_Data_Status_ENABLE) &&
+        (Referee.Get_Power_Heat_Ready() == Referee_Data_Status_ENABLE);
 
-    // 根据超级电容决定功率。为了和以后的超级电容适配
-    if (Supercap.Get_Status() == Supercap_24_Status_ENABLE && Supercap_Enable == true)
+    if (referee_power_reliable)
     {
-        // 超级电容在线且启用
-        // 有电
-        if(Supercap.Get_Energy_Status() == Supercap_24_Energy_Status_NORMAL)
+        // 外环按100ms运行，与裁判0x0202的10Hz更新一致；中间保持上次目标。
+        if (s_energy_pid_divider == 0U)
         {
-            if (Supercap_Accelerate_Status == true)
-            {
-                // 主动加速
-                if (Supercap_Burst_Mode_Status == true)
-                {
-                    // 爆发加速
-                    tmp_chassis_power_limit_max += 250.0f;
-                }
-                else
-                {
-                    // 一般加速
-                    tmp_chassis_power_limit_max += 75.0f;
-                }
-            }
+            const float referee_power_limit_max = Referee.Get_Self_Chassis_Power_Max();
+            const float power_feedforward = (referee_power_limit_max >= 1.0f)
+                                            ? referee_power_limit_max : 25.0f;
+            // 标准PID误差=E目标-E当前：能量不足时Out为正，因此修正量取负号去压低功率目标。
+            PID_Chassis_Energy.Set_Target(Params::power_control_buffer_energy_target);
+            PID_Chassis_Energy.Set_Now(Referee.Get_Chassis_Energy_Buffer());
+            PID_Chassis_Energy.TIM_Calculate_PeriodElapsedCallback();
+            float energy_power_correction = -PID_Chassis_Energy.Get_Out();
+            float inner_target = power_feedforward + energy_power_correction;
+            if (inner_target < 0.0f) inner_target = 0.0f;
+            const float target_upper = power_feedforward + Params::power_control_energy_pid_out_max;
+            if (inner_target > target_upper) inner_target = target_upper;
+            s_power_inner_target = inner_target;
         }
+        if (++s_energy_pid_divider >= 100U) s_energy_pid_divider = 0U;
     }
-    if (Supercap.Get_Status() == Supercap_24_Status_ENABLE)
+    else
     {
-        tmp_chassis_power_limit_max += PID_Referee_Chassis_Power.Get_Out();}
-   
-    Chassis.Set_Power_Limit_Max(tmp_chassis_power_limit_max);
+        // 无可靠裁判：关掉能量外环，只保留底盘功率内环，内环目标只用设定值120W。
+        PID_Chassis_Energy.Set_Integral_Error(0.0f);
+        s_energy_pid_divider = 0U;
+        s_power_inner_target = Params::chassis_power_limit_max;
+    }
+    // Chassis.PID_Power每2ms以该值为目标；其输出再经比例系数限制四轮功率。
+    Chassis.Set_Power_Limit_Max(s_power_inner_target);
 
     // 速度上限与加减速规划控制
     float tmp_chassis_velocity_max, tmp_chassis_omega_max;

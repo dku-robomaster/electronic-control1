@@ -1,10 +1,9 @@
 /**
  * @file dvc_referee.cpp
  * @author yssickjgd (1345578933@qq.com)
- * @brief PM01裁判系统
- * @version 0.1
- * @date 2023-08-29 0.1 23赛季定稿
- * @date 2024-01-30 1.1 适配1.6.1通信协议
+ * @brief 裁判系统常规串口链路接收驱动
+ * @version 2.0
+ * @date 2026-12-22 2.0 按 RoboMaster 2027 高校系列赛通信协议 V1.0.0 重写接收解析
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
@@ -13,6 +12,7 @@
 /* Includes ------------------------------------------------------------------*/
 
 #include "dvc_referee.h"
+#include <string.h>
 
 /* Private macros ------------------------------------------------------------*/
 
@@ -540,484 +540,257 @@ static const uint16_t crc_16_table[256] = {0x0000,
 
 /* Function prototypes -------------------------------------------------------*/
 
-/**
- * @brief 裁判系统初始化
- *
- * @param __huart 指定的UART
- * @param __Frame_Header 数据包头标
- */
+namespace
+{
+constexpr uint16_t kRefereeHeaderSize = 5U;
+constexpr uint16_t kRefereeFrameOverhead = 9U; // header 5 + cmd 2 + CRC16 2
+constexpr uint16_t kRefereeMaxDataLength = 256U - kRefereeFrameOverhead;
+}
+
 void Class_Referee::Init(UART_HandleTypeDef *huart, uint8_t __Frame_Header)
 {
-    if (huart->Instance == USART1)
+    UART_Manage_Object = nullptr;
+    if (huart != nullptr)
     {
-        UART_Manage_Object = &UART1_Manage_Object;
-    }
-    else if (huart->Instance == USART2)
-    {
-        UART_Manage_Object = &UART2_Manage_Object;
-    }
-    else if (huart->Instance == USART3)
-    {
-        UART_Manage_Object = &UART3_Manage_Object;
-    }
-    else if (huart->Instance == UART4)
-    {
-        UART_Manage_Object = &UART4_Manage_Object;
-    }
-    else if (huart->Instance == UART5)
-    {
-        UART_Manage_Object = &UART5_Manage_Object;
-    }
-    else if (huart->Instance == USART6)
-    {
-        UART_Manage_Object = &UART6_Manage_Object;
+        if (huart->Instance == USART1) UART_Manage_Object = &UART1_Manage_Object;
+        else if (huart->Instance == USART2) UART_Manage_Object = &UART2_Manage_Object;
+        else if (huart->Instance == USART3) UART_Manage_Object = &UART3_Manage_Object;
+        else if (huart->Instance == UART4) UART_Manage_Object = &UART4_Manage_Object;
+        else if (huart->Instance == UART5) UART_Manage_Object = &UART5_Manage_Object;
+        else if (huart->Instance == USART6) UART_Manage_Object = &UART6_Manage_Object;
     }
     Frame_Header = __Frame_Header;
+    Valid_Frame_Count = 0U;
+    Pre_Valid_Frame_Count = 0U;
+    Rx_Assembly_Length = 0U;
+    Referee_Status = Referee_Status_DISABLE;
+    Robot_Status_Ready = Referee_Data_Status_DISABLE;
+    Power_Heat_Ready = Referee_Data_Status_DISABLE;
+    Robot_Status_Last_Tick = 0U;
+    Power_Heat_Last_Tick = 0U;
 }
 
-/**
- * @brief UART通信发送UI函数
- *
- * @param Graphic_1 图形地址
- */
-void Class_Referee::UART_Send_Interaction_UI_Graphic_1(Struct_Referee_Data_Interaction_Graphic_Config *Graphic_1)
-{
-    Struct_Referee_UART_Data *tmp_buffer = (Struct_Referee_UART_Data *) UART_Manage_Object->Tx_Buffer;
-
-    // 裁判系统帧头
-    tmp_buffer->Frame_Header = 0xa5;
-    tmp_buffer->Data_Length = sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_1) - 2;
-    tmp_buffer->Sequence = Sequence;
-    tmp_buffer->CRC_8 = Verify_CRC_8((uint8_t *) tmp_buffer, 4);
-    tmp_buffer->Referee_Command_ID = Referee_Command_ID_INTERACTION;
-
-    // 交互帧头
-    Struct_Referee_Tx_Data_Interaction_Graphic_1 *tmp_data = (Struct_Referee_Tx_Data_Interaction_Graphic_1 *) tmp_buffer->Data;
-    tmp_data->Header = Referee_Interaction_Command_ID_UI_GRAPHIC_1;
-    tmp_data->Sender = Robot_Status.Robot_ID;
-    tmp_data->Receiver = static_cast<Enum_Referee_Data_Robots_Client_ID>((int) (Robot_Status.Robot_ID) + 0x100);
-
-    // UI发一个图形帧内容
-    tmp_data->Graphic[0] = *Graphic_1;
-
-    tmp_data->CRC_16 = Verify_CRC_16((uint8_t *) tmp_buffer, 7 + tmp_buffer->Data_Length);
-
-    HAL_UART_Transmit(UART_Manage_Object->UART_Handler, (uint8_t *) tmp_buffer, 7 + sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_1), 100);
-
-    Sequence++;
-}
-
-/**
- * @brief UART通信发送UI函数
- *
- * @param Graphic_1 图形地址
- * @param Graphic_2 图形地址
- */
-void Class_Referee::UART_Send_Interaction_UI_Graphic_2(Struct_Referee_Data_Interaction_Graphic_Config *Graphic_1, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_2)
-{
-    Struct_Referee_UART_Data *tmp_buffer = (Struct_Referee_UART_Data *) UART_Manage_Object->Tx_Buffer;
-
-    // 裁判系统帧头
-    tmp_buffer->Frame_Header = 0xa5;
-    tmp_buffer->Data_Length = sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_2) - 2;
-    tmp_buffer->Sequence = Sequence;
-    tmp_buffer->CRC_8 = Verify_CRC_8((uint8_t *) tmp_buffer, 4);
-    tmp_buffer->Referee_Command_ID = Referee_Command_ID_INTERACTION;
-
-    // 交互帧头
-    Struct_Referee_Tx_Data_Interaction_Graphic_2 *tmp_data = (Struct_Referee_Tx_Data_Interaction_Graphic_2 *) tmp_buffer->Data;
-    tmp_data->Header = Referee_Interaction_Command_ID_UI_GRAPHIC_2;
-    tmp_data->Sender = Robot_Status.Robot_ID;
-    tmp_data->Receiver = static_cast<Enum_Referee_Data_Robots_Client_ID>((int) (Robot_Status.Robot_ID) + 0x100);
-
-    // UI发两个图形帧内容
-    tmp_data->Graphic[0] = *Graphic_1;
-    tmp_data->Graphic[1] = *Graphic_2;
-
-    tmp_data->CRC_16 = Verify_CRC_16((uint8_t *) tmp_buffer, 7 + tmp_buffer->Data_Length);
-
-    HAL_UART_Transmit(UART_Manage_Object->UART_Handler, (uint8_t *) tmp_buffer, 7 + sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_2), 100);
-
-    Sequence++;
-}
-
-/**
- * @brief UART通信发送UI函数
- *
- * @param Graphic_1 图形地址
- * @param Graphic_2 图形地址
- * @param Graphic_3 图形地址
- * @param Graphic_4 图形地址
- * @param Graphic_5 图形地址
- */
-void Class_Referee::UART_Send_Interaction_UI_Graphic_5(Struct_Referee_Data_Interaction_Graphic_Config *Graphic_1, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_2, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_3, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_4, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_5)
-{
-    Struct_Referee_UART_Data *tmp_buffer = (Struct_Referee_UART_Data *) UART_Manage_Object->Tx_Buffer;
-
-    // 裁判系统帧头
-    tmp_buffer->Frame_Header = 0xa5;
-    tmp_buffer->Data_Length = sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_5) - 2;
-    tmp_buffer->Sequence = Sequence;
-    tmp_buffer->CRC_8 = Verify_CRC_8((uint8_t *) tmp_buffer, 4);
-    tmp_buffer->Referee_Command_ID = Referee_Command_ID_INTERACTION;
-
-    // 交互帧头
-    Struct_Referee_Tx_Data_Interaction_Graphic_5 *tmp_data = (Struct_Referee_Tx_Data_Interaction_Graphic_5 *) tmp_buffer->Data;
-    tmp_data->Header = Referee_Interaction_Command_ID_UI_GRAPHIC_5;
-    tmp_data->Sender = Robot_Status.Robot_ID;
-    tmp_data->Receiver = static_cast<Enum_Referee_Data_Robots_Client_ID>((int) (Robot_Status.Robot_ID) + 0x100);
-
-    // UI发五个图形帧内容
-    tmp_data->Graphic[0] = *Graphic_1;
-    tmp_data->Graphic[1] = *Graphic_2;
-    tmp_data->Graphic[2] = *Graphic_3;
-    tmp_data->Graphic[3] = *Graphic_4;
-    tmp_data->Graphic[4] = *Graphic_5;
-
-    tmp_data->CRC_16 = Verify_CRC_16((uint8_t *) tmp_buffer, 7 + tmp_buffer->Data_Length);
-
-    HAL_UART_Transmit(UART_Manage_Object->UART_Handler, (uint8_t *) tmp_buffer, 7 + sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_5), 100);
-
-    Sequence++;
-}
-
-/**
- * @brief UART通信发送UI函数
- *
- * @param Graphic_1 图形地址
- * @param Graphic_2 图形地址
- * @param Graphic_3 图形地址
- * @param Graphic_4 图形地址
- * @param Graphic_5 图形地址
- * @param Graphic_6 图形地址
- * @param Graphic_7 图形地址
- */
-void Class_Referee::UART_Send_Interaction_UI_Graphic_7(Struct_Referee_Data_Interaction_Graphic_Config *Graphic_1, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_2, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_3, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_4, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_5, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_6, Struct_Referee_Data_Interaction_Graphic_Config *Graphic_7)
-{
-    Struct_Referee_UART_Data *tmp_buffer = (Struct_Referee_UART_Data *) UART_Manage_Object->Tx_Buffer;
-
-    // 裁判系统帧头
-    tmp_buffer->Frame_Header = 0xa5;
-    tmp_buffer->Data_Length = sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_7) - 2;
-    tmp_buffer->Sequence = Sequence;
-    tmp_buffer->CRC_8 = Verify_CRC_8((uint8_t *) tmp_buffer, 4);
-    tmp_buffer->Referee_Command_ID = Referee_Command_ID_INTERACTION;
-
-    // 交互帧头
-    Struct_Referee_Tx_Data_Interaction_Graphic_7 *tmp_data = (Struct_Referee_Tx_Data_Interaction_Graphic_7 *) tmp_buffer->Data;
-    tmp_data->Header = Referee_Interaction_Command_ID_UI_GRAPHIC_7;
-    tmp_data->Sender = Robot_Status.Robot_ID;
-    tmp_data->Receiver = static_cast<Enum_Referee_Data_Robots_Client_ID>((int) (Robot_Status.Robot_ID) + 0x100);
-
-    // UI发七个图形帧内容
-    tmp_data->Graphic[0] = *Graphic_1;
-    tmp_data->Graphic[1] = *Graphic_2;
-    tmp_data->Graphic[2] = *Graphic_3;
-    tmp_data->Graphic[3] = *Graphic_4;
-    tmp_data->Graphic[4] = *Graphic_5;
-    tmp_data->Graphic[5] = *Graphic_6;
-    tmp_data->Graphic[6] = *Graphic_7;
-
-    tmp_data->CRC_16 = Verify_CRC_16((uint8_t *) tmp_buffer, 7 + tmp_buffer->Data_Length);
-
-    HAL_UART_Transmit(UART_Manage_Object->UART_Handler, (uint8_t *) tmp_buffer, 7 + sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_7), 100);
-
-    Sequence++;
-}
-
-/**
- * @brief UART通信发送UI函数
- *
- * @param Graphic_String 图形地址
- * @param String_Content 字符串地址
- */
-void Class_Referee::UART_Send_Interaction_UI_Graphic_String(Struct_Referee_Data_Interaction_Graphic_Config *Graphic_String, const char *String_Content)
-{
-    Struct_Referee_UART_Data *tmp_buffer = (Struct_Referee_UART_Data *) UART_Manage_Object->Tx_Buffer;
-
-    // 裁判系统帧头
-    tmp_buffer->Frame_Header = 0xa5;
-    tmp_buffer->Data_Length = sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_String) - 2;
-    tmp_buffer->Sequence = Sequence;
-    tmp_buffer->CRC_8 = Verify_CRC_8((uint8_t *) tmp_buffer, 4);
-    tmp_buffer->Referee_Command_ID = Referee_Command_ID_INTERACTION;
-
-    // 交互帧头
-    Struct_Referee_Tx_Data_Interaction_Graphic_String *tmp_data = (Struct_Referee_Tx_Data_Interaction_Graphic_String *) tmp_buffer->Data;
-    tmp_data->Header = Referee_Interaction_Command_ID_UI_GRAPHIC_STRING;
-    tmp_data->Sender = Robot_Status.Robot_ID;
-    tmp_data->Receiver = static_cast<Enum_Referee_Data_Robots_Client_ID>((int) (Robot_Status.Robot_ID) + 0x100);
-
-    // UI发字符串帧内容
-    tmp_data->Graphic_String = *Graphic_String;
-    bzero(tmp_data->String, 30);
-    strcpy((char *) tmp_data->String, String_Content);
-
-    tmp_data->CRC_16 = Verify_CRC_16((uint8_t *) tmp_buffer, 7 + tmp_buffer->Data_Length);
-
-    HAL_UART_Transmit(UART_Manage_Object->UART_Handler, (uint8_t *) tmp_buffer, 7 + sizeof(Struct_Referee_Tx_Data_Interaction_Graphic_String), 80);
-
-    Sequence++;
-}
-
-/**
- * @brief UART通信接收回调函数
- *
- * @param Rx_Data 接收的数据
- */
 void Class_Referee::UART_RxCpltCallback(uint8_t *Rx_Data, uint16_t Length)
 {
-    // 滑动窗口, 判断裁判系统是否在线
-    Flag += 1;
+    if (Rx_Data == nullptr || Length == 0U || UART_Manage_Object == nullptr)
+    {
+        return;
+    }
 
-    Data_Process(Length);
+    if (Length > sizeof(Rx_Assembly))
+    {
+        Rx_Data += Length - sizeof(Rx_Assembly);
+        Length = sizeof(Rx_Assembly);
+        Rx_Assembly_Length = 0U;
+    }
+    const uint16_t space = static_cast<uint16_t>(sizeof(Rx_Assembly) - Rx_Assembly_Length);
+    if (Length > space)
+    {
+        // 异常长残留：丢最旧字节，保留最新数据重新找同步头。
+        const uint16_t drop = static_cast<uint16_t>(Length - space);
+        if (drop < Rx_Assembly_Length)
+        {
+            memmove(Rx_Assembly, Rx_Assembly + drop, Rx_Assembly_Length - drop);
+            Rx_Assembly_Length = static_cast<uint16_t>(Rx_Assembly_Length - drop);
+        }
+        else
+        {
+            Rx_Assembly_Length = 0U;
+        }
+    }
+    const uint16_t append = static_cast<uint16_t>((sizeof(Rx_Assembly) - Rx_Assembly_Length < Length)
+                                                   ? (sizeof(Rx_Assembly) - Rx_Assembly_Length) : Length);
+    memcpy(Rx_Assembly + Rx_Assembly_Length, Rx_Data, append);
+    Rx_Assembly_Length = static_cast<uint16_t>(Rx_Assembly_Length + append);
+
+    uint16_t pos = 0U;
+    while (static_cast<uint16_t>(Rx_Assembly_Length - pos) >= kRefereeFrameOverhead)
+    {
+        if (Rx_Assembly[pos] != Frame_Header)
+        {
+            ++pos;
+            continue;
+        }
+        const uint16_t data_length = static_cast<uint16_t>(Rx_Assembly[pos + 1U]) |
+                                     (static_cast<uint16_t>(Rx_Assembly[pos + 2U]) << 8);
+        if (data_length > kRefereeMaxDataLength)
+        {
+            ++pos;
+            continue;
+        }
+        const uint16_t total = static_cast<uint16_t>(data_length + kRefereeFrameOverhead);
+        if (static_cast<uint16_t>(Rx_Assembly_Length - pos) < total)
+        {
+            break; // 半帧留给下一次 DMA IDLE 回调。
+        }
+        if (Verify_CRC_8(Rx_Assembly + pos, 4U) != Rx_Assembly[pos + 4U])
+        {
+            ++pos;
+            continue;
+        }
+        const uint16_t crc_offset = static_cast<uint16_t>(pos + 7U + data_length);
+        const uint16_t tail_crc = static_cast<uint16_t>(Rx_Assembly[crc_offset]) |
+                                  (static_cast<uint16_t>(Rx_Assembly[crc_offset + 1U]) << 8);
+        if (Verify_CRC_16(Rx_Assembly + pos, 7U + data_length) != tail_crc)
+        {
+            ++pos;
+            continue;
+        }
+        const uint16_t command_id = static_cast<uint16_t>(Rx_Assembly[pos + 5U]) |
+                                    (static_cast<uint16_t>(Rx_Assembly[pos + 6U]) << 8);
+        Dispatch(command_id, Rx_Assembly + pos + 7U, data_length);
+        pos = static_cast<uint16_t>(pos + total);
+    }
+
+    if (pos > 0U)
+    {
+        const uint16_t remain = static_cast<uint16_t>(Rx_Assembly_Length - pos);
+        if (remain > 0U)
+        {
+            memmove(Rx_Assembly, Rx_Assembly + pos, remain);
+        }
+        Rx_Assembly_Length = remain;
+    }
 }
 
-/**
- * @brief TIM定时器中断定期检测裁判系统是否存活
- *
- */
+void Class_Referee::Dispatch(uint16_t Command_ID, const uint8_t *Data, uint16_t Data_Length)
+{
+    ++Valid_Frame_Count;
+    switch (Command_ID)
+    {
+    case Referee_Command_ID_GAME_STATUS:
+        if (Data_Length == sizeof(Game_Status)) memcpy(&Game_Status, Data, sizeof(Game_Status));
+        break;
+    case Referee_Command_ID_GAME_RESULT:
+        if (Data_Length == sizeof(Game_Result)) memcpy(&Game_Result, Data, sizeof(Game_Result));
+        break;
+    case Referee_Command_ID_GAME_ROBOT_HP:
+        if (Data_Length == sizeof(Game_Robot_HP)) memcpy(&Game_Robot_HP, Data, sizeof(Game_Robot_HP));
+        break;
+    case Referee_Command_ID_EVENT_SELF_DATA:
+        if (Data_Length == sizeof(Event_Self_Data)) memcpy(&Event_Self_Data, Data, sizeof(Event_Self_Data));
+        break;
+    case Referee_Command_ID_EVENT_SELF_REFEREE_WARNING:
+        if (Data_Length == sizeof(Event_Referee_Warning)) memcpy(&Event_Referee_Warning, Data, sizeof(Event_Referee_Warning));
+        break;
+    case Referee_Command_ID_EVENT_SELF_DART_STATUS:
+        if (Data_Length == sizeof(Event_Dart_Status)) memcpy(&Event_Dart_Status, Data, sizeof(Event_Dart_Status));
+        break;
+    case Referee_Command_ID_ROBOT_STATUS:
+        if (Data_Length == sizeof(Robot_Status))
+        {
+            memcpy(&Robot_Status, Data, sizeof(Robot_Status));
+            Robot_Status_Ready = Referee_Data_Status_ENABLE;
+            Robot_Status_Last_Tick = HAL_GetTick();
+        }
+        break;
+    case Referee_Command_ID_ROBOT_POWER_HEAT:
+        if (Data_Length == sizeof(Robot_Power_Heat))
+        {
+            memcpy(&Robot_Power_Heat, Data, sizeof(Robot_Power_Heat));
+            Power_Heat_Ready = Referee_Data_Status_ENABLE;
+            Power_Heat_Last_Tick = HAL_GetTick();
+        }
+        break;
+    case Referee_Command_ID_ROBOT_POSITION:
+        if (Data_Length == sizeof(Robot_Position)) memcpy(&Robot_Position, Data, sizeof(Robot_Position));
+        break;
+    case Referee_Command_ID_ROBOT_BUFF:
+        if (Data_Length == sizeof(Robot_Buff)) memcpy(&Robot_Buff, Data, sizeof(Robot_Buff));
+        break;
+    case Referee_Command_ID_ROBOT_DAMAGE:
+        if (Data_Length == sizeof(Robot_Damage)) memcpy(&Robot_Damage, Data, sizeof(Robot_Damage));
+        break;
+    case Referee_Command_ID_ROBOT_BOOSTER:
+        if (Data_Length == sizeof(Robot_Booster)) memcpy(&Robot_Booster, Data, sizeof(Robot_Booster));
+        break;
+    case Referee_Command_ID_ROBOT_REMAINING_AMMO:
+        if (Data_Length == sizeof(Robot_Remaining_Ammo)) memcpy(&Robot_Remaining_Ammo, Data, sizeof(Robot_Remaining_Ammo));
+        break;
+    case Referee_Command_ID_ROBOT_RFID:
+        if (Data_Length == sizeof(Robot_RFID)) memcpy(&Robot_RFID, Data, sizeof(Robot_RFID));
+        break;
+    case Referee_Command_ID_ROBOT_DART_COMMAND:
+        if (Data_Length == sizeof(Robot_Dart_Command)) memcpy(&Robot_Dart_Command, Data, sizeof(Robot_Dart_Command));
+        break;
+    case Referee_Command_ID_ROBOT_GROUND_LOCATION:
+        if (Data_Length == sizeof(Robot_Ground_Location)) memcpy(&Robot_Ground_Location, Data, sizeof(Robot_Ground_Location));
+        break;
+    case Referee_Command_ID_ROBOT_RADAR_MARK:
+        if (Data_Length == sizeof(Robot_Radar_Mark)) memcpy(&Robot_Radar_Mark, Data, sizeof(Robot_Radar_Mark));
+        break;
+    case Referee_Command_ID_ROBOT_SENTRY_DECISION:
+        if (Data_Length == sizeof(Robot_Sentry_Decision)) memcpy(&Robot_Sentry_Decision, Data, sizeof(Robot_Sentry_Decision));
+        break;
+    case Referee_Command_ID_ROBOT_RADAR_DECISION:
+        if (Data_Length == sizeof(Robot_Radar_Decision)) memcpy(&Robot_Radar_Decision, Data, sizeof(Robot_Radar_Decision));
+        break;
+    default:
+        break; // 含0x0301等按需发送命令：已过CRC，保留后续扩展，不污染固定字段。
+    }
+}
+
 void Class_Referee::TIM_1000ms_Alive_PeriodElapsedCallback()
 {
-    // 判断该时间段内是否接收过裁判系统数据
-    if (Flag == Pre_Flag)
+    if (UART_Manage_Object == nullptr)
     {
-        // 裁判系统断开连接
         Referee_Status = Referee_Status_DISABLE;
-
+        Robot_Status_Ready = Referee_Data_Status_DISABLE;
+        Power_Heat_Ready = Referee_Data_Status_DISABLE;
+        return;
+    }
+    if (Valid_Frame_Count == Pre_Valid_Frame_Count)
+    {
+        Referee_Status = Referee_Status_DISABLE;
         UART_Reinit(UART_Manage_Object->UART_Handler);
     }
     else
     {
-        // 裁判系统保持连接
         Referee_Status = Referee_Status_ENABLE;
     }
-    Pre_Flag = Flag;
+    Pre_Valid_Frame_Count = Valid_Frame_Count;
 }
 
-/**
- * @brief 裁判系统8bit循环冗余检验
- *
- * @param Message 消息
- * @param Length 字节数
- * @return uint8_t 校验码
- */
-uint8_t Class_Referee::Verify_CRC_8(uint8_t *Message, uint32_t Length)
+uint8_t Class_Referee::Verify_CRC_8(const uint8_t *Message, uint32_t Length)
 {
-    uint8_t index;
-    uint8_t check = 0xff;
-
-    if (Message == nullptr)
-    {
-        return (check);
-    }
-
+    uint8_t check = 0xffU;
+    if (Message == nullptr) return check;
     while (Length--)
     {
-        index = *Message;
-        Message++;
-        check = crc_8_table[check ^ index];
+        check = crc_8_table[check ^ (*Message++)];
     }
-    return (check);
+    return check;
 }
 
-/**
- * @brief 裁判系统16bit循环冗余检验
- *
- * @param Message 消息
- * @param Length 字节数
- * @return uint8_t 校验码
- */
-uint16_t Class_Referee::Verify_CRC_16(uint8_t *Message, uint32_t Length)
+uint16_t Class_Referee::Verify_CRC_16(const uint8_t *Message, uint32_t Length)
 {
-    uint8_t index;
-    uint16_t check = 0xffff;
-
-    if (Message == nullptr)
-    {
-        return (check);
-    }
-
+    uint16_t check = 0xffffU;
+    if (Message == nullptr) return check;
     while (Length--)
     {
-        index = *Message;
-        Message++;
-        check = ((uint16_t) (check) >> 8) ^ crc_16_table[((uint16_t) (check) ^ (uint16_t) (index)) & 0xff];
+        check = static_cast<uint16_t>((check >> 8) ^ crc_16_table[(check ^ (*Message++)) & 0xffU]);
     }
-    return (check);
+    return check;
 }
 
-/**
- * @brief 数据处理过程, 为节约性能不作校验但提供了接口
- * 如遇到大规模丢包或错乱现象, 可重新启用校验过程
- *
- */
-void Class_Referee::Data_Process(uint16_t Length)
-{
-    // 数据处理过程
-    Struct_Referee_UART_Data *tmp_buffer;
-
-    for (int i = 0; i < Length;)
-    {
-        tmp_buffer = (Struct_Referee_UART_Data *) &UART_Manage_Object->Rx_Buffer[i];
-
-        // 未通过头校验
-        if (tmp_buffer->Frame_Header != Frame_Header)
-        {
-            i++;
-            continue;
-        }
-        // 未通过CRC8校验, 顺一位继续判断
-        if (Verify_CRC_8((uint8_t *) tmp_buffer, 4) != tmp_buffer->CRC_8)
-        {
-            i++;
-            continue;
-        }
-        // 未通过CRC16校验, 跨过当前包继续判断
-        if (Verify_CRC_16((uint8_t *) tmp_buffer, 7 + tmp_buffer->Data_Length) != *(uint16_t *) ((uint32_t) tmp_buffer + 7 + tmp_buffer->Data_Length))
-        {
-            i += 9 + tmp_buffer->Data_Length;
-            continue;
-        }
-        // 通过校验但帧不够长
-        if (i + 7 + tmp_buffer->Data_Length + 2 > Length)
-        {
-            break;
-        }
-
-        switch (tmp_buffer->Referee_Command_ID)
-        {
-        case (Referee_Command_ID_GAME_STATUS):
-        {
-            memcpy(&Game_Status, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Game_Status));
-
-            break;
-        }
-        case (Referee_Command_ID_GAME_RESULT):
-        {
-            memcpy(&Game_Result, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Game_Result));
-
-            break;
-        }
-        case (Referee_Command_ID_GAME_ROBOT_HP):
-        {
-            memcpy(&Game_Robot_HP, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Game_Robot_HP));
-
-            break;
-        }
-        case (Referee_Command_ID_EVENT_SELF_DATA):
-        {
-            memcpy(&Event_Self_Data, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Event_Self_Data));
-
-            break;
-        }
-        case (Referee_Command_ID_EVENT_SELF_SUPPLY):
-        {
-            memcpy(&Event_Self_Supply, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Event_Self_Supply));
-
-            break;
-        }
-        case (Referee_Command_ID_EVENT_SELF_REFEREE_WARNING):
-        {
-            memcpy(&Event_Referee_Warning, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Event_Referee_Warning));
-
-            break;
-        }
-        case (Referee_Command_ID_EVENT_SELF_DART_STATUS):
-        {
-            memcpy(&Event_Dart_Status, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Event_Dart_Status));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_STATUS):
-        {
-            memcpy(&Robot_Status, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Status));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_POWER_HEAT):
-        {
-            memcpy(&Robot_Power_Heat, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Power_Heat));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_POSITION):
-        {
-            memcpy(&Robot_Position, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Position));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_BUFF):
-        {
-            memcpy(&Robot_Buff, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Buff));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_AERIAL_STATUS):
-        {
-            memcpy(&Robot_Aerial_Status, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Aerial_Status));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_DAMAGE):
-        {
-            memcpy(&Robot_Damage, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Damage));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_BOOSTER):
-        {
-            memcpy(&Robot_Booster, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Booster));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_REMAINING_AMMO):
-        {
-            memcpy(&Robot_Remaining_Ammo, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Remaining_Ammo));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_RFID):
-        {
-            memcpy(&Robot_RFID, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_RFID));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_DART_COMMAND):
-        {
-            memcpy(&Robot_Dart_Command, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Dart_Command));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_SENTRY_LOCATION):
-        {
-            memcpy(&Robot_Dart_Command, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Sentry_Location));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_RADAR_MARK):
-        {
-            memcpy(&Robot_Dart_Command, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Radar_Mark));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_SENTRY_DECISION):
-        {
-            memcpy(&Robot_Dart_Command, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Sentry_Decision));
-
-            break;
-        }
-        case (Referee_Command_ID_ROBOT_RADAR_DECISION):
-        {
-            memcpy(&Robot_Dart_Command, tmp_buffer->Data, sizeof(Struct_Referee_Rx_Data_Robot_Radar_Decision));
-
-            break;
-        }
-        }
-
-        // 缓冲区直接推移
-        i += 7 + tmp_buffer->Data_Length + 2;
-    }
-}
+static_assert(sizeof(Struct_Referee_Rx_Data_Game_Status) == 11U, "0x0001 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Game_Result) == 1U, "0x0002 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Game_Robot_HP) == 24U, "0x0003 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Event_Self_Data) == 8U, "0x0101 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Event_Referee_Warning) == 3U, "0x0104 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Event_Dart_Status) == 3U, "0x0105 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Status) == 17U, "0x0201 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Power_Heat) == 14U, "0x0202 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Position) == 12U, "0x0203 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Buff) == 7U, "0x0204 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Damage) == 7U, "0x0206 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Booster) == 7U, "0x0207 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Remaining_Ammo) == 8U, "0x0208 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_RFID) == 6U, "0x0209 data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Dart_Command) == 6U, "0x020A data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Ground_Location) == 40U, "0x020B data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Radar_Mark) == 2U, "0x020C data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Sentry_Decision) == 14U, "0x020D data length");
+static_assert(sizeof(Struct_Referee_Rx_Data_Robot_Radar_Decision) == 8U, "0x020E data length");
 
 /************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

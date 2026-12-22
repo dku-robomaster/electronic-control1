@@ -74,6 +74,19 @@ void Class_Chassis::Init()
                       PID_D_First_DISABLE,
                       Params::chassis_yaw_angle_anti_windup);
 
+    // 功率内环: 目标 W, 反馈为四轮反馈电流估算的实际总功率 W, 输出为功率预算修正 W。
+    PID_Power.Init(Params::power_control_power_pid_kp,
+                   Params::power_control_power_pid_ki,
+                   Params::power_control_power_pid_kd,
+                   0.0f,
+                   Params::power_control_power_pid_i_out_max,
+                   Params::power_control_power_pid_out_max,
+                   Params::power_control_power_pid_d_t,
+                   Params::power_control_power_pid_dead_zone,
+                   0.0f, 0.0f, 0.0f,
+                   PID_D_First_DISABLE,
+                   Params::power_control_power_pid_anti_windup);
+
     // 轮向电机初始化 (C620 × 4, 麦轮无需舵向电机)
     // 减速比在 params.yaml 的 chassis.gearbox_rate —— 换减速箱只改那里
 
@@ -503,7 +516,50 @@ void Class_Chassis::Output_To_Motor()
  */
 void Class_Chassis::_Power_Limit_Control()
 {
-    float available_power = Power_Limit_Max;
+    // 内环测量：四轮反馈电流×转速估算的实际功率之和（拖拽/制动负功率也计入净值）。
+    float raw_estimated_power = 0.0f;
+    for (int i = 0; i < 4; i++)
+    {
+        raw_estimated_power += Motor_Wheel[i].Get_Now_Power();
+    }
+    const float filter_tau = Params::power_control_estimated_power_filter_tau;
+    if (filter_tau > 0.0f)
+    {
+        const float alpha = Params::power_control_power_pid_d_t / (filter_tau + Params::power_control_power_pid_d_t);
+        Now_Power_Estimate += alpha * (raw_estimated_power - Now_Power_Estimate);
+    }
+    else
+    {
+        Now_Power_Estimate = raw_estimated_power;
+    }
+
+    if (Chassis_Control_Type == Chassis_Control_Type_DISABLE)
+    {
+        PID_Power.Set_Integral_Error(0.0f);
+        PID_Power.Set_Target(0.0f);
+        PID_Power.Set_Now(Now_Power_Estimate);
+        PID_Power.TIM_Calculate_PeriodElapsedCallback();
+        Power_Budget = 0.0f;
+        Wheel_Factor = 1.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            Motor_Wheel[i].Set_Power_Factor(1.0f);
+        }
+        return;
+    }
+
+    // 内环位置式PID：目标=Power_Limit_Max（有裁判时是能量外环修正后的预算目标，否则是120W）。
+    // 输出是功率修正；与目标前馈相加得到本拍允许功率，再由原比例因子分配到各正功率轮。
+    PID_Power.Set_Target(Power_Limit_Max);
+    PID_Power.Set_Now(Now_Power_Estimate);
+    PID_Power.TIM_Calculate_PeriodElapsedCallback();
+    Power_Budget = Power_Limit_Max + PID_Power.Get_Out();
+    if (Power_Budget < 0.0f)
+    {
+        Power_Budget = 0.0f;
+    }
+
+    float available_power = Power_Budget;
     float consume_power = 0.0f;
     float wheel_consume_power = 0.0f;
     float wheel_power_single[4];

@@ -40,6 +40,7 @@ file(GLOB APP_SRCS_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/DR16/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/Manifold/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/Motor/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/Referee/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/AHRS/AHRS_BMI088/*.cpp
     # Serialplot 已并入 USART1（跟手柄回传共用），模块删掉，这里不再编译
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/3_Chariot/1_Module/Booster/*.cpp

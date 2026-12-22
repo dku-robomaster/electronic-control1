@@ -19,23 +19,6 @@
  */
 void Class_Robot::Init()
 {
-    /*
-    // 未按过状态，松开状态，按下状态，长按状态
-    FSM_DR16_Left_Mouse_Press_Hold.Robot = this;
-    FSM_DR16_Left_Mouse_Press_Hold.Init(4, FSM_Press_Hold_Status_STOP);
-
-    // 热量自检测逻辑初始化
-    FSM_Heat_Detector.Robot = this;
-    FSM_Heat_Detector.Init(2, FSM_Heat_Detector_Status_CLOSE);
-
-    // 一键调头定时器初始化
-    Timer_Turn_About.Init(3000);
-
-    // 视觉切换目标定时器初始化
-    Timer_Switch_Target.Init(1);
-
-    // 能量机关切换回装甲板定时器初始化
-    Timer_Rune_To_Armor.Init(1);*/
 
 #if LAUNCHER_BENCH
     // 台架版：只初始化发射机构；键鼠上位机帧走 USART1（COM5，DR16 链路）。
@@ -48,6 +31,19 @@ void Class_Robot::Init()
 
     // 底盘裁判系统功率控制PID初始化
     //PID_Referee_Chassis_Power.Init(0.05f, 1.5f, 0.0f, 0.0f, 120.0f, 120.0f, 0.1f, 0.0f, 0.0f, 0.0f, 45.0f);
+
+    // 缓冲能量外环: 反馈 J, 输出 W 的功率修正；位置式PID，初值以P为主。
+    PID_Chassis_Energy.Init(Params::power_control_energy_pid_kp,
+                            Params::power_control_energy_pid_ki,
+                            Params::power_control_energy_pid_kd,
+                            0.0f,
+                            Params::power_control_energy_pid_i_out_max,
+                            Params::power_control_energy_pid_out_max,
+                            Params::power_control_energy_pid_d_t,
+                            Params::power_control_energy_pid_dead_zone,
+                            0.0f, 0.0f, 0.0f,
+                            PID_D_First_DISABLE,
+                            Params::power_control_energy_pid_anti_windup);
 
     // 遥控器初始化
     DR16.Init(&huart1);
@@ -75,28 +71,11 @@ void Class_Robot::Init()
     // 云台初始化：速度环反馈走编码器差分。
     Gimbal.Init();
     Gimbal.Set_Posture(&Posture);
-
-    // 中科大发射机构：M2006(C610)+双 GM3508(C620)。
-    // 默认失能；RB 短按一次开启摩擦轮（停火），再短按一次关闭（失能）。
-    //
-    // 【关键修复】删掉这里的三个 Set_* 覆盖。
-    //   它们会在 Init 之后把 crt_booster.h 里【唯一的数据源】覆盖掉,
-    //   导致前面几轮改的发射机构参数【根本没生效】—— 这是 最大的坑：
-    //     Set_Max_Ammo_Shoot_Frequency(15.0f) 覆盖了 crt_booster.h 的 8.0
-    //       => 连发实际跑在 15 发/s = 11.78 rad/s,
-    //          实测 222154 里连发段拨盘稳在 10.9 rad/s（精确吻合）,
-    //          比队友工程验证过的 6.283 rad/s(60 RPM)高 74%,
-    //          本地热量估算 5 秒打满 700 => 频率归零 => 拨盘停转
-    //          => "转一下停一下"的极限环 => 反馈的"连续的单发在卡顿"。
-    //     Set_Friction_Omega(40.0f) 覆盖了 crt_booster.h 的 60.0
-    //       => 此前"摩擦轮提速"完全没生效（实测 frTarget 恒为 40000 mrad/s）。
-    //     Set_Heat_Limit_Max(100.0f) 覆盖了交互层每拍下发的 700
-    //       => 热量上限只剩 100, 连发几乎立刻就停。
-    //   保留单一数据源（crt_booster.h + 交互层），参数改动才不会再"改了个寂寞"。
+    // 发射机构参数只保留单一数据源（crt_booster.h + 交互层），不要在 Init 后覆盖。
+    // 旧版在这里覆盖目标射频、摩擦轮转速和热量上限，会导致连发卡顿、提速无效。
     Booster.Init();
     Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
     // 摩擦轮目标转速：crt_booster.h 的 Friction_Omega = 700 rad/s（定稿）
-    //   【2026-11-26】对齐上游中科大框架原版（也是 700），比赛固件恒定此值。
     // 拨盘目标射速  : crt_booster.h 的 Target_Ammo_Shoot_Frequency = 12 发/s（定稿）
     // 热量上限/冷却 : ita_booster_control.cpp 每拍下发 700 / 10（RM 规则值）
 #endif
@@ -113,15 +92,12 @@ void Class_Robot::Loop()
     BMI088_Chassis.Sample_Task();
 
     // ── 视觉链路 ──────────────────────────────────────────────────
-    // 三件事按顺序：先消费 Jetson 回来的云台绝对角，再把本地状态回填，
-    // 最后按 50 Hz 发出去。放在 Loop 里而不是 main，是因为这些都是
-    // Class_Robot 的成员（Manifold_Control 还是 protected）。
+    //先消费 Jetson 回来的云台绝对角，再把本地状态回填，
+    // 最后按 50 Hz 发出去。
     Manifold_Control();
     Manifold_Data_Update();
     Manifold.TIM_10ms_Send_PeriodElapsedCallback();
-
-    // 视觉存活检测：1 秒一次。没收到帧就把 Manifold 判 DISABLE，
-    // Gimbal_Control() 里那道 Get_Status() 门随之关闭，云台退回速控。
+    // 视觉存活检测：1 秒一次。没收到帧就把 Manifold 判 DISABLE，云台退出视觉注入，转手动位控。
     {
         static uint32_t last_manifold_alive = 0;
         if (HAL_GetTick() - last_manifold_alive >= 1000)
@@ -131,8 +107,10 @@ void Class_Robot::Loop()
         }
     }
 
-    // UI 初始化交给 Referee 调试时再启用，当前底盘调试不依赖
-    /*
+    //超级电容信息发送
+    //Supercap.TIM_10ms_Send_PeriodElapsedCallback()
+
+    /*Referee UI 初始化
     if (UI_Init_Status == false)
     {
         Referee.Set_Referee_UI_Change_Flag_Clear();
@@ -148,21 +126,15 @@ void Class_Robot::Loop()
 }
 
 /**
- * @brief TIM定时器中断定期检测模块是否存活
- *
- */
-/**
  * @brief 1 秒存活检测
  *
- * @note 目前只检视觉（Manifold）。另外两个先注释掉：
- *       · Referee（裁判系统）：串口还没接，Init 没调用，检了也没意义；
- *       · Supercap（超级电容）：同样没装。
- *       两者都等硬件到位后把注释去掉即可，结构不用改。
+ * 视觉+referee+supercap
  */
 void Class_Robot::TIM_1000ms_Alive_PeriodElapsedCallback()
 {
 #if !LAUNCHER_BENCH
-    // Referee.TIM_1000ms_Alive_PeriodElapsedCallback();
+    // 未调用 Referee.Init() 时驱动内部自行保持 DISABLE，不会访问空串口指针。
+    Referee.TIM_1000ms_Alive_PeriodElapsedCallback();
     Manifold.TIM_1000ms_Alive_PeriodElapsedCallback();
     // Supercap.TIM_1000ms_Alive_PeriodElapsedCallback();
 #endif
@@ -188,7 +160,7 @@ void Class_Robot::TIM_100ms_Alive_PeriodElapsedCallback()
 }
 
 /**
- * @brief 定时器计算函数
+ * @brief 结合裁判系统和超级电容的功率控制外环
  *
  */
  /*
@@ -231,21 +203,6 @@ void Class_Robot::TIM_100ms_Calculate_Callback()
         PID_Supercap_Chassis_Power.Set_Integral_Error(0.0f);
         PID_Referee_Chassis_Power.Set_Integral_Error(0.0f);
     }
-}*/
-
-/**
- * @brief 定时器计算函数
- *
- */
- /*
-void Class_Robot::TIM_10ms_Calculate_PeriodElapsedCallback()
-{
-    Manifold_Control();
-
-    Manifold.TIM_10ms_Send_PeriodElapsedCallback();
-
-    // 同上：超容未接入，这里发出去的帧没人收，等装了再启用。
-    Supercap.TIM_10ms_Send_PeriodElapsedCallback();
 }*/
 
 /**
