@@ -1159,64 +1159,11 @@ void Class_Motor_DJI_C620::PID_Calculate()
  */
 void Class_Motor_DJI_C620::Power_Limit_Control()
 {
-    // 若功率为正则考虑功率控制限制
-    if (Power_Estimate > 0.0f)
+    // 功率限制按同一个0~1系数缩放四个轮子的请求电流，保持轮间电流比例。
+    // 负功率回馈已计入底盘请求净功率和允许预算，这里不再只对正功率轮限流。
+    if (Power_Factor >= 0.0f && Power_Factor < 1.0f)
     {
-        if (Power_Factor >= 1.0f)
-        {
-            // 无需功率控制
-        }
-        else
-        {
-            // 需要功率控制
-
-            // 根据功率估计公式解一元二次方程求电流值
-            // ⚠ 这里的 ω 必须和 Power_Estimate / Now_Power 同口径（转子侧）。
-            //   之前直接用 Rx_Data.Now_Omega（输出轴），比标定口径小 19 倍，
-            //   和 b、c 两处用的 ω 也自相矛盾，解出的电流完全不是想要的。
-            float omega_rotor = Rx_Data.Now_Omega * Gearbox_Rate;
-            float a = Power_K_2;
-            float b = Power_K_0 * omega_rotor;
-            float c = Power_A + Power_K_1 * omega_rotor * omega_rotor - Power_Factor * Power_Estimate;
-            float delta, h;
-            delta = b * b - 4 * a * c;
-            if (delta < 0.0f)
-            {
-                // 无解
-                Target_Current = 0.0f;
-            }
-            else
-            {
-                arm_sqrt_f32(delta, &h);
-                float result_1, result_2;
-                result_1 = (-b + h) / (2.0f * a);
-                result_2 = (-b - h) / (2.0f * a);
-
-                // 两个潜在的可行电流值, 取绝对值最小的那个
-                if ((result_1 > 0.0f && result_2 < 0.0f) || (result_1 < 0.0f && result_2 > 0.0f))
-                {
-                    if ((Target_Current > 0.0f && result_1 > 0.0f) || (Target_Current < 0.0f && result_1 < 0.0f))
-                    {
-                        Target_Current = result_1;
-                    }
-                    else
-                    {
-                        Target_Current = result_2;
-                    }
-                }
-                else
-                {
-                    if (Math_Abs(result_1) < Math_Abs(result_2))
-                    {
-                        Target_Current = result_1;
-                    }
-                    else
-                    {
-                        Target_Current = result_2;
-                    }
-                }
-            }
-        }
+        Target_Current *= Power_Factor;
     }
 }
 

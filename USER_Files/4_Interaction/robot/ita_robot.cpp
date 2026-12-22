@@ -196,63 +196,22 @@ void Class_Robot::Status_Control()
     }
 
     // 判断遥控器状态是否正常，不在线或急停直接断控
-    if (DR16.Get_Status() == DR16_Status_DISABLE) //|| DR16.Get_Left_Switch() == DR16_Switch_Status_DOWN)
+    if (DR16.Get_Status() == DR16_Status_DISABLE)
     {
         return;
     }
+    // 小陀螺（旋转）模式：顺时针/逆时针由 CW/CCW 输入决定。
+    if (DR16.Get_CCW() == 1)
+    {
+        Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_COUNTERCLOCKWISE;
+    }
+    else if (DR16.Get_CW() == 1)
+    {
+        Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_CLOCKWISE;
+    }
     else
     {
-
-        // 整车状态控制
-        if (DR16.Get_Keyboard_Key_Ctrl() == DR16_Key_Status_FREE)
-        {
-            // 没有按下Ctrl
-
-            // 小陀螺（旋转）模式
-            //
-            // Yaw 轴 360 度机械行程，顺时针/逆时针由 CW/CCW 输入决定。
-            if (DR16.Get_CCW() == 1)
-            {
-                Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_COUNTERCLOCKWISE;
-            }
-            else if (DR16.Get_CW() == 1)
-            {
-                Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_CLOCKWISE;
-            }
-            else
-            {
-                Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_DISABLE;
-            }
-
-            // 整车复位已经提到函数最前面，这里不再重复检查。
-            // 超级电容模式
-            /*if (DR16.Get_Pad_Button_Y() == DR16_Key_Status_PRESSED)
-            {
-                Supercap_Accelerate_Status = true;
-                Supercap_Burst_Mode_Status = false;
-            }
-            else if (DR16.Get_Keyboard_Key_B() == DR16_Key_Status_PRESSED)
-            {
-                Supercap_Accelerate_Status = true;
-                Supercap_Burst_Mode_Status = true;
-            }
-            else
-            {
-                Supercap_Accelerate_Status = false;
-            }*/
-
-            /*// 自瞄模式
-            if (DR16.Get_Mouse_Right_Key() == DR16_Key_Status_PRESSED)
-            {
-                Manifold_Autoaiming_Status = true;
-            }
-            else
-            {
-                Manifold_Autoaiming_Status = false;
-            }*/
-
-        }
-
+        Chassis_Gyroscope_Mode_Status = Robot_Gyroscope_Type_DISABLE;
     }
 }
 

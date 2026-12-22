@@ -74,11 +74,11 @@ namespace Params
     constexpr float power_control_energy_pid_dead_zone = 0.1f;  // 能量外环误差死区, J；过滤1J量化边界附近的抖动。
     constexpr bool power_control_energy_pid_anti_windup = true;  // 能量外环条件积分抗饱和开关。
     constexpr float power_control_estimated_power_filter_tau = 0.05f;  // 估算底盘功率的一阶低通时间常数, s；0 = 不滤波。
-    constexpr float power_control_power_pid_kp = 0.35f;  // 功率内环比例增益：输出功率修正W / 功率误差W，初值0.35。
-    constexpr float power_control_power_pid_ki = 0.0f;  // 功率内环积分增益, W/(W·s)；初值0，实车标定后再决定是否启用。
-    constexpr float power_control_power_pid_kd = 0.0f;  // 功率内环微分增益, W·s/W；估算功率有噪声，初值不用D。
-    constexpr float power_control_power_pid_i_out_max = 20.0f;  // 功率内环积分项输出上限, W（Ki=0时不用）。
-    constexpr float power_control_power_pid_out_max = 40.0f;  // 功率内环修正幅值上限, W；正量放宽，负量收紧。
+    constexpr float power_control_power_pid_kp = 1.0f;  // 功率内环比例增益：输出允许功率W / 功率误差W，无量纲，初值1.0。
+    constexpr float power_control_power_pid_ki = 2.5f;  // 功率内环积分增益, W/(W·s)=1/s；积分项建立稳态允许功率，初值2.5。
+    constexpr float power_control_power_pid_kd = 0.02f;  // 功率内环微分增益, W/(W/s)=s；微分先行测反馈功率变化，初值0.02。
+    constexpr float power_control_power_pid_i_out_max = 200.0f;  // 功率内环积分项输出上限, W；要能覆盖完整允许功率预算，初值200。
+    constexpr float power_control_power_pid_out_max = 200.0f;  // 功率内环PID总输出上限, W；下限0，输出直接是允许功率预算。
     constexpr float power_control_power_pid_d_t = 0.002f;  // 功率内环周期, s；与底盘2ms控制周期一致。
     constexpr float power_control_power_pid_dead_zone = 0.2f;  // 功率内环误差死区, W。
     constexpr bool power_control_power_pid_anti_windup = true;  // 功率内环条件积分抗饱和开关。

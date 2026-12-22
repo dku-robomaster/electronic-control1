@@ -75,7 +75,8 @@ public:
     // 输出 rad/s 角速度修正, 与手柄角速度前馈相加后交给逆解与四轮内环。
     Class_PID PID_YawAngle;
 
-    // 功率内环PID：目标=能量外环给出的功率目标(或离线固定120W), 反馈=四轮反馈电流估算的实际功率和。
+    // 功率内环PID：目标=能量外环给出的功率目标(或离线固定120W), 反馈=四轮反馈电流估算的实际功率和,
+    // 输出直接是本拍允许功率预算 W（不是修正量）。
     Class_PID PID_Power;
 
     // 底盘陀螺仪
@@ -88,10 +89,10 @@ public:
 
     inline float Get_Wheel_Factor();
 
-    // 四轮由反馈电流和转速估算的底盘实际总功率, W（内环测量值，含负功率回馈）。
+    // 四轮由反馈电流和转速估算的底盘实际总功率, W（内环测量值，带符号，负值为制动回馈）。
     inline float Get_Now_Power_Estimate();
 
-    // 功率内环本拍输出的允许功率预算, W；随后由比例系数分配到正功率轮。
+    // 功率内环本拍输出的允许功率预算, W；随后用同一个比例系数缩放四轮请求电流（含制动轮）。
     inline float Get_Power_Budget();
 
     inline float Get_Now_Velocity_X();

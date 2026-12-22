@@ -74,7 +74,7 @@ void Class_Chassis::Init()
                       PID_D_First_DISABLE,
                       Params::chassis_yaw_angle_anti_windup);
 
-    // 功率内环: 目标 W, 反馈为四轮反馈电流估算的实际总功率 W, 输出为功率预算修正 W。
+    // 功率内环: 目标 W, 反馈为四轮实际估算总功率 W, 输出直接作为允许功率预算 W。
     PID_Power.Init(Params::power_control_power_pid_kp,
                    Params::power_control_power_pid_ki,
                    Params::power_control_power_pid_kd,
@@ -84,8 +84,9 @@ void Class_Chassis::Init()
                    Params::power_control_power_pid_d_t,
                    Params::power_control_power_pid_dead_zone,
                    0.0f, 0.0f, 0.0f,
-                   PID_D_First_DISABLE,
+                   PID_D_First_ENABLE,
                    Params::power_control_power_pid_anti_windup);
+    PID_Power.Set_Out_Min(0.0f);
 
     // 轮向电机初始化 (C620 × 4, 麦轮无需舵向电机)
     // 减速比在 params.yaml 的 chassis.gearbox_rate —— 换减速箱只改那里
@@ -516,7 +517,7 @@ void Class_Chassis::Output_To_Motor()
  */
 void Class_Chassis::_Power_Limit_Control()
 {
-    // 内环测量：四轮反馈电流×转速估算的实际功率之和（拖拽/制动负功率也计入净值）。
+    // 内环测量：四轮反馈电流×转速估算的实际总功率（带符号，制动回馈的负功率计入净值）。
     float raw_estimated_power = 0.0f;
     for (int i = 0; i < 4; i++)
     {
@@ -548,51 +549,28 @@ void Class_Chassis::_Power_Limit_Control()
         return;
     }
 
-    // 内环位置式PID：目标=Power_Limit_Max（有裁判时是能量外环修正后的预算目标，否则是120W）。
-    // 输出是功率修正；与目标前馈相加得到本拍允许功率，再由原比例因子分配到各正功率轮。
+    // 内环位置式PID：目标=Power_Limit_Max（有裁判时是能量外环修正后的目标，否则是120W）。
+    // PID输出直接是本拍允许功率预算，不再加回目标；随后用同一个比例因子缩放四轮请求电流。
     PID_Power.Set_Target(Power_Limit_Max);
     PID_Power.Set_Now(Now_Power_Estimate);
     PID_Power.TIM_Calculate_PeriodElapsedCallback();
-    Power_Budget = Power_Limit_Max + PID_Power.Get_Out();
-    if (Power_Budget < 0.0f)
-    {
-        Power_Budget = 0.0f;
-    }
+    Power_Budget = PID_Power.Get_Out();
 
-    float available_power = Power_Budget;
-    float consume_power = 0.0f;
-    float wheel_consume_power = 0.0f;
-    float wheel_power_single[4];
+    float requested_net_power = 0.0f;
 
     for (int i = 0; i < 4; i++)
     {
-        // 获取轮向电机功率估计值
-        wheel_power_single[i] = Motor_Wheel[i].Get_Power_Estimate();
-        // 正功计入消耗, 负功计入补偿
-        if (wheel_power_single[i] > 0)
-        {
-            consume_power += wheel_power_single[i];
-            wheel_consume_power += wheel_power_single[i];
-        }
-        else
-        {
-            available_power += -wheel_power_single[i];
-        }
+        // 请求总功率按带符号净值累计：正值为驱动耗电，负值为制动回馈，可抵消耗电需求。
+        requested_net_power += Motor_Wheel[i].Get_Power_Estimate();
     }
 
-    // 轮向电机功率控制 (麦轮: 100% 功率预算给轮向)
+    // 四轮使用同一个系数，保持轮速PID给出的各轮目标电流比例；系数只会在0~1之间。
+    // 请求净功率不超过预算时系数为1，负功率回馈已经体现在净功率里。
 
-    Wheel_Factor = __Wheel_Power_Limit_Control(available_power, wheel_consume_power);
+    Wheel_Factor = __Wheel_Power_Limit_Control(Power_Budget, requested_net_power);
     for (int i = 0; i < 4; i++)
     {
-        if (wheel_power_single[i] > 0)
-        {
-            Motor_Wheel[i].Set_Power_Factor(Wheel_Factor);
-        }
-        else
-        {
-            Motor_Wheel[i].Set_Power_Factor(1.0f);
-        }
+        Motor_Wheel[i].Set_Power_Factor(Wheel_Factor);
     }
 }
 

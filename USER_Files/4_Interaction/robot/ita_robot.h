@@ -129,11 +129,11 @@ protected:
     // B 键底盘对准云台（车头转去对准枪口），对准到位/摇杆一动/切小陀螺即退出
     bool Chassis_Align_Mode_Status = false;
 
-    // 超级电容是否开启，操作手控制, ctrl+q
+    // 超级电容是否开启；当前无超容、无操作输入，保留默认值
     bool Supercap_Enable = true;
-    // 超级电容加速模式是否使能，操作手控制, shift
+    // 超级电容加速模式是否使能；当前无操作输入，默认关闭
     bool Supercap_Accelerate_Status = false;
-    // 超级电容是否爆发模式，操作手控制, ctrl+w
+    // 超级电容是否爆发模式；当前无操作输入，默认关闭
     bool Supercap_Burst_Mode_Status = false;
     // 超级电容自动重启状态
     bool Supercap_Auto_Restart_Flag = false;
