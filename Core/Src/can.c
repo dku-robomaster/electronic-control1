@@ -36,6 +36,12 @@ void MX_CAN1_Init(void)
   /* USER CODE END CAN1_Init 0 */
 
   /* USER CODE BEGIN CAN1_Init 1 */
+  /* 2026-12-23 CAN1/CAN2 设备互换后的分配：
+   *   CAN1 = 发射机构（拨盘 0x205 / 摩擦轮 0x206,0x207，命令 0x1FF）
+   *        + 云台 Pitch（反馈 0x20A，命令 0x2FE）
+   *   CAN2 = 底盘四轮（反馈 0x201~0x204，命令 0x200）
+   *        + 云台 Yaw（反馈 0x209，命令 0x2FE）
+   * 位时序 / 自动重发 / 中断优先级与外设分配无关，保持原配置不变。 */
 
   /* USER CODE END CAN1_Init 1 */
   hcan1.Instance = CAN1;
@@ -100,23 +106,18 @@ void MX_CAN2_Init(void)
   hcan2.Init.TimeTriggeredMode = DISABLE;
   hcan2.Init.AutoBusOff = ENABLE;
   hcan2.Init.AutoWakeUp = DISABLE;
-  /* CAN2 开启自动重发（2026-11-22 新增）。
+  /* CAN2 开启自动重发（2026-11-22 新增，2026-12-23 总线互换后继续保留）。
    *
-   * CAN2 现在承载【云台 + 发射机构】：0x205~0x207（拨盘/摩擦轮）与
-   * 0x209/0x20A（云台 Yaw/Pitch）的反馈帧，各 1 kHz；命令帧 0x1FF 与 0x2FE。
+   * CAN2 现在承载【底盘 + 云台 Yaw】：0x201~0x204（底盘）与 0x209（Yaw）的
+   * 反馈帧，命令帧 0x200（底盘）与 0x2FE（云台）。
    *
-   * CAN 按 ID 仲裁，ID 越小优先级越高：
-   *     0x205/0x206/0x207/0x209/0x20A  反馈  -> 优先级高
-   *     0x1FF  发射机构命令              -> 中
-   *     0x2FE  云台命令                  -> 【最低】
-   * 所以【云台命令帧 0x2FE 是每次仲裁冲突的输家】。
+   * CAN 按 ID 仲裁，ID 越小优先级越高：反馈帧（0x201~0x204 / 0x209）优先，
+   * 命令帧里 0x200 居中、0x2FE 全总线最低。所以【0x2FE 是每次仲裁冲突的输家】。
    *
    * NART=1（AutoRetransmission=DISABLE）时，输掉仲裁 = 这一帧根本没上过总线，
    * 电调收到的电流指令不连续 -> "转一会顿一下"；连续丢帧时电调会退出，
-   * 反馈电流掉到 0 -> 摩擦轮随机停转。
-   *
-   * 这就是 Fix40 在 CAN1 上已经验证过的根因（交付不良帧占比 25~33% -> 0.3%），
-   * 队友把云台/发射机构搬到 CAN2 时，把这个修复和它的保护对象一起弄丢了。 */
+   * 反馈电流掉到 0。CAN1（发射机构 + Pitch）同理也有 0x2FE 最低优先级问题。
+   * 两条总线都开自动重发，云台电调换到任一条总线都不用改配置。 */
   hcan2.Init.AutoRetransmission = ENABLE;
   hcan2.Init.ReceiveFifoLocked = DISABLE;
   hcan2.Init.TransmitFifoPriority = DISABLE;

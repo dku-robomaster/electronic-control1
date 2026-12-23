@@ -42,6 +42,18 @@ volatile uint32_t CAN1_Gimbal_Tx_Fail_Count = 0U;
 volatile uint32_t CAN1_Gimbal_Tx_Last_Status = 0U;
 
 // =======================================================================
+// 【2026-12-23 CAN1/CAN2 设备互换】
+//   互换前：CAN1 = 底盘 + Yaw；      CAN2 = 发射机构 + Pitch
+//   互换后：CAN1 = 发射机构（拨盘/摩擦轮 0x205~0x207，命令 0x1FF）
+//                + 云台 Pitch（0x20A，命令 0x2FE）
+//           CAN2 = 底盘四轮（0x201~0x204，命令 0x200）
+//                + 云台 Yaw（0x209，命令 0x2FE）
+//   外设初始化 / 位时序 / 中断优先级不变；改动的是电机 Init 的 hcan 指针、
+//   TIM_CAN 里每条总线的发送帧、main.cpp 的回调分发。
+//   下面 2026-11-21/22 的记录是历史排查记录，总线归属以本段为准。
+// =======================================================================
+
+// =======================================================================
 // CAN1 发送链路的硬件级判决 + 邮箱所有权管理
 //
 // -----------------------------------------------------------------------
@@ -225,6 +237,9 @@ volatile uint32_t CAN1_Tx_0x200_OK_Count = 0U;
 volatile uint32_t CAN1_Tx_0x200_Fail_Count = 0U;
 volatile uint32_t CAN1_Tx_0x1FF_OK_Count = 0U;
 volatile uint32_t CAN1_Tx_0x1FF_Fail_Count = 0U;
+// 2026-12-23 互换：底盘 0x200 命令帧改走 CAN2。
+volatile uint32_t CAN2_Tx_0x200_OK_Count = 0U;
+volatile uint32_t CAN2_Tx_0x200_Fail_Count = 0U;
 volatile uint32_t CAN1_Rx_0x200_Count = 0U;
 volatile uint32_t CAN1_Rx_0x1FF_Count = 0U;
 volatile uint32_t CAN1_Rx_0x2FE_Count = 0U;
@@ -242,9 +257,10 @@ volatile uint32_t CAN1_Rx_0x207_Last_Tick = 0U;
 // =======================================================================
 // 【2026-11-22 新增】CAN2 的同款判决量。
 //
-//   CAN2 现在承载【云台 + 发射机构】：
-//     0x1FF 命令帧 -> 拨盘(0x205) + 摩擦轮(0x206, 0x207)
-//     0x2FE 命令帧 -> 云台 Yaw(0x209) + Pitch(0x20A)
+//   2026-12-23 CAN1/CAN2 设备互换后，CAN2 承载【底盘 + 云台 Yaw】：
+//     0x200 命令帧 -> 底盘四轮(0x201~0x204)
+//     0x2FE 命令帧 -> 云台 Yaw(0x209)
+//   （CAN1 承载发射机构 0x1FF + 云台 Pitch 0x2FE）
 //
 //   CAN 按 ID 仲裁，ID 越小优先级越高 => 0x2FE 是全总线最低优先级，
 //   每次仲裁冲突都是输家。NART=1 时输掉的帧【根本没上过总线】。
@@ -261,10 +277,10 @@ volatile uint32_t CAN2_Tx_HW_Last_Tick = 0U;
 volatile uint32_t CAN2_Gimbal_Tx_HW_Done_Count = 0U;
 volatile uint32_t CAN2_Gimbal_Tx_HW_Drop_Count = 0U;
 volatile uint32_t CAN2_Gimbal_Tx_HW_Arb_Count = 0U;
-// 仅 0x1FF（发射机构）组
-volatile uint32_t CAN2_Booster_Tx_HW_Done_Count = 0U;
-volatile uint32_t CAN2_Booster_Tx_HW_Drop_Count = 0U;
-volatile uint32_t CAN2_Booster_Tx_HW_Arb_Count = 0U;
+// 仅 0x1FF（发射机构）组——互换后挂在 CAN1 上
+volatile uint32_t CAN1_Booster_Tx_HW_Done_Count = 0U;
+volatile uint32_t CAN1_Booster_Tx_HW_Drop_Count = 0U;
+volatile uint32_t CAN1_Booster_Tx_HW_Arb_Count = 0U;
 // 入队结果（只说明"外设接受了发送请求"，不代表真的上了总线）
 volatile uint32_t CAN2_Gimbal_Tx_OK_Count = 0U;
 volatile uint32_t CAN2_Gimbal_Tx_Fail_Count = 0U;
@@ -465,9 +481,9 @@ static void CAN_Tx_Mailbox_Poll(CAN_HandleTypeDef *hcan, uint8_t bus)
     volatile uint32_t *g_done  = (bus == CAN_BUS_2) ? &CAN2_Gimbal_Tx_HW_Done_Count : &CAN1_Gimbal_Tx_HW_Done_Count;
     volatile uint32_t *g_drop  = (bus == CAN_BUS_2) ? &CAN2_Gimbal_Tx_HW_Drop_Count : &CAN1_Gimbal_Tx_HW_Drop_Count;
     volatile uint32_t *g_arb   = (bus == CAN_BUS_2) ? &CAN2_Gimbal_Tx_HW_Arb_Count  : &CAN1_Gimbal_Tx_HW_Arb_Count;
-    volatile uint32_t *b_done  = (bus == CAN_BUS_2) ? &CAN2_Booster_Tx_HW_Done_Count : (volatile uint32_t *)0;
-    volatile uint32_t *b_drop  = (bus == CAN_BUS_2) ? &CAN2_Booster_Tx_HW_Drop_Count : (volatile uint32_t *)0;
-    volatile uint32_t *b_arb   = (bus == CAN_BUS_2) ? &CAN2_Booster_Tx_HW_Arb_Count  : (volatile uint32_t *)0;
+    volatile uint32_t *b_done  = (bus == CAN_BUS_1) ? &CAN1_Booster_Tx_HW_Done_Count : (volatile uint32_t *)0;
+    volatile uint32_t *b_drop  = (bus == CAN_BUS_1) ? &CAN1_Booster_Tx_HW_Drop_Count : (volatile uint32_t *)0;
+    volatile uint32_t *b_arb   = (bus == CAN_BUS_1) ? &CAN1_Booster_Tx_HW_Arb_Count  : (volatile uint32_t *)0;
 
     const uint32_t tsr = hcan->Instance->TSR;
     uint32_t clear = 0U;
@@ -618,6 +634,8 @@ uint8_t CAN_Send_Data(CAN_HandleTypeDef *hcan, uint16_t ID, uint8_t *Data, uint1
         // 每个指令帧组都要计数，不能只统计 0x2FE。发射机构板需要
         // 0x1FF 的计数，才能把"电调根本没收到命令"与"电调收到了却不应答"
         // 这两种情况区分开。
+        // 2026-12-23 互换后 CAN1 发 0x1FF（发射机构）与 0x2FE（云台 Pitch）；
+        // 0x200 已搬到 CAN2（CAN1_Tx_0x200_* 保留但不再增长）。
         if (ID == 0x2FEU)
         {
             CAN1_Gimbal_Tx_Last_Status = static_cast<uint32_t>(status);
@@ -638,15 +656,20 @@ uint8_t CAN_Send_Data(CAN_HandleTypeDef *hcan, uint16_t ID, uint8_t *Data, uint1
     else if (bus == CAN_BUS_2)
     {
         // 【2026-11-22 新增】CAN2 的入队计数。
-        //   CAN2 现在同时跑 0x1FF（发射机构）与 0x2FE（云台）两组命令帧，
-        //   两组都要计数，否则分不清"云台没收到"和"发射机构没收到"。
+        // 2026-12-23 互换后 CAN2 同时跑 0x200（底盘）与 0x2FE（云台 Yaw）
+        // 两组命令帧，两组都要计数，否则分不清"云台没收到"和"底盘没收到"。
         if (ID == 0x2FEU)
         {
             CAN2_Gimbal_Tx_Last_Status = static_cast<uint32_t>(status);
             if (status == HAL_OK) ++CAN2_Gimbal_Tx_OK_Count;
             else ++CAN2_Gimbal_Tx_Fail_Count;
         }
-        if (ID == 0x1FFU)
+        if (ID == 0x200U)
+        {
+            if (status == HAL_OK) ++CAN2_Tx_0x200_OK_Count;
+            else ++CAN2_Tx_0x200_Fail_Count;
+        }
+        else if (ID == 0x1FFU)
         {
             if (status == HAL_OK) ++CAN2_Tx_0x1FF_OK_Count;
             else ++CAN2_Tx_0x1FF_Fail_Count;
@@ -712,11 +735,13 @@ void TIM_CAN_PeriodElapsedCallback()
     //   下面命令帧是 500 Hz（分频），但邮箱状态必须按拍回收：
     //   否则一条已经发完的帧会被当成"还在途", 白白占住邮箱 2 ms,
     //   下一个命令周期只能跳过 —— 有效命令频率会掉到 250 Hz。
-    // 【2026-11-22】两条总线都要回收：CAN2 现在跑云台 + 发射机构。
-#if !LAUNCHER_BENCH
+    // 台架版只初始化 CAN1，只回收 CAN1；正常版两条总线都回收。
+#if LAUNCHER_BENCH
     CAN_Tx_Mailbox_Poll(&hcan1, CAN_BUS_1);
-#endif
+#else
+    CAN_Tx_Mailbox_Poll(&hcan1, CAN_BUS_1);
     CAN_Tx_Mailbox_Poll(&hcan2, CAN_BUS_2);
+#endif
 
     mod10++;
 
@@ -735,36 +760,58 @@ void TIM_CAN_PeriodElapsedCallback()
     tx_div = 1U;
 #endif
 
-    // CAN1 的指令帧分组（与 USTC Motor_DJI::allocate_tx_data 一致）：
+    // 指令帧分组（与 USTC Motor_DJI::allocate_tx_data 一致）：
     // 0x200: 底盘 C620, ID 0x201..0x204;
     // 0x1FF: 拨盘 M2006/C610 ID 0x205 + 直驱 GM3508/C620 ID 0x206,0x207;
     // 0x2FE: GM6020, 反馈 ID 0x209/0x20A, 采用 USTC 2023 版电流驱动。
     // 2023 版驱动按反馈 ID 决定指令帧组：0x205..0x208 用 0x1FE,
     // 而 0x209..0x20B 用 0x2FE。本工程选定的云台 ID 属于后者。
     //
-    // 只有该组电调中至少有一台在总线上应答过，才发送该组。
-    // 两块台架板各承载九个电机中的一部分，因此三个组中有两个是空帧。
-    // 每个空帧仍会占用一个发送邮箱和约 130 us 的总线时间; 在发射机构板上
-    // 这会让邮箱经常满到 100 %, 17.7 % 的指令帧被丢弃，表现为下达电流指令后
-    // 摩擦轮仍有数百毫秒停在零电流。
-    // 一旦某组出现过应答就保持使能(这样掉线的电调仍能收到电机层为它写的
-    // 零电流帧)。
-#if !LAUNCHER_BENCH
-    // ── CAN1：底盘 0x200 ────────────────────────────────────────────
-    // 【2026-11-25】原来这里是
-    //     if (CAN1_Group_Ever_Alive[0]) { CAN_Send_Data(&hcan1, 0x200, ...); }
-    // 即"该组电调应答过才发这一组"。
-    // 在台架上（CAN1 上什么都没有）这是为了省总线负载；
-    // 但在整车上它是【自锁】：
-    //     电调没收到命令 ⇒ 不回帧 ⇒ 门控关着 ⇒ 再也不发命令 ⇒ 永远起不来。
-    // 现在 CAN1 上只有底盘四轮，0x200 永远是一帧有效命令 ⇒ 无条件发送。
+    // 2026-12-23 CAN1/CAN2 设备互换后的分配：
+    //   CAN1 = 发射机构（0x205~0x207，命令 0x1FF）+ 云台 Pitch（0x20A，命令 0x2FE）
+    //   CAN2 = 底盘四轮（0x201~0x204，命令 0x200）+ 云台 Yaw（0x209，命令 0x2FE）
+    // 各命令帧缓冲由电机 Init(&hcanX, ...) 自动选到该总线的 CANx_0x1ff/0x200/0x2fe，
+    // 所以必须发到对应的总线，发错总线电机收不到指令。
+    // 不做 "有应答才发" 的门控：整车上这些帧都是有效命令，门控一旦关上会自锁
+    //（电调没收到命令 ⇒ 不回帧 ⇒ 门控不开 ⇒ 永远收不到命令）。
+
+#if LAUNCHER_BENCH
+    // ── 台架版 CAN1：发射机构 0x1FF（拨盘 0x205 + 摩擦轮 0x206/0x207）──
+    // 台架只初始化发射机构，三台电机互换后都在 CAN1 上。
     CAN1_Tx_Last_Attempt_Tick = HAL_GetTick();
-    CAN_Send_Data(&hcan1, 0x200, CAN1_0x200_Tx_Data, 8);
-    // 云台 yaw 电调搬到 CAN1：0x2FE 帧的 0~1 字节是 yaw 电流。
-    // pitch 仍在 CAN2，它的电流在 2~3 字节；两条总线的载荷保持一致，
-    // 电调接在哪条总线上都能收到自己 ID 对应的那两个字节。
-    CAN1_0x2fe_Tx_Data[2] = CAN2_0x2fe_Tx_Data[2];
-    CAN1_0x2fe_Tx_Data[3] = CAN2_0x2fe_Tx_Data[3];
+    CAN_Send_Data(&hcan1, 0x1ff, CAN1_0x1ff_Tx_Data, 8);
+
+    // ── CAN1 看门狗：发得出但上不去总线 ⇒ 外设状态卡死 ⇒ 自愈 ──────
+    // 判据：最近一次【尝试发送】在 300 ms 以内（说明还在发），
+    //       但最近一次【成功上总线】在 300 ms 以外（说明一帧都没成）。
+    {
+        static uint32_t last_watchdog_tick = 0U;
+        const uint32_t now = HAL_GetTick();
+        if ((now - last_watchdog_tick) >= 100U)
+        {
+            last_watchdog_tick = now;
+            if ((now - CAN1_Tx_Last_Attempt_Tick) < 300U &&
+                (now - CAN1_Tx_HW_Last_Tick) > 300U)
+            {
+                CAN_Recover_Bus(&hcan1, CAN_BUS_1);
+            }
+        }
+    }
+#else /* !LAUNCHER_BENCH */
+
+    // ── CAN1：发射机构 0x1FF + 云台 Pitch 0x2FE ──────────────────────
+    //   0x1FF: 发射机构 C620（拨盘 0x205 / 摩擦轮 0x206、0x207）
+    //   0x2FE: 云台 GM6020（Pitch 0x20A），用的是
+    //          Motor_DJI_GM6020_Driver_Version_2023 的电流驱动，按反馈 ID
+    //          落在 0x209~0x20B 这一组，控制帧是 0x2FE 而不是 0x2FF。
+    //          Pitch 的电流在 bytes 2~3。
+    //   Tx 缓冲由电机 Init(&hcan1, ...) 自动指到 CAN1_0x1ff/0x2fe。
+    CAN1_Tx_Last_Attempt_Tick = HAL_GetTick();
+    CAN_Send_Data(&hcan1, 0x1ff, CAN1_0x1ff_Tx_Data, 8);
+    // Yaw 的 bytes 0~1 从 CAN2 同步过来：两条总线的 0x2FE 载荷保持一致，
+    // 云台电调接在哪条总线上都能收到自己 ID 对应的字节。
+    CAN1_0x2fe_Tx_Data[0] = CAN2_0x2fe_Tx_Data[0];
+    CAN1_0x2fe_Tx_Data[1] = CAN2_0x2fe_Tx_Data[1];
     CAN_Send_Data(&hcan1, 0x2fe, CAN1_0x2fe_Tx_Data, 8);
 
     // ── CAN1 看门狗：发得出但上不去总线 ⇒ 外设状态卡死 ⇒ 自愈 ──────
@@ -783,30 +830,23 @@ void TIM_CAN_PeriodElapsedCallback()
             }
         }
     }
-#endif /* !LAUNCHER_BENCH */
 
-    // ── CAN2：云台 + 发射机构（2026-11-21 融合后重排）─────────────────
-    //   0x1FF: 发射机构 C620（拨盘 0x205 / 摩擦轮 0x206、0x207）
-    //   0x2FE: 云台 GM6020（0x209 Yaw / 0x20A Pitch），用的是
-    //          Motor_DJI_GM6020_Driver_Version_2023 的电流驱动，按反馈 ID
-    //          落在 0x209~0x20B 这一组，控制帧是 0x2FE 而不是 0x2FF。
-    //   这两组的 Tx 缓冲由电机 Init(&hcan2, ...) 自动指到 CAN2_0x1ff/0x2fe，
-    //   所以这里必须发到 hcan2，发到 hcan1 云台和发射就是收不到指令。
-    //   不做 "有应答才发" 的门控：CAN2 上只有这两帧，邮箱不吃紧；而且刚上电
+    // ── CAN2：底盘 0x200 + 云台 Yaw 0x2FE ────────────────────────────
+    //   0x200: 底盘四轮 C620（反馈 0x201~0x204），载荷 CAN2_0x200_Tx_Data
+    //   0x2FE: 云台 GM6020（Yaw 0x209），Yaw 的电流在 bytes 0~1
+    //   Tx 缓冲由电机 Init(&hcan2, ...) 自动指到 CAN2_0x200/0x2fe。
+    //   不做 "有应答才发" 的门控：整车上这两帧都是有效命令；而且刚上电
     //   若等应答再发，电调收不到指令会停在零电流，反而更难自恢复。
     CAN2_Tx_Last_Attempt_Tick = HAL_GetTick();
-    CAN_Send_Data(&hcan2, 0x1ff, CAN2_0x1ff_Tx_Data, 8);
-#if !LAUNCHER_BENCH
-    // yaw 的电流字节同步到 CAN2 的同一帧：yaw 电调接在 CAN1 或 CAN2
-    // 上都能收到指令，换线不用重新烧固件。
-    CAN2_0x2fe_Tx_Data[0] = CAN1_0x2fe_Tx_Data[0];
-    CAN2_0x2fe_Tx_Data[1] = CAN1_0x2fe_Tx_Data[1];
+    CAN_Send_Data(&hcan2, 0x200, CAN2_0x200_Tx_Data, 8);
+    // Pitch 的 bytes 2~3 从 CAN1 同步过来（同样是为了换线不用重烧固件）。
+    CAN2_0x2fe_Tx_Data[2] = CAN1_0x2fe_Tx_Data[2];
+    CAN2_0x2fe_Tx_Data[3] = CAN1_0x2fe_Tx_Data[3];
     CAN_Send_Data(&hcan2, 0x2fe, CAN2_0x2fe_Tx_Data, 8);
-#endif
 
     // ── CAN2 看门狗：与 CAN1 对称 ────────────────────────────────
     // 判据和 CAN1 一样：还在尝试发，但 300 ms 内一帧都没成功上总线 ⇒ 外设状态卡死。
-    // 没有它的话，CAN2 一旦卡在 ERROR，HAL_CAN_AddTxMessage 会永远收帧，
+    // 没有它的话，CAN2 一旦卡在 ERROR，HAL_CAN_AddTxMessage 会永远出错，
     // 等电源恢复后也发不出去。
     {
         static uint32_t last_watchdog_tick = 0U;
@@ -821,6 +861,7 @@ void TIM_CAN_PeriodElapsedCallback()
             }
         }
     }
+#endif /* !LAUNCHER_BENCH */
 
     if (mod10 == 10 - 1)
     {

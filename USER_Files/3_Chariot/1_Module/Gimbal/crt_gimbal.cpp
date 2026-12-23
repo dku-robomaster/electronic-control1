@@ -46,8 +46,8 @@ void Class_Gimbal::Init()
                              0.0f, 0.0f, 0.0f, GIMBAL_TEST_SPEED_I_SEPARATE);
     Motor_Yaw.PID_Omega.Set_Integral_Anti_Windup(true);
     // GM6020 physical ID 5: feedback 0x209, 2023 current command group 0x2FE bytes 0-1.
-    // yaw 电调在 CAN1（与底盘同一条总线）；pitch 仍在 CAN2。
-    Motor_Yaw.Init(&hcan1, Motor_DJI_ID_0x209, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_YAW_CURRENT_MAX);
+    // 2026-12-23 CAN1/CAN2 互换：yaw 走 CAN2（与底盘同一条总线）；pitch 走 CAN1。
+    Motor_Yaw.Init(&hcan2, Motor_DJI_ID_0x209, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_YAW_CURRENT_MAX);
 
     // pitch轴电机初始化
 
@@ -62,7 +62,8 @@ void Class_Gimbal::Init()
                                0.0f, 0.0f, 0.0f, GIMBAL_TEST_SPEED_I_SEPARATE);
     Motor_Pitch.PID_Omega.Set_Integral_Anti_Windup(true);
     // GM6020 physical ID 6: feedback 0x20A, 2023 current command group 0x2FE bytes 2-3.
-    Motor_Pitch.Init(&hcan2, Motor_DJI_ID_0x20A, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_PITCH_CURRENT_MAX);
+    // 2026-12-23 CAN1/CAN2 互换：pitch 走 CAN1（与发射机构同一条总线）。
+    Motor_Pitch.Init(&hcan1, Motor_DJI_ID_0x20A, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_PITCH_CURRENT_MAX);
 }
 
 /**

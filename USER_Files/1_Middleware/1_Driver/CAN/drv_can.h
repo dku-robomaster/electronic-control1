@@ -79,6 +79,8 @@ extern uint8_t CAN2_0x1fe_Tx_Data[];
 extern uint8_t CAN_Supercap_Tx_Data[];
 
 // CAN1 云台链路诊断量：0x2FE 命令帧的入队结果，以及 0x209/0x20A 反馈帧的到达情况。
+// 2026-12-23 CAN1/CAN2 设备互换后：CAN1 = 发射机构 + 云台 Pitch（0x20A），
+// CAN2 = 底盘 + 云台 Yaw（0x209）。两条总线的 0x2FE 载荷互为镜像，诊断量两路都保留。
 extern volatile uint32_t CAN1_Gimbal_Tx_OK_Count;
 extern volatile uint32_t CAN1_Gimbal_Tx_Fail_Count;
 extern volatile uint32_t CAN1_Gimbal_Tx_Last_Status;
@@ -88,13 +90,15 @@ extern volatile uint32_t CAN1_Yaw_Rx_Last_Tick;
 extern volatile uint32_t CAN1_Pitch_Rx_Last_Tick;
 
 // 按指令帧组统计的诊断量，用于区分"某一路电机失联"与"整条总线异常"。
-//   组 0 = 0x200，底盘 C620，反馈帧 ID 0x201..0x204
-//   组 1 = 0x1FF，拨盘 C610 + 摩擦轮 C620，反馈帧 ID 0x205..0x208
-//   组 2 = 0x2FE，云台 GM6020，反馈帧 ID 0x209..0x20B
+//   组 0 = 0x200，底盘 C620，反馈帧 ID 0x201..0x204（互换后在 CAN2）
+//   组 1 = 0x1FF，拨盘 C610 + 摩擦轮 C620，反馈帧 ID 0x205..0x208（互换后在 CAN1）
+//   组 2 = 0x2FE，云台 GM6020，反馈帧 ID 0x209..0x20A（两条总线各一轴）
 extern volatile uint32_t CAN1_Tx_0x200_OK_Count;
 extern volatile uint32_t CAN1_Tx_0x200_Fail_Count;
 extern volatile uint32_t CAN1_Tx_0x1FF_OK_Count;
 extern volatile uint32_t CAN1_Tx_0x1FF_Fail_Count;
+extern volatile uint32_t CAN2_Tx_0x200_OK_Count;
+extern volatile uint32_t CAN2_Tx_0x200_Fail_Count;
 extern volatile uint32_t CAN1_Rx_0x200_Count;
 extern volatile uint32_t CAN1_Rx_0x1FF_Count;
 extern volatile uint32_t CAN1_Rx_0x2FE_Count;
@@ -103,7 +107,7 @@ extern volatile uint8_t CAN1_Group_Ever_Alive[3];  // 各组是否曾经应答�
 
 // 【2026-11-25】CAN1 发送链路自愈相关。
 //   CAN1_Recovery_Count : 自愈动作触发次数（>0 说明 CAN1 外设状态真的卡死过）
-//   CAN1_Tx_Last_Attempt_Tick : 最近一次【尝试】发 0x200 的时刻
+//   CAN1_Tx_Last_Attempt_Tick : 最近一次【尝试】向 CAN1 发送指令帧的时刻
 extern volatile uint32_t CAN1_Recovery_Count;
 extern volatile uint32_t CAN1_Tx_Last_Attempt_Tick;
 // CAN2 最近一次【尝试】发送的时刻（CAN2 自愈看门狗用）
@@ -151,9 +155,10 @@ extern volatile uint32_t CAN1_Rx_0x207_Last_Tick;
 // =======================================================================
 // 【2026-11-22 新增】CAN2 的判决量。
 //
-//   CAN2 现在承载【云台 + 发射机构】：
-//     0x1FF 命令帧 -> 拨盘(0x205) + 摩擦轮(0x206, 0x207)
-//     0x2FE 命令帧 -> 云台 Yaw(0x209) + Pitch(0x20A)
+//   2026-12-23 CAN1/CAN2 设备互换后，CAN2 承载【底盘 + 云台 Yaw】：
+//     0x200 命令帧 -> 底盘四轮(0x201~0x204)
+//     0x2FE 命令帧 -> 云台 Yaw(0x209)
+//   （CAN1 承载发射机构 0x1FF + 云台 Pitch 0x2FE）
 //
 //   TxHW_Done : 硬件报告【真的上了总线】的帧数 (TSR 的 TXOKx)
 //   TxHW_Drop : 没发成的帧数
@@ -177,9 +182,10 @@ extern volatile uint32_t CAN2_Tx_HW_Last_Tick;
 extern volatile uint32_t CAN2_Gimbal_Tx_HW_Done_Count;
 extern volatile uint32_t CAN2_Gimbal_Tx_HW_Drop_Count;
 extern volatile uint32_t CAN2_Gimbal_Tx_HW_Arb_Count;
-extern volatile uint32_t CAN2_Booster_Tx_HW_Done_Count;
-extern volatile uint32_t CAN2_Booster_Tx_HW_Drop_Count;
-extern volatile uint32_t CAN2_Booster_Tx_HW_Arb_Count;
+// 仅 0x1FF（发射机构）组——互换后发射机构在 CAN1，统计挂在 CAN1 上。
+extern volatile uint32_t CAN1_Booster_Tx_HW_Done_Count;
+extern volatile uint32_t CAN1_Booster_Tx_HW_Drop_Count;
+extern volatile uint32_t CAN1_Booster_Tx_HW_Arb_Count;
 extern volatile uint32_t CAN2_Gimbal_Tx_OK_Count;
 extern volatile uint32_t CAN2_Gimbal_Tx_Fail_Count;
 extern volatile uint32_t CAN2_Gimbal_Tx_Last_Status;

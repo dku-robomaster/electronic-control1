@@ -207,8 +207,8 @@ void Class_Booster::Init()
     Motor_Driver.PID_Omega.Init(Feeder_Speed_KP, Feeder_Speed_KI, 0.0f, 0.0f,
                                   Feeder_Speed_I_Out_Max, Feeder_Speed_Out_Max);
     Motor_Driver.PID_Omega.Set_Integral_Anti_Windup(true);
-    // 电机初始化
-    Motor_Driver.Init(&hcan2, Motor_DJI_ID_0x205, Motor_DJI_Control_Method_OMEGA,
+    // 电机初始化（2026-12-23 CAN1/CAN2 互换：发射机构走 CAN1，命令帧 0x1FF）
+    Motor_Driver.Init(&hcan1, Motor_DJI_ID_0x205, Motor_DJI_Control_Method_OMEGA,
                       36.0f, Feeder_Current_Max);
 
     // 摩擦轮电机左
@@ -243,8 +243,8 @@ void Class_Booster::Init()
     Motor_Friction_Left.ESC_Fault_Feedback_mA = Friction_ESC_Fault_Feedback_mA;
     Motor_Friction_Left.ESC_Fault_Omega = Friction_ESC_Fault_Omega;
     Motor_Friction_Left.ESC_Fault_Timeout_Ms = Friction_ESC_Fault_Timeout_Ms;
-    // 电机初始化
-    Motor_Friction_Left.Init(&hcan2, Motor_DJI_ID_0x206, Motor_DJI_Control_Method_OMEGA, 1.0f, Motor_DJI_Power_Limit_Status_DISABLE, Friction_Current_Max);
+    // 电机初始化（CAN1）
+    Motor_Friction_Left.Init(&hcan1, Motor_DJI_ID_0x206, Motor_DJI_Control_Method_OMEGA, 1.0f, Motor_DJI_Power_Limit_Status_DISABLE, Friction_Current_Max);
 
     // 摩擦轮电机右
 
@@ -277,8 +277,8 @@ void Class_Booster::Init()
     Motor_Friction_Right.ESC_Fault_Feedback_mA = Friction_ESC_Fault_Feedback_mA;
     Motor_Friction_Right.ESC_Fault_Omega = Friction_ESC_Fault_Omega;
     Motor_Friction_Right.ESC_Fault_Timeout_Ms = Friction_ESC_Fault_Timeout_Ms;
-    // 电机初始化
-    Motor_Friction_Right.Init(&hcan2, Motor_DJI_ID_0x207, Motor_DJI_Control_Method_OMEGA, 1.0f, Motor_DJI_Power_Limit_Status_DISABLE, Friction_Current_Max);
+    // 电机初始化（CAN1）
+    Motor_Friction_Right.Init(&hcan1, Motor_DJI_ID_0x207, Motor_DJI_Control_Method_OMEGA, 1.0f, Motor_DJI_Power_Limit_Status_DISABLE, Friction_Current_Max);
 }
 
 /**

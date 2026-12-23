@@ -88,10 +88,71 @@ void SystemClock_Config(void);
 /* USER CODE BEGIN 0 */
 
 /**
- * @brief CAN1 接收回调 —— 底盘 C620 (0x201~0x204)、Booster (0x205~0x207)、GM6020 云台 (0x209/0x20A)
- * @note CAN1 filters accept all standard data frames; dispatch by StdId.
+ * @brief 调试用：记录 0x205 和 0x20A 两帧反馈的原始字节
+ * @note 这两个值在回调里原样抄下来（Rx_Buffer->Data 的前 4 字节），
+ * 不经过 Data_Process、不经过任何电机对象。用来回答一个问题：
+ * 拨弹和云台 Pitch 拿到的到底是不是同一份反馈。
  */
-void CAN_Motor_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
+static volatile int16_t g_raw205_angle = 0;
+static volatile int16_t g_raw205_omega = 0;
+static volatile int16_t g_raw20A_angle = 0;
+static volatile int16_t g_raw20A_omega = 0;
+
+/**
+ * @brief CAN1 接收回调 —— 发射机构 + 云台（2026-12-23 CAN1/CAN2 互换后）
+ * @note CAN1 承载发射机构（0x205~0x207，控制帧 0x1FF）与云台 Pitch（0x20A，
+ *       控制帧 0x2FE）；云台两轴反馈（0x209 Yaw / 0x20A Pitch）两条总线都收，
+ *       电调接在 CAN1 还是 CAN2 上都能解析，换线不用重烧固件。
+ */
+void CAN_Booster_Pitch_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
+{
+    switch (Rx_Buffer->Header.StdId)
+    {
+        case (0x205):
+        {
+            g_raw205_angle = (int16_t)((uint16_t)Rx_Buffer->Data[0] |
+                                       ((uint16_t)Rx_Buffer->Data[1] << 8));
+            g_raw205_omega = (int16_t)((uint16_t)Rx_Buffer->Data[2] |
+                                       ((uint16_t)Rx_Buffer->Data[3] << 8));
+            robot.Booster.Motor_Driver.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x206):
+        {
+            robot.Booster.Motor_Friction_Left.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x207):
+        {
+            robot.Booster.Motor_Friction_Right.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x209):
+        {
+            // 云台 Yaw 反馈两条总线都收（互换后 yaw 在 CAN2）。
+            robot.Gimbal.Motor_Yaw.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x20A):
+        {
+            g_raw20A_angle = (int16_t)((uint16_t)Rx_Buffer->Data[0] |
+                                       ((uint16_t)Rx_Buffer->Data[1] << 8));
+            g_raw20A_omega = (int16_t)((uint16_t)Rx_Buffer->Data[2] |
+                                       ((uint16_t)Rx_Buffer->Data[3] << 8));
+            robot.Gimbal.Motor_Pitch.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        default:
+            break;
+    }
+}
+
+/**
+ * @brief CAN2 接收回调 —— 底盘 + 云台（2026-12-23 CAN1/CAN2 互换后）
+ * @note CAN2 承载底盘 4 轮（0x201~0x204，控制帧 0x200）与云台 Yaw（0x209，
+ *       控制帧 0x2FE）；0x20A Pitch 两条总线都收，与 CAN1 回调保持一致。
+ */
+void CAN_Chassis_Yaw_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 {
     switch (Rx_Buffer->Header.StdId)
     {
@@ -117,59 +178,6 @@ void CAN_Motor_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
         break;
         case (0x209):
         {
-            robot.Gimbal.Motor_Yaw.CAN_RxCpltCallback(Rx_Buffer->Data);  // 云台 Yaw
-        }
-        break;
-        default:
-            break;
-    }
-}
-
-/**
- * @brief CAN2 接收回调 —— 云台 + 发射机构
- * @note 底盘 4 轮留在 CAN1，云台与发射机构整体搬到 CAN2。
- *
- * 0x205 拨弹 / 0x206 摩擦轮左 / 0x207 摩擦轮右（C620，控制帧 0x1FF）
- * 0x209 云台 Yaw / 0x20A 云台 Pitch（GM6020，控制帧 0x2FF）
- */
-/**
- * @brief 调试用：记录 0x205 和 0x20A 两帧反馈的原始字节
- * @note 这两个值在 CAN_Gimbal_Call_Back 里原样抄下来（Rx_Buffer->Data 的前 4 字节），
- *
- * 不经过 Data_Process、不经过任何电机对象。用来回答一个问题：
- * 拨弹和云台 Pitch 拿到的到底是不是同一份反馈。
- */
-static volatile int16_t g_raw205_angle = 0;
-static volatile int16_t g_raw205_omega = 0;
-static volatile int16_t g_raw20A_angle = 0;
-static volatile int16_t g_raw20A_omega = 0;
-
-// 因为一个CAN线只用一个回调函数，云台和发射机构在一条线上就这样写了
-void CAN_Gimbal_Booster_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
-{
-    switch (Rx_Buffer->Header.StdId)
-    {
-        case (0x205):
-        {
-            g_raw205_angle = (int16_t)((uint16_t)Rx_Buffer->Data[0] |
-                                       ((uint16_t)Rx_Buffer->Data[1] << 8));
-            g_raw205_omega = (int16_t)((uint16_t)Rx_Buffer->Data[2] |
-                                       ((uint16_t)Rx_Buffer->Data[3] << 8));
-            robot.Booster.Motor_Driver.CAN_RxCpltCallback(Rx_Buffer->Data);
-        }
-        break;
-        case (0x206):
-        {
-            robot.Booster.Motor_Friction_Left.CAN_RxCpltCallback(Rx_Buffer->Data);
-        }
-        break;
-        case (0x207):
-        {
-            robot.Booster.Motor_Friction_Right.CAN_RxCpltCallback(Rx_Buffer->Data);
-        }
-        break;
-        case (0x209):
-        {
             // yaw 的反馈两条总线都收：电调接在哪条总线上都能用。
             robot.Gimbal.Motor_Yaw.CAN_RxCpltCallback(Rx_Buffer->Data);
         }
@@ -190,7 +198,7 @@ void CAN_Gimbal_Booster_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 
 #if LAUNCHER_BENCH
 /**
- * @brief 台架版 CAN2 接收回调 —— 只接发射机构三台电机（0x205 / 0x206 / 0x207）
+ * @brief 台架版 CAN1 接收回调 —— 只接发射机构三台电机（0x205 / 0x206 / 0x207）
  */
 void CAN_Launcher_Bench_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 {
@@ -273,8 +281,8 @@ int main(void)
   MX_GPIO_Init();
   MX_DMA_Init();
 #if LAUNCHER_BENCH
-  // 台架版：只开 CAN2（发射机构）和 USART1（COM5，DR16 链路）。
-  MX_CAN2_Init();
+  // 台架版：只开 CAN1（发射机构）和 USART1（COM5，DR16 链路）。
+  MX_CAN1_Init();
   MX_USART1_UART_Init();
   MX_TIM2_Init();
 #else
@@ -288,13 +296,13 @@ int main(void)
   /* USER CODE BEGIN 2 */
 #if LAUNCHER_BENCH
   robot.Init();
-  CAN_Init(&hcan2, CAN_Launcher_Bench_Call_Back);
+  CAN_Init(&hcan1, CAN_Launcher_Bench_Call_Back);
   UART_Init(&huart1, UART_DR16_Call_Back, 64);
 #else
   robot.Init();
-  // CAN1 = 底盘 4 轮（0x201~0x204）；CAN2 = 云台 + 发射机构（0x205~0x20A）。
-  CAN_Init(&hcan1, CAN_Motor_Call_Back);
-  CAN_Init(&hcan2, CAN_Gimbal_Booster_Call_Back);
+  // CAN1 = 发射机构（0x205~0x207）+ 云台 Pitch（0x20A）；CAN2 = 底盘 4 轮（0x201~0x204）+ 云台 Yaw（0x209）。
+  CAN_Init(&hcan1, CAN_Booster_Pitch_Call_Back);
+  CAN_Init(&hcan2, CAN_Chassis_Yaw_Call_Back);
     // 64 字节
     UART_Init(&huart1, UART_DR16_Call_Back, 64);
   // Manifold 靠 UART6_Manage_Object 找串口，顺序错了会收不到帧。
