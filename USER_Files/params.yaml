@@ -78,7 +78,8 @@ chassis:
   # 前馈增益, 先不用（期望角速度已直接作为前馈）
   yaw_angle_feedforward: 0.0
   # 积分项输出上限, rad/s
-  yaw_angle_i_out_max: 0.20
+  # 2026-12-24: 0.20 -> 4.0, 提高直行持续偏航时的积分修正上限。
+  yaw_angle_i_out_max: 4.0
   # 角度环总速度修正上限, rad/s
   # 2026-12-24: 0.80 -> 8.0, 放开航向角外环的修正角速度输出上限做直行纠偏测试。
   yaw_angle_out_max: 8.0
