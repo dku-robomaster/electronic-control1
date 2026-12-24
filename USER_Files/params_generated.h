@@ -28,7 +28,7 @@ namespace Params
     constexpr float chassis_wheel_pid_kd[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 微分增益, N·m/(rad/s²); 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_feedforward[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 目标变化前馈增益; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_i_out_max[4] = {0.9f, 0.9f, 0.9f, 0.9f};  // 四轮轮速 PID 积分项输出上限, N·m; 顺序=右后/左后/左前/右前
-    constexpr float chassis_wheel_pid_out_max[4] = {6.0f, 6.0f, 6.0f, 6.0f};  // 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_out_max[4] = {8.0f, 8.0f, 8.0f, 8.0f};  // 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_d_t[4] = {0.002f, 0.002f, 0.002f, 0.002f};  // 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_dead_zone[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
     constexpr bool chassis_wheel_pid_anti_windup[4] = {true, true, true, true};  // 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
@@ -271,10 +271,10 @@ namespace Params
     constexpr float booster_heat_limit_resume_threshold = 50.0f;  // 停火后的恢复线（迟滞）, 热量单位
 
     // ── interaction ──
-    constexpr float interaction_chassis_velocity_max_normal = 4.0f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
-    constexpr float interaction_chassis_velocity_max_boost = 5.0f;  // 超级电容加速模式最大平移速度, m/s
-    constexpr float interaction_chassis_omega_max_normal = (4.5f * kPi);  // 旋转按钮按下时的目标角速度幅值, rad/s。4.5π≈14.137, 6.5π≈20.420。
-    constexpr float interaction_chassis_omega_max_boost = (6.5f * kPi);  // 超级电容加速模式最大自转角速度, rad/s
+    constexpr float interaction_chassis_velocity_max_normal = 3.2f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
+    constexpr float interaction_chassis_velocity_max_boost = 4.4f;  // 超级电容加速模式最大平移速度, m/s
+    constexpr float interaction_chassis_omega_max_normal = (4.0f * kPi);  // 旋转按钮按下时的目标角速度幅值, rad/s。4π≈12.566, 5π≈15.708。
+    constexpr float interaction_chassis_omega_max_boost = (5.0f * kPi);  // 超级电容加速模式最大自转角速度, rad/s
     constexpr float interaction_dr16_rocker_offset = 1024.0f;  // 手柄摇杆中点原始值
     constexpr float interaction_dr16_rocker_num = 660.0f;  // 手柄摇杆半行程刻度
     constexpr float interaction_dr16_rocker_dead_zone = 0.03f;  // 手柄摇杆死区, 0~1
