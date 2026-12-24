@@ -63,7 +63,7 @@ namespace Params
     constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
     constexpr float chassis_ramp_step_ang_accel = 0.06f;  // 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。
     constexpr float chassis_ramp_step_ang_decel = 0.12f;  // 旋转目标斜坡减速步长: 每2ms角速度最多减少量, rad/s; 0.12/0.002=60 rad/s²。
-    constexpr float chassis_dynamic_resistance[4] = {0.1f, 0.0f, 0.1f, 0.0f};  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
+    constexpr float chassis_dynamic_resistance[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
 
     // ── power_control ──
     constexpr float power_control_buffer_energy_target = 60.0f;  // 缓冲能量外环目标, J；2027 联盟赛规则缓冲能量上限 Q=60 J，也作为满能量目标。
