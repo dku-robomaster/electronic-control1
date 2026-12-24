@@ -132,8 +132,10 @@ chassis:
   # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
   stop_brake_omega_deadband: 0.8
   # 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
-  # 2026-12-24: 增益调到 0.24, 电流上限保持 4.0 A。
-  stop_brake_translation_gain: 0.24
+  # 刹停电流 = min(gain * |轮速|, current_max), 达到上限的轮速阈值 = current_max / gain。
+  # 0.24 时轮速低于 16.7 rad/s 电流就线性衰减, 实测松杆后的低速尾巴很长;
+  # 1.2 时 4 A 能保持到约 3.3 rad/s, 只在接近停车时衰减, 上限仍为 4.0 A。
+  stop_brake_translation_gain: 1.2
   stop_brake_translation_current_max: 4.0  # 纯平移刹停电流上限, A
   # 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.04/0.002=20 m/s²。
   ramp_step_lin_accel: 0.04
