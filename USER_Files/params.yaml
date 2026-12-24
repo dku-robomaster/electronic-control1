@@ -80,7 +80,8 @@ chassis:
   # 积分项输出上限, rad/s
   yaw_angle_i_out_max: 0.20
   # 角度环总速度修正上限, rad/s
-  yaw_angle_out_max: 0.80
+  # 2026-12-24: 0.80 -> 8.0, 放开航向角外环的修正角速度输出上限做直行纠偏测试。
+  yaw_angle_out_max: 8.0
   # 角度目标最多允许领先/落后实际陀螺航向多少, rad; 防高速旋转达不到时目标角无限跑远
   yaw_angle_max_lead: 0.20
   # 角度环计算周期, s

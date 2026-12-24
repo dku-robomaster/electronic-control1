@@ -37,7 +37,7 @@ namespace Params
     constexpr float chassis_yaw_angle_kd = 0.0f;  // 微分增益, s; 陀螺融合角有噪声, 先不用
     constexpr float chassis_yaw_angle_feedforward = 0.0f;  // 前馈增益, 先不用（期望角速度已直接作为前馈）
     constexpr float chassis_yaw_angle_i_out_max = 0.2f;  // 积分项输出上限, rad/s
-    constexpr float chassis_yaw_angle_out_max = 0.8f;  // 角度环总速度修正上限, rad/s
+    constexpr float chassis_yaw_angle_out_max = 8.0f;  // 角度环总速度修正上限, rad/s
     constexpr float chassis_yaw_angle_max_lead = 0.2f;  // 角度目标最多允许领先/落后实际陀螺航向多少, rad; 防高速旋转达不到时目标角无限跑远
     constexpr float chassis_yaw_angle_d_t = 0.002f;  // 角度环计算周期, s
     constexpr bool chassis_yaw_angle_anti_windup = true;  // 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
