@@ -123,21 +123,26 @@ chassis:
   wheel_azimuth: [PI / 4.0f, 7.0f * PI / 4.0f, 5.0f * PI / 4.0f, 3.0f * PI / 4.0f]  # 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
   # 四轮都低于它就判定车没动, rad/s
   stop_omega_deadband: 6.0
-  # 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
+  # 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
   # 架空日志: 断流后右前/左后靠惯性多转约 1s, 残余轮速沿对角线把车往前/后带。
-  stop_brake_gain: 0.06
+  # 2026-12-24: 旋转/混合刹停增益 0.06 -> 0.12, 电流上限仍为 1.5 A。
+  stop_brake_gain: 0.12
   # 零指令刹停电流上限, A
   stop_brake_current_max: 1.5
   # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
   stop_brake_omega_deadband: 0.8
-  # 纯平移松杆刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
-  # 2026-12-24: 2.5 A 对整车平动惯量太小, 从 0.13/2.5 提到 0.20/4.0。
-  stop_brake_translation_gain: 0.20
+  # 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
+  # 2026-12-24: 增益调到 0.24, 电流上限保持 4.0 A。
+  stop_brake_translation_gain: 0.24
   stop_brake_translation_current_max: 4.0  # 纯平移刹停电流上限, A
-  # 底盘内部速度斜坡: 每2ms线速度最多变化量, m/s; 0.06/0.002=30 m/s², 加减速共用。
-  ramp_step_lin: 0.06
-  # 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
-  ramp_step_ang: 0.08
+  # 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.04/0.002=20 m/s²。
+  ramp_step_lin_accel: 0.04
+  # 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
+  ramp_step_lin_decel: 0.12
+  # 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。
+  ramp_step_ang_accel: 0.06
+  # 旋转目标斜坡减速步长: 每2ms角速度最多减少量, rad/s; 0.12/0.002=60 rad/s²。
+  ramp_step_ang_decel: 0.12
   # 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
   # 2026-12-18 架空日志 telemetry_20261218_221314.csv:
   #   同样目标下右前 RF、左后 LB 一直转得更快, 对角 A 轮左前(2)、右后(0) 始终最慢,

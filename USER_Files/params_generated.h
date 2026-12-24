@@ -54,13 +54,15 @@ namespace Params
     constexpr float chassis_wheel_position_angle[4] = {((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f), (kPi / 4.0f)};  // 四轮位置角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_stop_omega_deadband = 6.0f;  // 四轮都低于它就判定车没动, rad/s
-    constexpr float chassis_stop_brake_gain = 0.06f;  // 零指令主动刹停: 目标平滑值进死区后, 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
+    constexpr float chassis_stop_brake_gain = 0.12f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
     constexpr float chassis_stop_brake_current_max = 1.5f;  // 零指令刹停电流上限, A
     constexpr float chassis_stop_brake_omega_deadband = 0.8f;  // 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
-    constexpr float chassis_stop_brake_translation_gain = 0.2f;  // 纯平移松杆刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
+    constexpr float chassis_stop_brake_translation_gain = 0.24f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
     constexpr float chassis_stop_brake_translation_current_max = 4.0f;  // 纯平移刹停电流上限, A
-    constexpr float chassis_ramp_step_lin = 0.06f;  // 底盘内部速度斜坡: 每2ms线速度最多变化量, m/s; 0.06/0.002=30 m/s², 加减速共用。
-    constexpr float chassis_ramp_step_ang = 0.08f;  // 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
+    constexpr float chassis_ramp_step_lin_accel = 0.04f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.04/0.002=20 m/s²。
+    constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
+    constexpr float chassis_ramp_step_ang_accel = 0.06f;  // 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。
+    constexpr float chassis_ramp_step_ang_decel = 0.12f;  // 旋转目标斜坡减速步长: 每2ms角速度最多减少量, rad/s; 0.12/0.002=60 rad/s²。
     constexpr float chassis_dynamic_resistance[4] = {0.1f, 0.0f, 0.1f, 0.0f};  // 四个轮子的动摩擦电流, A（0 = 不补）。顺序同 wheel[0..3] = 右后/左后/左前/右前。
 
     // ── power_control ──

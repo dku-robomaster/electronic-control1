@@ -640,17 +640,27 @@ void Class_Chassis::Velocity_Ramp_Update()
         return;
     }
 
-    const float max_step_lin = Params::chassis_ramp_step_lin;
-    const float max_step_ang = Params::chassis_ramp_step_ang;
+    const float max_step_lin_accel = Params::chassis_ramp_step_lin_accel;
+    const float max_step_lin_decel = Params::chassis_ramp_step_lin_decel;
+    const float max_step_ang_accel = Params::chassis_ramp_step_ang_accel;
+    const float max_step_ang_decel = Params::chassis_ramp_step_ang_decel;
     float dvx = Target_Velocity_X - Target_Velocity_X_Smooth;
     float dvy = Target_Velocity_Y - Target_Velocity_Y_Smooth;
     float dw  = Target_Omega - Target_Omega_Smooth;
-    if      (dvx >  max_step_lin) dvx =  max_step_lin;
-    else if (dvx < -max_step_lin) dvx = -max_step_lin;
-    if      (dvy >  max_step_lin) dvy =  max_step_lin;
-    else if (dvy < -max_step_lin) dvy = -max_step_lin;
-    if      (dw >  max_step_ang) dw =  max_step_ang;
-    else if (dw < -max_step_ang) dw = -max_step_ang;
+    // 目标变化方向与当前平滑值相反 => 正在减速(含回零和换向过零前), 用减速步长;
+    // 同向或从零起步 => 正在加速, 用加速步长。换向过零后自动切回加速步长。
+    const float step_vx = (Target_Velocity_X_Smooth * dvx < 0.0f)
+                              ? max_step_lin_decel : max_step_lin_accel;
+    const float step_vy = (Target_Velocity_Y_Smooth * dvy < 0.0f)
+                              ? max_step_lin_decel : max_step_lin_accel;
+    const float step_w  = (Target_Omega_Smooth * dw < 0.0f)
+                              ? max_step_ang_decel : max_step_ang_accel;
+    if      (dvx >  step_vx) dvx =  step_vx;
+    else if (dvx < -step_vx) dvx = -step_vx;
+    if      (dvy >  step_vy) dvy =  step_vy;
+    else if (dvy < -step_vy) dvy = -step_vy;
+    if      (dw >  step_w) dw =  step_w;
+    else if (dw < -step_w) dw = -step_w;
     Target_Velocity_X_Smooth += dvx;
     Target_Velocity_Y_Smooth += dvy;
     Target_Omega_Smooth      += dw;
