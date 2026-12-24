@@ -125,9 +125,10 @@ chassis:
   stop_omega_deadband: 6.0
   # 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
   # 架空日志: 断流后右前/左后靠惯性多转约 1s, 残余轮速沿对角线把车往前/后带。
-  # 2026-12-24: 旋转/混合刹停增益 0.06 -> 0.12, 电流上限仍为 1.5 A。
-  stop_brake_gain: 0.12
-  # 零指令刹停电流上限, A
+  # 刹停电流 = min(gain * |轮速|, current_max)。上限 1.5 A: 轮速高于 3.75 rad/s 后恒为 1.5 A。
+  # 2026-12-24: 旋转/混合刹停增益 0.12 -> 0.4, 上限仍为 1.5 A。
+  stop_brake_gain: 0.4
+  # 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面的 4.0 A）
   stop_brake_current_max: 1.5
   # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
   stop_brake_omega_deadband: 0.8

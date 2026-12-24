@@ -54,8 +54,8 @@ namespace Params
     constexpr float chassis_wheel_position_angle[4] = {((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f), (kPi / 4.0f)};  // 四轮位置角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_stop_omega_deadband = 6.0f;  // 四轮都低于它就判定车没动, rad/s
-    constexpr float chassis_stop_brake_gain = 0.12f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
-    constexpr float chassis_stop_brake_current_max = 1.5f;  // 零指令刹停电流上限, A
+    constexpr float chassis_stop_brake_gain = 0.4f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
+    constexpr float chassis_stop_brake_current_max = 1.5f;  // 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面的 4.0 A）
     constexpr float chassis_stop_brake_omega_deadband = 0.8f;  // 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
     constexpr float chassis_stop_brake_translation_gain = 1.2f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
     constexpr float chassis_stop_brake_translation_current_max = 4.0f;  // 纯平移刹停电流上限, A
