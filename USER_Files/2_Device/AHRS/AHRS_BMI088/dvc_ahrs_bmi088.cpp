@@ -43,6 +43,16 @@
 #define GRAVITY_MS2                   9.80665f
 #define MAHONY_TWO_KP                 (2.0f * 0.5f)
 #define CALIBRATE_SAMPLES             1000U
+// 开机校准期间摇杆/车体被碰、搬动时，样本方差会明显变大；这一窗口作废并重采。
+// 0.5 dps 对 BMI088 原始单帧噪声过严，静止时也会一直作废校准；2.0 dps 留出噪声余量。
+#define CALIBRATE_MAX_STD_DPS         2.0f
+// 停车确认后，每累计 0.5 s 的三轴残余角速度求一次均值，用来修正零偏。
+#define ZERO_RATE_WINDOW_S            0.5f
+// 用于零偏平均的样本门限：任轴超过它就不把该批读数算进零偏均值。
+#define ZERO_RATE_RESIDUAL_MAX_DPS    2.0f
+// 用于零速姿态保持的退出阈值：静止原始噪声可能有几个 dps 的尖峰，不能因为
+// 一两帧噪声越过 2 dps 就恢复积分；明显超过它才认定为真实转动，恢复 Mahony。
+#define ZERO_RATE_HOLD_RELEASE_DPS    8.0f
 // 单次 SPI 事务的超时时间
 #define SPI_TIMEOUT_MS                2U
 
@@ -225,11 +235,16 @@ bool Class_AHRS_BMI088::BMI088_Init_Sensor()
     }
 
     Gyro_Bias_X = Gyro_Bias_Y = Gyro_Bias_Z = 0.0f;
+    Gyro_Bias_Sq_X = Gyro_Bias_Sq_Y = Gyro_Bias_Sq_Z = 0.0f;
+    Calib_Accel_Sum_X = Calib_Accel_Sum_Y = Calib_Accel_Sum_Z = 0.0f;
     Calibrate_Count = 0U;
     Calibrated = false;
+    Zero_Rate_Update_Request = false;
+    Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
+    Zero_Rate_Elapsed = 0.0f;
     Q_0 = 1.0f; Q_1 = Q_2 = Q_3 = 0.0f;
     Angle_Roll = Angle_Pitch = Angle_Yaw = 0.0f;
-    Omega_X = Omega_Y = Omega_Z = 0.0f;
+    Omega_X = Omega_Y = Omega_Z = World_Omega_Z = 0.0f;
     Accelerate_X = Accelerate_Y = Accelerate_Z = 0.0f;
     Last_Time = HAL_GetTick();
     Last_Sample_Tick = Last_Time;
@@ -237,6 +252,40 @@ bool Class_AHRS_BMI088::BMI088_Init_Sensor()
     Init_Fail_Step = 0U;
     Sensor_Ready = true;
     return true;
+}
+
+/**
+ * @brief 用静止加速度均值初始化四元数，使 Roll/Pitch 一步到位、Yaw 基准为 0。
+ *
+ * 若从单位四元数起步，倾斜安装时 Mahony 需要把姿态从水平转到安装倾角；
+ * 该收敛过程会耦合进欧拉 Yaw（实测斜放上电可多出约 0.45°），随后被零速保持冻结。
+ */
+void Class_AHRS_BMI088::Reset_Attitude_From_Accel(float ax, float ay, float az)
+{
+    const float norm_sq = ax * ax + ay * ay + az * az;
+    if (norm_sq < 0.01f)
+    {
+        Q_0 = 1.0f; Q_1 = Q_2 = Q_3 = 0.0f;
+        Angle_Roll = Angle_Pitch = Angle_Yaw = 0.0f;
+        return;
+    }
+    // 重力在机体系的投影直接给横滚/俯仰；绕竖直轴的航向没有绝对参考，定义此刻为 0。
+    const float roll = atan2f(ay, az);
+    const float pitch = atan2f(-ax, sqrtf(ay * ay + az * az));
+    const float half_roll = 0.5f * roll;
+    const float half_pitch = 0.5f * pitch;
+    const float cr = cosf(half_roll);
+    const float sr = sinf(half_roll);
+    const float cp = cosf(half_pitch);
+    const float sp = sinf(half_pitch);
+    // Z-Y-X (yaw-pitch-roll) 顺序，yaw = 0。
+    Q_0 = cr * cp;
+    Q_1 = sr * cp;
+    Q_2 = cr * sp;
+    Q_3 = -sr * sp;
+    Angle_Roll = roll;
+    Angle_Pitch = pitch;
+    Angle_Yaw = 0.0f;
 }
 
 void Class_AHRS_BMI088::Mahony_Update(float gx, float gy, float gz,
@@ -379,20 +428,49 @@ void Class_AHRS_BMI088::Sample_Task()
 
     if (!Calibrated)
     {
-        // 上电后最初约 1 s 内要求机器人保持静止，用于累积陀螺仪零偏。
+        // 上电后要求机器人保持静止，累积均值与平方和；窗口结束时用标准差判断
+        // 这一窗口是否真的平稳，抖晃时的样本整窗丢弃并重采，不能把运动当成零偏。
         Gyro_Bias_X += gx_dps;
         Gyro_Bias_Y += gy_dps;
         Gyro_Bias_Z += gz_dps;
+        Gyro_Bias_Sq_X += gx_dps * gx_dps;
+        Gyro_Bias_Sq_Y += gy_dps * gy_dps;
+        Gyro_Bias_Sq_Z += gz_dps * gz_dps;
+        Calib_Accel_Sum_X += ax_ms2;
+        Calib_Accel_Sum_Y += ay_ms2;
+        Calib_Accel_Sum_Z += az_ms2;
         ++Calibrate_Count;
         if (Calibrate_Count >= CALIBRATE_SAMPLES)
         {
-            Gyro_Bias_X /= (float)CALIBRATE_SAMPLES;
-            Gyro_Bias_Y /= (float)CALIBRATE_SAMPLES;
-            Gyro_Bias_Z /= (float)CALIBRATE_SAMPLES;
-            Calibrated = true;
-            Last_Time = now;
+            const float inv_count = 1.0f / (float)CALIBRATE_SAMPLES;
+            const float mean_x = Gyro_Bias_X * inv_count;
+            const float mean_y = Gyro_Bias_Y * inv_count;
+            const float mean_z = Gyro_Bias_Z * inv_count;
+            const float var_x = fmaxf(Gyro_Bias_Sq_X * inv_count - mean_x * mean_x, 0.0f);
+            const float var_y = fmaxf(Gyro_Bias_Sq_Y * inv_count - mean_y * mean_y, 0.0f);
+            const float var_z = fmaxf(Gyro_Bias_Sq_Z * inv_count - mean_z * mean_z, 0.0f);
+            const float max_std = fmaxf(sqrtf(var_x), fmaxf(sqrtf(var_y), sqrtf(var_z)));
+            if (max_std <= CALIBRATE_MAX_STD_DPS)
+            {
+                Gyro_Bias_X = mean_x;
+                Gyro_Bias_Y = mean_y;
+                Gyro_Bias_Z = mean_z;
+                Reset_Attitude_From_Accel(Calib_Accel_Sum_X * inv_count,
+                                          Calib_Accel_Sum_Y * inv_count,
+                                          Calib_Accel_Sum_Z * inv_count);
+                Calibrated = true;
+                Last_Time = now;
+            }
+            else
+            {
+                // 设备在动：这组样本不能用于零偏，整窗清零后继续等静止。
+                Gyro_Bias_X = Gyro_Bias_Y = Gyro_Bias_Z = 0.0f;
+                Gyro_Bias_Sq_X = Gyro_Bias_Sq_Y = Gyro_Bias_Sq_Z = 0.0f;
+                Calib_Accel_Sum_X = Calib_Accel_Sum_Y = Calib_Accel_Sum_Z = 0.0f;
+                Calibrate_Count = 0U;
+            }
         }
-        Omega_X = Omega_Y = Omega_Z = 0.0f;
+        Omega_X = Omega_Y = Omega_Z = World_Omega_Z = 0.0f;
         Accelerate_X = ax_ms2; Accelerate_Y = ay_ms2; Accelerate_Z = az_ms2;
         ++Flag;
         return;
@@ -405,10 +483,61 @@ void Class_AHRS_BMI088::Sample_Task()
     Last_Time = now;
     if (dt <= 0.0f || dt > 0.05f) dt = 0.001f;
 
+    // 静止保持：四轮确认静止且三轴残余都落在零偏量级内时，真实角速度应为 0。
+    // 这时既不让陀螺残余/量化噪声继续积分，也不让加速度计噪声推动姿态；
+    // 只累计三轴均值修正零偏。移动指令由底盘在 2 ms 周期撤销许可，立即恢复积分。
+    const float max_abs_residual_dps =
+        fmaxf(fabsf(gx_dps), fmaxf(fabsf(gy_dps), fabsf(gz_dps)));
+    const bool zero_rate_hold =
+        Zero_Rate_Update_Request && max_abs_residual_dps <= ZERO_RATE_HOLD_RELEASE_DPS;
+    if (zero_rate_hold)
+    {
+        // 姿态无条件保持；只有落在零偏量级内的干净样本进入均值，噪声尖峰既
+        // 不推动姿态积分，也不污染 Gyro_Bias。
+        if (max_abs_residual_dps <= ZERO_RATE_RESIDUAL_MAX_DPS)
+        {
+            Zero_Rate_Residual_X += gx_dps * dt;
+            Zero_Rate_Residual_Y += gy_dps * dt;
+            Zero_Rate_Residual_Z += gz_dps * dt;
+            Zero_Rate_Elapsed += dt;
+            if (Zero_Rate_Elapsed >= ZERO_RATE_WINDOW_S)
+            {
+                const float inv_elapsed = 1.0f / Zero_Rate_Elapsed;
+                Gyro_Bias_X += Zero_Rate_Residual_X * inv_elapsed;
+                Gyro_Bias_Y += Zero_Rate_Residual_Y * inv_elapsed;
+                Gyro_Bias_Z += Zero_Rate_Residual_Z * inv_elapsed;
+                Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
+                Zero_Rate_Elapsed = 0.0f;
+            }
+        }
+        else
+        {
+            // 尖峰不参与均值，半窗作废重采；姿态仍然保持，不受尖峰影响。
+            Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
+            Zero_Rate_Elapsed = 0.0f;
+        }
+        // 静止期间不跑 Mahony、不改四元数与欧拉角；对外角速度直接报 0。
+        Omega_X = Omega_Y = Omega_Z = World_Omega_Z = 0.0f;
+        Accelerate_X = ax_ms2; Accelerate_Y = ay_ms2; Accelerate_Z = az_ms2;
+        BMI088_AHRS_Status = AHRS_BMI088_Status_ENABLE;
+        ++Flag;
+        return;
+    }
+    // 车一动就停止累计并清掉半窗，绝不把运动角速度当成零偏。
+    Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
+    Zero_Rate_Elapsed = 0.0f;
+
     const float gx_rad = gx_dps * (PI / 180.0f);
     const float gy_rad = gy_dps * (PI / 180.0f);
     const float gz_rad = gz_dps * (PI / 180.0f);
     Mahony_Update(gx_rad, gy_rad, gz_rad, ax_ms2, ay_ms2, az_ms2, dt);
+
+    // 世界竖直轴上的角速度 = 四元数旋转矩阵第三行 · 机体三轴角速度。
+    // 只取机体 Z（原实现）在板子倾斜 θ 时会少 cosθ，并丢掉俯仰/横滚轴投影进来的分量。
+    const float r31 = 2.0f * (Q_1 * Q_3 - Q_0 * Q_2);
+    const float r32 = 2.0f * (Q_2 * Q_3 + Q_0 * Q_1);
+    const float r33 = 1.0f - 2.0f * (Q_1 * Q_1 + Q_2 * Q_2);
+    World_Omega_Z = r31 * gx_rad + r32 * gy_rad + r33 * gz_rad;
 
     Omega_X = gx_rad; Omega_Y = gy_rad; Omega_Z = gz_rad;
     Accelerate_X = ax_ms2; Accelerate_Y = ay_ms2; Accelerate_Z = az_ms2;

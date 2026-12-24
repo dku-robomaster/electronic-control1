@@ -241,6 +241,8 @@ protected:
     int32_t Prev_Yaw_Command_Direction = 0;
     // 角速度前馈 + 偏航角外环修正后的最终期望角速度, rad/s; 逆解使用它。
     float Effective_Target_Omega = 0.0f;
+    // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。
+    uint16_t Stationary_Gyro_Ticks = 0U;
 
     // 内部函数
 
@@ -257,6 +259,8 @@ protected:
     void Yaw_Angle_Loop_Update();
 
     void _Power_Limit_Control();
+
+    void _Stationary_Gyro_Bias_Update();
 
     // 用四轮请求电流乘 k 后代入各自功率模型，求使总功率等于目标的公共缩放系数 k∈[0,1]。
     float __Calculate_Power_Scale(float power_target);
@@ -302,9 +306,9 @@ inline float Class_Chassis::Get_Now_Velocity_Y()
 }
 
 /**
- * @brief 获取当前自转角速度, 优先使用陀螺仪数据, rad/s
- * 反馈符号必须与底盘执行器约定的正方向一致(顺时针为正): 原始陀螺 Z 取反。
- * 2026-12-19 实测: 用 +Get_Omega_Z() 会让偏航环变成正反馈, 横移时自转发散。
+ * @brief 获取底盘绕世界竖直轴的自转角速度, rad/s（零速保持期间为 0）
+ * 由 AHRS 将完整三轴陀螺投影到世界竖直轴，再取反匹配执行器顺时针为正的约定。
+ * 板子倾斜时不能直接取机体系 Omega_Z，否则会漏掉俯仰/横滚轴投影分量。
  *
  * @return float 当前角速度, rad/s, 顺时针为正(执行器正转方向)
  */
@@ -315,7 +319,7 @@ inline float Class_Chassis::Get_Now_AHRS_Omega()
     {
         return 0.0f;   // 陀螺仪未就绪: 没有可信角速度, 不给旧值/伪造值
     }
-    return (-AHRS_Chassis->Get_Omega_Z());
+    return (-AHRS_Chassis->Get_World_Omega_Z());
 }
 
 inline float Class_Chassis::Get_Gyro_Yaw_Angle()

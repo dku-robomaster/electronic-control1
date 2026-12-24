@@ -67,6 +67,8 @@ public:
     inline float Get_Omega_X();
     inline float Get_Omega_Y();
     inline float Get_Omega_Z();
+    // 用当前四元数把机体三轴角速度投影到世界竖直轴，单位 rad/s（向上为正）。
+    inline float Get_World_Omega_Z();
     inline int16_t Get_Raw_Gyro_Z();
     inline uint16_t Get_Calibrate_Count();
     inline bool Get_Sensor_Ready();
@@ -79,6 +81,11 @@ public:
     // 只能在主循环中调用，不可放进定时器/中断回调。
     // 每个系统节拍最多采样一次，保证 1 ms 控制中断不被阻塞。
     void Sample_Task();
+
+    // 由底盘在四轮确认静止且无操作指令后置位；AHRS 在置位期间保持姿态不积分，
+    // 同时累计残余角速度更新三轴零偏。撤位后立即恢复完整惯导积分。
+    // 可在 1 ms 定时器上下文调用，仅写一个声明为 volatile 的标志。
+    inline void Set_Zero_Rate_Update(bool __Enable);
 
     inline float Get_Accelerate_X();
     inline float Get_Accelerate_Y();
@@ -124,8 +131,23 @@ protected:
     float Gyro_Bias_X = 0.0f;
     float Gyro_Bias_Y = 0.0f;
     float Gyro_Bias_Z = 0.0f;
+    // 开机校准的平方和，用于计算方差，拒绝边晃边校准得到的错误零偏。
+    float Gyro_Bias_Sq_X = 0.0f;
+    float Gyro_Bias_Sq_Y = 0.0f;
+    float Gyro_Bias_Sq_Z = 0.0f;
+    // 开机静止期间同步累计重力向量，校准完成时直接初始化倾斜姿态（Yaw 基准为 0）。
+    float Calib_Accel_Sum_X = 0.0f;
+    float Calib_Accel_Sum_Y = 0.0f;
+    float Calib_Accel_Sum_Z = 0.0f;
     uint16_t Calibrate_Count = 0;
     bool Calibrated = false;
+    // 停车在线零偏更新：只累计残余角速度，不直接把停车读数当成新一轮完整校准。
+    // 三轴一起更新；板子倾斜时只修 Z 会漏掉 X/Y 零偏向世界竖直轴的投影。
+    volatile bool Zero_Rate_Update_Request = false;
+    float Zero_Rate_Residual_X = 0.0f;      // dps * s
+    float Zero_Rate_Residual_Y = 0.0f;      // dps * s
+    float Zero_Rate_Residual_Z = 0.0f;      // dps * s
+    float Zero_Rate_Elapsed = 0.0f;         // s
     bool Init_Done = false;
     bool Sensor_Ready = false;  // 芯片 ID 校验和寄存器配置成功后才允许采样
     uint8_t Accel_Chip_ID = 0U;
@@ -140,6 +162,7 @@ protected:
     float Omega_X = 0.0f;
     float Omega_Y = 0.0f;
     float Omega_Z = 0.0f;
+    float World_Omega_Z = 0.0f;
     // 加速度 m/s^2
     float Accelerate_X = 0.0f;
     float Accelerate_Y = 0.0f;
@@ -162,6 +185,7 @@ protected:
     bool BMI088_Read_Reg(GPIO_TypeDef *CS_Port, uint16_t CS_Pin, uint8_t reg, bool accel_dummy, uint8_t *value);
     bool BMI088_Read_Multi(GPIO_TypeDef *CS_Port, uint16_t CS_Pin, uint8_t reg, uint8_t *buf, uint8_t len, bool accel_dummy);
     bool BMI088_Init_Sensor();
+    void Reset_Attitude_From_Accel(float ax, float ay, float az);
     void Mahony_Update(float gx_rad, float gy_rad, float gz_rad,
                        float ax, float ay, float az, float dt);
 };
@@ -175,6 +199,8 @@ inline Enum_AHRS_BMI088_Status Class_AHRS_BMI088::Get_Status() { return BMI088_A
 inline float Class_AHRS_BMI088::Get_Omega_X() { return Omega_X; }
 inline float Class_AHRS_BMI088::Get_Omega_Y() { return Omega_Y; }
 inline float Class_AHRS_BMI088::Get_Omega_Z() { return Omega_Z; }
+inline float Class_AHRS_BMI088::Get_World_Omega_Z() { return World_Omega_Z; }
+inline void Class_AHRS_BMI088::Set_Zero_Rate_Update(bool __Enable) { Zero_Rate_Update_Request = __Enable; }
 inline int16_t Class_AHRS_BMI088::Get_Raw_Gyro_Z() { return Raw_Gyro_Z; }
 inline uint16_t Class_AHRS_BMI088::Get_Calibrate_Count() { return Calibrate_Count; }
 inline bool Class_AHRS_BMI088::Get_Sensor_Ready() { return Sensor_Ready; }

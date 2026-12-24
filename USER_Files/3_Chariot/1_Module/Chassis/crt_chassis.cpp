@@ -93,6 +93,62 @@ void Class_Chassis::TIM_100ms_Alive_PeriodElapsedCallback()
     {
         Motor_Wheel[i].TIM_100ms_Alive_PeriodElapsedCallback();
     }
+    _Stationary_Gyro_Bias_Update();
+}
+
+/**
+ * @brief 静止确认与陀螺三轴在线零偏更新门控，由 100 ms 存活回调调用。
+ *
+ * 只有底盘处于使能、操作手原始目标全为 0、四轮在线且四个编码器角速度都接近 0，
+ * 连续保持 0.5 s 才允许 AHRS 累计残余角速度。任何一拍不满足立即撤销许可，
+ * AHRS 同步清空半窗累计；因此行驶、旋转、制动过程中都不会污染零偏。
+ */
+void Class_Chassis::_Stationary_Gyro_Bias_Update()
+{
+    if (AHRS_Chassis == nullptr)
+    {
+        Stationary_Gyro_Ticks = 0U;
+        return;
+    }
+    if (AHRS_Chassis->Get_Status() != AHRS_BMI088_Status_ENABLE)
+    {
+        Stationary_Gyro_Ticks = 0U;
+        AHRS_Chassis->Set_Zero_Rate_Update(false);
+        return;
+    }
+
+    constexpr float kStationaryWheelOmegaMax = 0.2f;  // rad/s，约为轮缘线速度 0.015 m/s
+    constexpr uint16_t kStationaryHoldTicks = 5U;     // 5 × 100 ms = 0.5 s
+    const bool command_zero =
+        fabsf(Target_Velocity_X) < 0.001f &&
+        fabsf(Target_Velocity_Y) < 0.001f &&
+        fabsf(Target_Omega)      < 0.001f;
+    bool stationary = (Chassis_Control_Type == Chassis_Control_Type_NORMAL) && command_zero;
+    if (stationary)
+    {
+        for (int i = 0; i < 4; i++)
+        {
+            const float wheel_omega = Motor_Wheel[i].Get_Now_Omega();
+            if (Motor_Wheel[i].Get_Status() != Motor_DJI_Status_ENABLE ||
+                isnan(wheel_omega) || fabsf(wheel_omega) > kStationaryWheelOmegaMax)
+            {
+                stationary = false;
+                break;
+            }
+        }
+    }
+
+    if (!stationary)
+    {
+        Stationary_Gyro_Ticks = 0U;
+        AHRS_Chassis->Set_Zero_Rate_Update(false);
+        return;
+    }
+    if (Stationary_Gyro_Ticks < kStationaryHoldTicks) ++Stationary_Gyro_Ticks;
+    if (Stationary_Gyro_Ticks >= kStationaryHoldTicks)
+    {
+        AHRS_Chassis->Set_Zero_Rate_Update(true);
+    }
 }
 
 /**
@@ -123,6 +179,20 @@ void Class_Chassis::TIM_2ms_Resolution_PeriodElapsedCallback()
  */
 void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
 {  
+    // 从静止保持切回运动要快：控制周期一看到非零原始指令，立即撤销零速许可，
+    // 不等 100 ms 存活节拍，避免起步头几拍的真实转动被静止保持吞掉。
+    if (Stationary_Gyro_Ticks != 0U && AHRS_Chassis != nullptr)
+    {
+        const bool command_active =
+            fabsf(Target_Velocity_X) >= 0.001f ||
+            fabsf(Target_Velocity_Y) >= 0.001f ||
+            fabsf(Target_Omega)      >= 0.001f;
+        if (command_active)
+        {
+            Stationary_Gyro_Ticks = 0U;
+            AHRS_Chassis->Set_Zero_Rate_Update(false);
+        }
+    }
     Velocity_Ramp_Update();
 
     Yaw_Angle_Loop_Update();
