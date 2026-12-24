@@ -174,9 +174,10 @@ void Class_Robot::Chassis_Control()
         stick_x /= stick_norm;
         stick_y /= stick_norm;
     }
-    // 枪口系目标: X前、Y左。左摇杆 Y前推为负值, 取反成向前。
+    // 枪口系目标: X前、Y右。左摇杆 Y前推经 Get_Left_Y 取反后为正，所以取负成前行；
+    // X 右推为正，不再取负。底盘末端再按实测轴向换算到 +X左 / +Y后。
     const float target_vx_g = -stick_y * tmp_chassis_velocity_max;
-    const float target_vy_g = -stick_x * tmp_chassis_velocity_max;
+    const float target_vy_g = stick_x * tmp_chassis_velocity_max;
 
     // ② 操纵向 -> 底盘系原始目标, 补偿参考方向相对车头的采样延迟。
     //    有 yaw 云台且车头基准已建立: 操纵向 = 枪口相对世界/车头方向, 用编码器相对角。
@@ -220,8 +221,9 @@ void Class_Robot::Chassis_Control()
     const float tmp_chassis_velocity_y = target_vx_g * sin_fwd + target_vy_g * cos_fwd;
 
     // ③ 写给底盘的是未经斜坡的原始目标; 下面由 Chassis 自己的斜坡产生 Smooth 值。
-    //    tmp_chassis_velocity_x = 车头前进分量, tmp_chassis_velocity_y = 向左分量。
-    //    底盘吃 +X右 / +Y前, 所以 X=-左移, Y=前进。
+    //    tmp_chassis_velocity_x / tmp_chassis_velocity_y 是操作系两轴旋转到底盘后的分量。
+    //    实车标定：底盘 +X 实际向左、+Y 实际向后；前行已由 Y=tmp_x 验证正确，
+    //    右推得到 tmp_y>0，取负给 +X 才向左的反方向，即向右。
     Chassis.Set_Target_Velocity_X(-tmp_chassis_velocity_y);
     Chassis.Set_Target_Velocity_Y(tmp_chassis_velocity_x);
     Chassis.Set_Target_Omega(tmp_expect_direction_omega);

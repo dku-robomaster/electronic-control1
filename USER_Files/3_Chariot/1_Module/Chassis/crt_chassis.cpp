@@ -368,6 +368,12 @@ void Class_Chassis::Output_To_Motor()
         fabsf(Target_Velocity_X_Smooth) < 0.01f &&
         fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
         fabsf(Target_Omega_Smooth)    < 0.01f;
+    // 操作手已经松杆，但平滑目标还在沿斜坡衰减。此时继续走轮速 PID 会追着
+    // 下降的假目标走，真实车速跟不上就变成慢慢溜；松杆当拍就应改用反向制动。
+    const bool operator_released =
+        fabsf(Target_Velocity_X) < 0.001f &&
+        fabsf(Target_Velocity_Y) < 0.001f &&
+        fabsf(Target_Omega)      < 0.001f;
     const float MAX_CURRENT_STEP = 0.5f;  // 每 2 ms 电流指令最多变化 0.5 A
 
     if (disabled)
@@ -380,9 +386,9 @@ void Class_Chassis::Output_To_Motor()
             Last_Target_Wheel_Current[i] = 0.0f;
         }
     }
-    else if (dead_zone)
+    else if (dead_zone || operator_released)
     {
-        // 零指令主动刹停: 不走轮速 PID, 按各轮实测转速给反向电流。
+        // 松杆或平滑目标进入零死区后主动刹停: 不走轮速 PID, 按各轮实测转速给反向电流。
         const float STOP_BRAKE_GAIN = Stop_Brake_Use_Translation
                                       ? Params::chassis_stop_brake_translation_gain
                                       : Params::chassis_stop_brake_gain;
@@ -400,12 +406,21 @@ void Class_Chassis::Output_To_Motor()
                 if (brake_current >  STOP_BRAKE_CURRENT_MAX) brake_current =  STOP_BRAKE_CURRENT_MAX;
                 if (brake_current < -STOP_BRAKE_CURRENT_MAX) brake_current = -STOP_BRAKE_CURRENT_MAX;
             }
-            float step = brake_current - Last_Target_Wheel_Current[i];
+            // 起步基准取电机实测电流，不能拿功率限制前的请求电流。驱动时请求可能
+            // 已到 ±20 A，而功率环实际只放行了几安；沿用请求值会让斜率限制先把
+            // 反向制动"退"过零点，前几十毫秒仍在按原方向驱动，表现为平动溜车。
+            float current_now = Motor_Wheel[i].Get_Now_Current();
+            if (isnan(current_now)) current_now = 0.0f;
+            const float current_max = Motor_Wheel[i].Get_Current_Max();
+            if (current_now >  current_max) current_now =  current_max;
+            if (current_now < -current_max) current_now = -current_max;
+            float step = brake_current - current_now;
             if (step >  MAX_CURRENT_STEP) step =  MAX_CURRENT_STEP;
             if (step < -MAX_CURRENT_STEP) step = -MAX_CURRENT_STEP;
-            Last_Target_Wheel_Current[i] += step;
-            if (fabsf(Last_Target_Wheel_Current[i]) < 0.005f) Last_Target_Wheel_Current[i] = 0.0f;
-            Target_Wheel_Current[i] = Last_Target_Wheel_Current[i];
+            float next_current = current_now + step;
+            if (fabsf(next_current) < 0.005f) next_current = 0.0f;
+            Last_Target_Wheel_Current[i] = next_current;
+            Target_Wheel_Current[i] = next_current;
         }
     }
     else

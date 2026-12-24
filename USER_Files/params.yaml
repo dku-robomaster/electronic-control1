@@ -130,9 +130,10 @@ chassis:
   stop_brake_current_max: 1.5
   # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
   stop_brake_omega_deadband: 0.8
-  # 纯平移零指令刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
-  stop_brake_translation_gain: 0.13
-  stop_brake_translation_current_max: 2.5  # 纯平移刹停电流上限, A
+  # 纯平移松杆刹停增益, A/(rad/s); 比旋转的 0.06 更强, 旋转参数不改。
+  # 2026-12-24: 2.5 A 对整车平动惯量太小, 从 0.13/2.5 提到 0.20/4.0。
+  stop_brake_translation_gain: 0.20
+  stop_brake_translation_current_max: 4.0  # 纯平移刹停电流上限, A
   # 底盘内部速度斜坡: 每2ms线速度最多变化量, m/s; 0.06/0.002=30 m/s², 加减速共用。
   ramp_step_lin: 0.06
   # 底盘内部角速度斜坡: 每2ms角速度最多变化量, rad/s; 0.08/0.002=40 rad/s², 加减速共用。
