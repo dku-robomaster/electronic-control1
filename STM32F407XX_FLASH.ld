@@ -57,7 +57,8 @@ MEMORY
 {
 RAM (xrw)      : ORIGIN = 0x20000000, LENGTH = 128K
 CCMRAM (xrw)      : ORIGIN = 0x10000000, LENGTH = 64K
-FLASH (rx)      : ORIGIN = 0x8000000, LENGTH = 1024K
+/* sector 5..11 (896K): 应用从 0x08020000 开始，sector 0..4 留给 bootloader */
+FLASH (rx)      : ORIGIN = 0x8020000, LENGTH = 896K
 }
 
 /* Highest address of the user mode stack */

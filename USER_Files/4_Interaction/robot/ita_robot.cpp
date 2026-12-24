@@ -51,8 +51,8 @@ void Class_Robot::Init()
     // 姿态感知绑定底盘惯性计
     Posture.Init(&BMI088_Chassis);
 
-    // 视觉Manifold初始化
-    Manifold.Init(&huart6);
+    // 视觉Manifold初始化（CAN1：与发射机构/Pitch 共用总线，视觉分片走 0x310/0x311）
+    Manifold.Init(&hcan1);
 
     // 超级电容初始化
     // 参数：can线+can地址

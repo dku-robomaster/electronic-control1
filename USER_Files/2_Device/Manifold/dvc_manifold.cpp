@@ -1,12 +1,13 @@
 /**
  * @file dvc_manifold.cpp
  * @author yssickjgd (1345578933@qq.com)
- * @brief 视觉链路桥接：Jetson ↔ C 板
- * @version 2.0
+ * @brief 视觉链路桥接：Jetson ↔ C 板（CAN1 分片传输）
+ * @version 2.1
  * @date 2023-08-29 0.1 23赛季定稿
  * @date 2024-01-18 1.1 新协议
  * @date 2024-07-11 1.2 新协议
  * @date 2026-11-13 2.0 换成视觉框架 protocol.yaml 的帧格式
+ * @date 2026-12-24 2.1 传输层从 UART 换到 CAN1（A5 帧按 7 字节分片）
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
@@ -24,58 +25,41 @@
 
 /* Private function declarations ---------------------------------------------*/
 
+static_assert(RM_PROTO_HEADER_SIZE + RM_LEN_EC_TO_VISION + RM_PROTO_CRC_SIZE <= 64U,
+              "Can_Tx_Buffer 放不下 ec_to_vision 整帧");
+
 /* Function prototypes -------------------------------------------------------*/
 
 /**
- * @brief 视觉链路初始化
+ * @brief 视觉链路初始化（CAN1）
  *
- * @param huart 指定的UART
- * @param __Frame_Header @deprecated 旧协议的帧头标，新协议固定 0xA5，不使用
+ * @param __hcan 绑定的 CAN 句柄（CAN1：&hcan1）
  */
-void Class_Manifold::Init(UART_HandleTypeDef *huart, uint16_t __Frame_Header)
+void Class_Manifold::Init(CAN_HandleTypeDef *__hcan)
 {
-    if (huart == nullptr)
+    if (__hcan == nullptr || __hcan->Instance == nullptr)
     {
+        CAN_Handler = nullptr;
         return;
     }
 
-    if (huart->Instance == USART1)
-    {
-        UART_Manage_Object = &UART1_Manage_Object;
-    }
-    else if (huart->Instance == USART2)
-    {
-        UART_Manage_Object = &UART2_Manage_Object;
-    }
-    else if (huart->Instance == USART3)
-    {
-        UART_Manage_Object = &UART3_Manage_Object;
-    }
-    else if (huart->Instance == UART4)
-    {
-        UART_Manage_Object = &UART4_Manage_Object;
-    }
-    else if (huart->Instance == UART5)
-    {
-        UART_Manage_Object = &UART5_Manage_Object;
-    }
-    else if (huart->Instance == USART6)
-    {
-        UART_Manage_Object = &UART6_Manage_Object;
-    }
-    else
-    {
-        UART_Manage_Object = nullptr;
-        return;
-    }
-
-    Frame_Header = __Frame_Header;
+    CAN_Handler = __hcan;
 
     // 收发的数据全部清零
     Rx_Buffer_Length = 0;
+    Rx_Expected_Total = 0;
+    Rx_Next_Frag = 0;
+    memset(Rx_Buffer, 0, sizeof(Rx_Buffer));
     memset(&Vision_Data, 0, sizeof(Vision_Data));
     memset(&Assist_Data, 0, sizeof(Assist_Data));
     memset(&Ec_Data, 0, sizeof(Ec_Data));
+
+    // 发送状态清零
+    Can_Tx_Length = 0;
+    Can_Tx_Sent = 0;
+    Can_Tx_Frag = 0;
+    Can_Tx_Pending = false;
+    memset(Can_Tx_Buffer, 0, sizeof(Can_Tx_Buffer));
 
     Vision_Ver = 0;
     Assist_Ver = 0;
@@ -87,196 +71,135 @@ void Class_Manifold::Init(UART_HandleTypeDef *huart, uint16_t __Frame_Header)
 }
 
 /**
- * @brief UART通信接收回调函数
+ * @brief CAN1 接收回调：把 0x310 上的分片拼回一帧 A5 帧
  *
- * @param Rx_Data 接收的数据
- * @param Length 接收的长度
+ * @param Rx_Frame 收到的 CAN 帧（标准数据帧，DLC=8）
  *
- * @note 收到的是"一段字节"，不是"一帧"。
- *       UART 用的是 ReceiveToIdle DMA，一次空闲中断可能带来半帧、
- *       一帧半、或者两帧 —— 所以这里先攒进自己的缓冲，再统一拆帧。
+ * @note 分片格式（与 dvc_manifold.h 文件头 2.1 说明一致）：
+ *       Data[0] = 分片序号 idx（每个 A5 帧从 0 开始）
+ *       Data[1..7] = A5 帧字节流第 7*idx .. 7*idx+6 字节
+ *
+ *       拼帧规则：
+ *         · idx==0 → 丢掉任何未拼完的残帧，重新开始（残帧计数）
+ *         · idx!=0 且不连续 / 没有在拼的帧 → 丢弃当前拼帧，等下一个 idx==0
+ *         · 拼满后校验 LEN 与 CRC16，通过就交给 Handle_Frame
+ *       最后一帧 Data[1..7] 里多出来的补零字节不拼进去（按 A5 帧长度截断）。
+ *
+ *       这里只做 memcpy + CRC16（≤ 60 字节）+ 结构体拷贝，在 CAN RX 中断里
+ *       几微秒完成；和 UART 时代在 DMA 空闲中断里拆帧的耗时同一量级。
  */
-void Class_Manifold::UART_RxCpltCallback(uint8_t *Rx_Data, uint16_t Length)
+void Class_Manifold::CAN_RxCpltCallback(Struct_CAN_Rx_Buffer *Rx_Frame)
 {
-    if (Rx_Data == nullptr || Length == 0)
+    if (Rx_Frame == nullptr || CAN_Handler == nullptr)
     {
         return;
     }
 
-    // 防御：一次回调带来的数据不可能超过内部缓冲的容量。
-    // （驱动的 DMA 缓冲是 UART_BUFFER_SIZE = 256 字节，比这里小；
-    //   但万一以后有人改了驱动，这里不能被带崩 —— 超了就只留最新的那段。）
-    if (Length > MANIFOLD_RX_BUFFER_SIZE)
+    // 只认视觉 → 电控的分片 ID；其它 ID 在 main.cpp 的 switch 里已经分流，不该走到这里
+    if (Rx_Frame->Header.StdId != MANIFOLD_CAN_ID_VISION_TO_EC)
     {
-        Rx_Data += (uint16_t)(Length - MANIFOLD_RX_BUFFER_SIZE);
-        Length = MANIFOLD_RX_BUFFER_SIZE;
+        return;
     }
 
-    // 缓冲满了就丢最老的一段（正常链路下不会走到这里）
-    if ((uint32_t)Rx_Buffer_Length + Length > MANIFOLD_RX_BUFFER_SIZE)
+    // 必须标准数据帧、DLC 恰好 8：
+    //   短帧里 Data[DLC..7] 是上一个帧的残留字节，拼进去就是脏数据
+    if ((Rx_Frame->Header.IDE != 0U) || (Rx_Frame->Header.RTR != 0U) ||
+        (Rx_Frame->Header.DLC != MANIFOLD_CAN_FRAME_BYTES))
     {
-        uint16_t drop = (uint16_t)((uint32_t)Rx_Buffer_Length + Length - MANIFOLD_RX_BUFFER_SIZE);
-        memmove(Rx_Buffer, Rx_Buffer + drop, (size_t)(Rx_Buffer_Length - drop));
-        Rx_Buffer_Length = (uint16_t)(Rx_Buffer_Length - drop);
-        Resync_Count++;
+        Can_Frag_Error_Count++;
+        Rx_Buffer_Length = 0;
+        Rx_Expected_Total = 0;
+        Rx_Next_Frag = 0;
+        return;
     }
 
-    memcpy(Rx_Buffer + Rx_Buffer_Length, Rx_Data, Length);
-    Rx_Buffer_Length = (uint16_t)(Rx_Buffer_Length + Length);
+    const uint8_t frag = Rx_Frame->Data[0];
+    const uint8_t *frag_payload = &Rx_Frame->Data[1];
 
-    Parse_Frames();
-}
-
-/**
- * @brief 从 from 开始，找下一个能解出**完整且 CRC 通过**的帧的位置
- *
- * @param from    起始位置
- * @param out_pos 找到时写入帧的起始位置
- * @return true = 找到了
- *
- * @note 这个函数是给"某个候选帧没收全"的情况兜底的。
- *       串口是**有序**字节流：真帧没收全时，它后面不可能先出现一个完整的帧。
- *       所以如果后面确实找得到一个完整且 CRC 正确的帧，
- *       那前面那个"没收全"的候选帧头就是**噪声里的 0xA5**，
- *       得跳过它 —— 不然解析器会一直等一个永远等不齐的帧，链路看起来像死了。
- */
-bool Class_Manifold::Find_Next_Valid_Frame(uint16_t from, uint16_t *out_pos)
-{
-    for (uint16_t i = from; i < Rx_Buffer_Length; i++)
+    if (frag == 0U)
     {
-        if (Rx_Buffer[i] != RM_PROTO_SOF)
+        // 新的一帧开始：上一帧没拼完（丢了片 / 被截断 / 发送端重启）的残帧直接丢
+        if (Rx_Buffer_Length != 0U)
         {
-            continue;
+            Can_Frag_Error_Count++;
         }
-        // 头没收全 → 后面的更不可能完整
-        if ((uint32_t)Rx_Buffer_Length - i < RM_PROTO_HEADER_SIZE)
+        Rx_Buffer_Length = 0;
+        Rx_Expected_Total = 0;
+
+        // 首片 7 字节已经覆盖 A5 帧头 5 字节：先验帧头与 LEN，明显不是帧就丢
+        if (frag_payload[0] != RM_PROTO_SOF)
         {
-            return false;
+            Can_Frag_Error_Count++;
+            Rx_Next_Frag = 0;
+            return;
         }
-        uint16_t payload_len = (uint16_t)((uint16_t)Rx_Buffer[i + 3] |
-                                          ((uint16_t)Rx_Buffer[i + 4] << 8));
+        const uint16_t payload_len = (uint16_t)((uint16_t)frag_payload[3] |
+                                                ((uint16_t)frag_payload[4] << 8));
         if (payload_len > RM_PROTO_MAX_PAYLOAD)
         {
-            continue;
+            Can_Frag_Error_Count++;
+            Rx_Next_Frag = 0;
+            return;
         }
-        uint16_t total = (uint16_t)(RM_PROTO_HEADER_SIZE + payload_len + RM_PROTO_CRC_SIZE);
-        if ((uint32_t)Rx_Buffer_Length - i < total)
-        {
-            continue;   // 这个也不完整，继续找下一个候选
-        }
-        uint16_t want = (uint16_t)((uint16_t)Rx_Buffer[i + RM_PROTO_HEADER_SIZE + payload_len] |
-                                    ((uint16_t)Rx_Buffer[i + RM_PROTO_HEADER_SIZE + payload_len + 1] << 8));
-        uint16_t got = rm_proto_crc16(&Rx_Buffer[i], (uint16_t)(RM_PROTO_HEADER_SIZE + payload_len));
-        if (want != got)
-        {
-            continue;
-        }
-        *out_pos = i;
-        return true;
+        Rx_Expected_Total = (uint16_t)(RM_PROTO_HEADER_SIZE + payload_len + RM_PROTO_CRC_SIZE);
     }
-    return false;
-}
-
-/**
- * @brief 从接收缓冲里拆出所有完整帧
- *
- * 拆帧规则（和 Jetson 端 jetson/src/transport.cpp 一致）：
- *   · 从任意位置开始扫帧头 0xA5，前面的垃圾不影响这一帧
- *   · 头没收全 → 等下一批
- *   · 载荷没收全 → 等下一批（但会先看看后面有没有完整的帧，
- *     有的话说明当前这个帧头是噪声 → 见 Find_Next_Valid_Frame 的注释）
- *     ⚠ 这里**不能**用"后面还有别的 0xA5 就是垃圾"这种土办法 ——
- *       载荷里本来就会出现 0xA5 字节，那样会误杀正在收的半帧。
- *   · CRC 不对 → 挪一位重新找帧头（计入 Crc_Error_Count / Resync_Count）
- */
-void Class_Manifold::Parse_Frames()
-{
-    uint16_t pos = 0;
-
-    while (pos < Rx_Buffer_Length)
+    else
     {
-        bool got_frame = false;
-        uint16_t scan = pos;
-
-        while (scan < Rx_Buffer_Length)
+        // 分片必须严格按序到达
+        if ((Rx_Buffer_Length == 0U) || (frag != Rx_Next_Frag))
         {
-            if (Rx_Buffer[scan] != RM_PROTO_SOF)
+            // 有半截拼帧却对不上号 → 丢残帧，等下一个 idx==0
+            if (Rx_Buffer_Length != 0U)
             {
-                scan++;
-                continue;
+                Can_Frag_Error_Count++;
+                Rx_Buffer_Length = 0;
+                Rx_Expected_Total = 0;
             }
-
-            // 帧头没收全 → 等下一批数据
-            if ((uint32_t)Rx_Buffer_Length - scan < RM_PROTO_HEADER_SIZE)
-            {
-                break;
-            }
-
-            uint16_t payload_len = (uint16_t)((uint16_t)Rx_Buffer[scan + 3] |
-                                               ((uint16_t)Rx_Buffer[scan + 4] << 8));
-
-            // 长度离谱 → 这根本不是帧头，是垃圾
-            if (payload_len > RM_PROTO_MAX_PAYLOAD)
-            {
-                Resync_Count++;
-                scan++;
-                continue;
-            }
-
-            uint16_t total = (uint16_t)(RM_PROTO_HEADER_SIZE + payload_len + RM_PROTO_CRC_SIZE);
-
-            // 载荷没收全
-            if ((uint32_t)Rx_Buffer_Length - scan < total)
-            {
-                // 先看看后面有没有一个完整的、CRC 正确的帧。
-                // 有 → 当前这个帧头是噪声里的 0xA5，跳过它。
-                // 没有 → 真的还没收全，等下一批。
-                uint16_t next_pos = 0;
-                if (Find_Next_Valid_Frame((uint16_t)(scan + 1), &next_pos))
-                {
-                    Resync_Count++;
-                    scan = next_pos;
-                    continue;
-                }
-                break;
-            }
-
-            // 完整帧 → 校 CRC
-            uint16_t want = (uint16_t)((uint16_t)Rx_Buffer[scan + RM_PROTO_HEADER_SIZE + payload_len] |
-                                        ((uint16_t)Rx_Buffer[scan + RM_PROTO_HEADER_SIZE + payload_len + 1] << 8));
-            uint16_t got = rm_proto_crc16(&Rx_Buffer[scan], (uint16_t)(RM_PROTO_HEADER_SIZE + payload_len));
-            if (want != got)
-            {
-                Crc_Error_Count++;
-                Resync_Count++;
-                scan++;
-                continue;
-            }
-
-            // 解出来了
-            Handle_Frame(Rx_Buffer[scan + 1],
-                         Rx_Buffer[scan + 2],
-                         &Rx_Buffer[scan + RM_PROTO_HEADER_SIZE],
-                         payload_len);
-            scan = (uint16_t)(scan + total);
-            got_frame = true;
-            break;
-        }
-
-        pos = scan;
-        if (!got_frame)
-        {
-            // 没拆出完整帧：剩下的留在缓冲里等下一批
-            break;
+            Rx_Next_Frag = 0;
+            return;
         }
     }
 
-    // 丢掉已经处理完 / 已判定为垃圾的部分
-    if (pos > 0)
+    Rx_Next_Frag = (uint8_t)(frag + 1U);
+
+    // 只取属于这一帧的字节：最后一帧里补齐到 8 字节的 0 不算
+    uint16_t copy_len = MANIFOLD_CAN_FRAG_BYTES;
+    const uint16_t remaining = (uint16_t)(Rx_Expected_Total - Rx_Buffer_Length);
+    if (copy_len > remaining)
     {
-        memmove(Rx_Buffer, Rx_Buffer + pos, (size_t)(Rx_Buffer_Length - pos));
-        Rx_Buffer_Length = (uint16_t)(Rx_Buffer_Length - pos);
+        copy_len = remaining;
     }
+    memcpy(&Rx_Buffer[Rx_Buffer_Length], frag_payload, copy_len);
+    Rx_Buffer_Length = (uint16_t)(Rx_Buffer_Length + copy_len);
+
+    if (Rx_Buffer_Length < Rx_Expected_Total)
+    {
+        return;   // 还没拼满，等下一片
+    }
+
+    // 拼满一帧 → 校验 CRC16（覆盖 SOF..PAYLOAD 末尾，不含 CRC 自身）
+    const uint16_t body_len = (uint16_t)(Rx_Expected_Total - RM_PROTO_CRC_SIZE);
+    const uint16_t want = (uint16_t)((uint16_t)Rx_Buffer[body_len] |
+                                     ((uint16_t)Rx_Buffer[body_len + 1U] << 8));
+    const uint16_t got = rm_proto_crc16(Rx_Buffer, body_len);
+    if (want != got)
+    {
+        Crc_Error_Count++;
+        Resync_Count++;
+    }
+    else
+    {
+        const uint16_t payload_len = (uint16_t)((uint16_t)Rx_Buffer[3] |
+                                                ((uint16_t)Rx_Buffer[4] << 8));
+        Handle_Frame(Rx_Buffer[1],
+                     Rx_Buffer[2],
+                     &Rx_Buffer[RM_PROTO_HEADER_SIZE],
+                     payload_len);
+    }
+
+    Rx_Buffer_Length = 0;
+    Rx_Expected_Total = 0;
+    Rx_Next_Frag = 0;
 }
 
 /**
@@ -373,6 +296,8 @@ void Class_Manifold::Handle_Frame(uint8_t cmd, uint8_t ver, const uint8_t *paylo
 /**
  * @brief TIM定时器中断定期检测视觉是否存活
  *
+ * @note CAN 接收是中断驱动的，不需要 UART 时代那种"掉线后重拉 DMA 接收"；
+ *       总线级卡死由 drv_can.cpp 的 CAN_Recover_Bus 看门狗处理。
  */
 void Class_Manifold::TIM_1000ms_Alive_PeriodElapsedCallback()
 {
@@ -381,12 +306,6 @@ void Class_Manifold::TIM_1000ms_Alive_PeriodElapsedCallback()
     {
         // 视觉断开连接
         Manifold_Status = Manifold_Status_DISABLE;
-
-        if (UART_Manage_Object != nullptr && UART_Manage_Object->UART_Handler != nullptr)
-        {
-            // 重新拉起接收（DMA 被噪声打挂过的话，这里能救回来）
-            UART_Reinit(UART_Manage_Object->UART_Handler);
-        }
     }
     else
     {
@@ -397,12 +316,74 @@ void Class_Manifold::TIM_1000ms_Alive_PeriodElapsedCallback()
 }
 
 /**
- * @brief TIM定时器中断：把电控这边的数据（cmd 2）发给视觉
+ * @brief 把待发 A5 帧的下一片送上 CAN1
  *
+ * @note 只在 CAN1 三个发送邮箱全空时才入队一片 —— 把邮箱留给 0x1FF / 0x2FE
+ *       两个电机命令帧（drv_can.cpp 的 TIM_CAN 每 2 ms 各发一条）。
+ *       如果视觉分片占着邮箱，电机命令的 HAL_CAN_AddTxMessage 会直接失败，
+ *       电流指令就断拍了；分片 ID 0x311 的仲裁优先级本来就最低，更不能再占邮箱。
+ *
+ *       ⚠ 与 TIM2 ISR 里的 CAN_Send_Data 并发调用 HAL_CAN_AddTxMessage：
+ *         HAL 选邮箱是"读 TSR → 写邮箱"两步，不加临界区两边可能选中同一个邮箱。
+ *         临界区只包住"查空闲 + 入队"这几微秒（PRIMASK 保存/恢复）。
+ */
+void Class_Manifold::Can_Tx_Pump()
+{
+    if (CAN_Handler == nullptr || CAN_Handler->Instance == nullptr)
+    {
+        Can_Tx_Pending = false;
+        return;
+    }
+    if (!Can_Tx_Pending)
+    {
+        return;
+    }
+
+    uint32_t primask = __get_PRIMASK();
+    __disable_irq();
+
+    const uint32_t tme_all = (CAN_TSR_TME0 | CAN_TSR_TME1 | CAN_TSR_TME2);
+    uint8_t status = (uint8_t)HAL_BUSY;
+    if ((CAN_Handler->Instance->TSR & tme_all) == tme_all)
+    {
+        uint8_t data[MANIFOLD_CAN_FRAME_BYTES] = {0};
+        data[0] = Can_Tx_Frag;
+        const uint16_t remain = (uint16_t)(Can_Tx_Length - Can_Tx_Sent);
+        const uint16_t chunk = (remain > MANIFOLD_CAN_FRAG_BYTES) ? MANIFOLD_CAN_FRAG_BYTES : remain;
+        memcpy(&data[1], &Can_Tx_Buffer[Can_Tx_Sent], chunk);
+        status = CAN_Send_Data(CAN_Handler, MANIFOLD_CAN_ID_EC_TO_VISION, data, MANIFOLD_CAN_FRAME_BYTES);
+        if (status == (uint8_t)HAL_OK)
+        {
+            Can_Tx_Sent = (uint16_t)(Can_Tx_Sent + chunk);
+            Can_Tx_Frag++;
+        }
+    }
+
+    if (primask == 0U)
+    {
+        __enable_irq();
+    }
+
+    if ((status == (uint8_t)HAL_OK) && (Can_Tx_Sent >= Can_Tx_Length))
+    {
+        Can_Tx_Pending = false;
+        Tx_Frame_Count++;
+    }
+}
+
+/**
+ * @brief 按周期把电控这边的数据（cmd 2）分片发到 CAN1
+ *
+ * @note 主循环每拍调一次（robot.Loop()）：
+ *         · 还没到发送时刻 → 继续把上一帧剩下的分片推完（Can_Tx_Pump）
+ *         · 到发送时刻 → 若上一帧还没发完（总线太挤）就丢掉剩余分片、计
+ *           Tx_Skipped_Count，这一拍发新编的帧；旧数据对视觉没有意义，不攒着补发
+ *       一帧 47 字节 = 7 片；邮箱全空时一片约 100~120 us（1 Mbps），
+ *       正常情况下不到 1 ms 就发完，远小于 20 ms 周期。
  */
 void Class_Manifold::TIM_10ms_Send_PeriodElapsedCallback()
 {
-    if (UART_Manage_Object == nullptr || UART_Manage_Object->UART_Handler == nullptr)
+    if (CAN_Handler == nullptr || CAN_Handler->Instance == nullptr)
     {
         return;
     }
@@ -419,11 +400,20 @@ void Class_Manifold::TIM_10ms_Send_PeriodElapsedCallback()
         Tx_Started = true;
         Next_Tx_Tick = now;
     }
-    // 还没到发送时刻
+    // 还没到发送时刻：把上一帧剩下的分片继续推
     if ((int32_t)(now - Next_Tx_Tick) < 0)
     {
+        Can_Tx_Pump();
         return;
     }
+
+    // 到发送时刻：上一帧还没发完 → 剩下的分片丢掉（不补发旧数据），丢帧要能看见
+    if (Can_Tx_Pending)
+    {
+        Tx_Skipped_Count++;
+        Can_Tx_Pending = false;
+    }
+
     // 用累加而不是 now + 周期 —— 累加才能保证长期频率准。
     // （主循环 1 ms 调一次的话，用 now + 周期每次都会多抖 1 ms，实际会掉到 48 Hz）
     Next_Tx_Tick += Tx_Interval_Ms;
@@ -435,39 +425,27 @@ void Class_Manifold::TIM_10ms_Send_PeriodElapsedCallback()
         Next_Tx_Tick = now + Tx_Interval_Ms;
     }
 
-    // ⚠ 顺序很重要：**先判忙，再往缓冲里写**。
-    //   反过来的话，上一帧的 DMA 还在发，缓冲已经被这一帧的内容覆盖掉了，
-    //   发出去的就是半新半旧的一团乱码。
-    //   这里只能看 gState（发送状态）。HAL_UART_GetState() 会把接收状态也算进去，
-    //   而 ReceiveToIdle DMA 下 RxState 一直是 BUSY_RX，
-    //   拿它判断会导致**一帧都发不出去**。
-    if (UART_Manage_Object->UART_Handler->gState != HAL_UART_STATE_READY)
-    {
-        // 上一次 DMA 还没发完，这一帧只能丢掉（不能攒着补发，
-        // 补发的旧数据对视觉没有意义）。丢了几帧要能看见。
-        Tx_Skipped_Count++;
-        return;
-    }
-
     // 时间戳由 C 板自己填
     Ec_Data.ts_ms = now;
 
-    uint8_t *tx_buffer = UART_Manage_Object->Tx_Buffer;
-    uint16_t length = rm_proto_encode(RM_CMD_EC_TO_VISION,
-                                      RM_VER_EC_TO_VISION,
-                                      (const uint8_t *)&Ec_Data,
-                                      (uint16_t)sizeof(Ec_Data),
-                                      tx_buffer,
-                                      UART_BUFFER_SIZE);
+    const uint16_t length = rm_proto_encode(RM_CMD_EC_TO_VISION,
+                                            RM_VER_EC_TO_VISION,
+                                            (const uint8_t *)&Ec_Data,
+                                            (uint16_t)sizeof(Ec_Data),
+                                            Can_Tx_Buffer,
+                                            (uint16_t)sizeof(Can_Tx_Buffer));
     if (length == 0)
     {
         return;
     }
 
-    if (UART_Send_Data(UART_Manage_Object->UART_Handler, tx_buffer, length) == HAL_OK)
-    {
-        Tx_Frame_Count++;
-    }
+    Can_Tx_Length = length;
+    Can_Tx_Sent = 0;
+    Can_Tx_Frag = 0;
+    Can_Tx_Pending = true;
+
+    // 立刻尝试发第一片（邮箱忙就下一拍再推）
+    Can_Tx_Pump();
 }
 
 /************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

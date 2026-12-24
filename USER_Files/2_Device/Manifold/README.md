@@ -1,18 +1,20 @@
-# Manifold —— Jetson ↔ C 板 视觉链路桥接
+# Manifold —— Jetson ↔ C 板 视觉链路桥接（CAN1 分片传输）
 
 这一套文件负责**视觉（Jetson Orin Nano）和电控（C 板）之间说话**。
+2026-12-24 起传输层从 UART 换到了 **CAN1**：A5 帧格式一个字节没变，只是按 7 字节分片装进 CAN 标准帧。
 
 | 文件 | 作用 | 能改吗 |
 |---|---|---|
-| `dvc_manifold.h` / `.cpp` | 桥接逻辑：收帧、拆帧、校验、暴露数据、发帧 | 能改，是手写的 |
-| `dvc_manifold_proto.h` | **协议字段表 + 帧编解码原语** | **不能改**，自动生成 |
+| `dvc_manifold.h` / `.cpp` | 桥接逻辑：CAN 分片收/发、拼帧、CRC 校验、暴露数据、发帧 | 能改，是手写的 |
+| `dvc_manifold_proto.h` | **协议字段表 + A5 帧编解码原语** | **不能改**，自动生成 |
+| `..\..\..\..\agent_tools\manifold_can.py` | CAN 分片层的 Python 参考实现 + 自检（给视觉端对照/自测用） | 参考实现 |
 
 ---
 
 ## 一、这条链路长什么样
 
 ```
-  海康相机 ──USB3──▶ Jetson Orin Nano ──UART──▶ C 板 ──▶ 云台 / 发射
+  海康相机 ──USB3──▶ Jetson Orin Nano ──CAN1──▶ C 板 ──▶ 云台 / 发射
                             │                  ▲
                             │                  │
                      protocol.yaml          这里就是本目录
@@ -21,13 +23,13 @@
 
 三个方向的数据：
 
-| 命令字 | 帧名 | 方向 | 频率 | 固定区 | 内容 |
-|---|---|---|---|---|---|
-| 1 | `vision_to_ec` | Jetson → C 板 | 50 Hz | 34 B | 云台角/角速度指令、目标距离、目标角速度、目标板号、帧序号 |
-| 2 | `ec_to_vision` | C 板 → Jetson | 50 Hz | 26 B | 实测弹速、枪口热量、拨弹状态、敌方血量、真实云台角 |
-| 3 | `assist_to_ec` | Jetson → C 板 | 25 Hz | 53 B | 给操作手的标记坐标（绿环/十字/预测点）+ 数字 |
+| 命令字 | 帧名 | 方向 | 频率 | 固定区 | 整帧（A5） | CAN 分片数 |
+|---|---|---|---|---|---|---|
+| 1 | `vision_to_ec` | Jetson → C 板 | 50 Hz | 35 B | 42 B | 6 片 |
+| 2 | `ec_to_vision` | C 板 → Jetson | 50 Hz | 40 B | 47 B | 7 片 |
+| 3 | `assist_to_ec` | Jetson → C 板 | 25 Hz | 53 B | 60 B | 9 片 |
 
-帧格式（与 Jetson 端逐字节一致）：
+### 1. A5 帧格式（不变）
 
 ```
 +------+--------+------+--------+---------------+---------+
@@ -40,53 +42,106 @@ CRC16 = CCITT-FALSE（poly 0x1021 / init 0xFFFF / 不反射 / xorout 0x0000）�
 覆盖 SOF → PAYLOAD 末尾（不含 CRC 自身），小端。
 标准校验值：`CRC16("123456789") == 0x29B1`。
 
+### 2. CAN1 分片格式（2026-12-24 新增）
+
+CAN 经典数据帧一帧只有 8 字节，装不下 42~60 字节的 A5 帧，所以按 7 字节分片：
+
+| CAN 标准 ID | 方向 | 内容 |
+|---|---|---|
+| **0x310** | Jetson → C 板 | A5 帧分片：cmd1 `vision_to_ec` / cmd3 `assist_to_ec` |
+| **0x311** | C 板 → Jetson | A5 帧分片：cmd2 `ec_to_vision` |
+
+数据帧：**11 位标准 ID、数据帧、DLC = 8**（1 Mbps，与 CAN1 上电机一致）。
+
+```
+Data[0]    = 分片序号 idx（每个 A5 帧都从 0 开始，逐片 +1）
+Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
+最后一帧 Data[1..7] 里不足 7 字节的部分补 0（接收端按 A5 帧长度只取有效字节）
+```
+
+示例（cmd1 `vision_to_ec`，整帧 42 B = 6 片，正好 6×7 无补零）：
+
+| CAN 帧 | Data[0] | Data[1..7] |
+|---|---|---|
+| 第 1 片 | 0x00 | A5 01 02 23 00 <payload[0]> <payload[1]> |
+| 第 2 片 | 0x01 | payload[2..8] |
+| ... | ... | ... |
+| 第 6 片 | 0x05 | payload[30..34] + CRC 2 字节 = 7 字节 |
+
+- cmd2（47 B = 6×7 + 5）：第 7 片 Data[0]=0x06，Data[1..5] 有效，Data[6..7] 补 0。
+- cmd3（60 B = 8×7 + 4）：第 9 片 Data[0]=0x08，Data[1..4] 有效，Data[5..7] 补 0。
+- 两个方向的 ID 不同，同一方向上 cmd1 与 cmd3 共用 0x310：**发送端必须一帧发完再发下一帧**，
+  接收端按 `idx==0` 识别新帧起点。
+
+**接收端判据**（`Class_Manifold::CAN_RxCpltCallback`）：
+
+1. 只认 `StdId == 0x310`、标准数据帧、DLC 恰好 8；否则计入 `Can_Frag_Error_Count` 并复位拼帧。
+2. `idx == 0`：丢弃任何未拼完的残帧（计数），重新开始；首片 7 字节已覆盖帧头，先验
+   `SOF==0xA5` 与 `LEN<=256`，不合法直接丢。
+3. `idx != 0`：必须严格等于期望序号（前一片 +1）；不连续/没有在拼的帧 → 丢弃当前拼帧，
+   等下一个 `idx == 0`。
+4. 拼满 `5 + LEN + 2` 字节后校验 CRC16：通过 → `Handle_Frame()`（更新数据与统计），
+   不通过 → `Crc_Error_Count++` / `Resync_Count++`，等下一个 `idx == 0`。
+
+含义：**丢任意一片 = 整帧丢弃**，不会产出半帧脏数据；下一个 `idx==0` 自动恢复。
+`Lost_Frame_Count`（按 A5 帧 `seq` 跳变统计）会反映丢掉了几帧。
+
+**发送端行为**（C 板 → Jetson，`0x311`）：
+
+- 每 `Tx_Interval_Ms`（默认 20 ms = 50 Hz）编一帧 cmd2（47 B），分 7 片发。
+- 每次主循环迭代推一片，**只在 CAN1 三个发送邮箱全空时才入队** —— 邮箱要留给
+  `0x1FF`（发射机构）和 `0x2FE`（云台 Pitch）两个电机命令帧，视觉分片不能占着邮箱把它们挡掉。
+- 到下一个发送时刻还没发完（总线太挤）→ 丢掉剩余分片、`Tx_Skipped_Count++`，这一拍发新的帧
+  （旧数据对视觉没意义，不攒着补发）。
+- 用 `CAN_Send_Data()` 发送，不经过 0x1FF/0x2FE 的"邮箱所有权"逻辑。
+
+**优先级与总线负载**：
+
+- CAN 按 ID 数值仲裁，数值越小优先级越高。CAN1 上已有 `0x1FF`（发射机构命令）、
+  `0x2FE`（云台命令）和 `0x205~0x20A` 反馈；视觉分片取 **0x310/0x311 > 0x2FE**，
+  仲裁优先级最低，总线上忙时视觉流量让路给电机 —— 反过来会挤掉云台命令帧（历史问题 Fix40）。
+- 视觉分片流量：Jetson→C 板 6×50 + 9×25 = 525 帧/s；C 板→Jetson 7×50 = 350 帧/s；
+  合计约 875 帧/s（8 字节帧按 ~110~120 us/帧估算）≈ 增加 **8%~10%** 的 CAN1 负载。
+  CAN1 上电机本身的负载按历史记录约 60%（估算值，未实测），合起来约 70%。
+  上板后若实测 `Tx_Skipped_Count` 一直涨，先降 cmd3 频率或 cmd1 频率（或缩短帧），
+  不要动分片 ID 优先级。
+
 ---
 
-## 二、接线（还没做完的一步）
+## 二、接线与配置
 
-### 1. 接线：J29（USART6，3 线口）
+### 1. 硬件：CAN1（PD0 RX / PD1 TX）
 
-C 板上只有两个串口座，2026-11-13 定下的分配：
+| 线 | 说明 |
+|---|---|
+| CAN1（C 板 PD0 RX / PD1 TX，经收发器） | 与发射机构（0x205~0x207）和云台 Pitch（0x20A）**同一条总线** |
+| 波特率 | **1 Mbps**（`can.c`: Prescaler=3 / BS1=11 / BS2=2 / SJW=1），Jetson 侧 CAN 适配器必须一致 |
+| 终端电阻 | 总线两端各 120 Ω（C 板和 Jetson 适配器在两端时，两头都要有） |
+| 共地 | C 板与 Jetson CAN 适配器必须共地 |
 
-| 座子 | 外设 | 用途 |
-|---|---|---|
-| **J29**（5 脚，GND/TX/RX/GND/GND，**没有 5V**） | **USART6** | **Jetson 视觉链路（就是这里）** |
-| J30（6 脚，RX/TX/GND/**5V**/GND/GND） | USART1 | XBOX 手柄（DBUS 协议）+ 画图回传 |
-
-原来 J29 是 serialplot 的，现在 serialplot 并到 USART1 的发送方向了，
-这个口空出来给视觉链路。（UART3 在 MCU 上有，但只把 TX 引到了测试点 TP2，
-RX 没引出，用不了现成的口。）
-
-接线：Jetson 的 USB-TTL ↔ J29。GND 必须共地，两边都是 3.3V TTL。
-
-USART6 在 CubeMX 里已经配好了：**115200 8N1，收发都走 DMA**
-（DMA2_Stream1 = RX，DMA2_Stream6 = TX）。**不用再动 CubeMX。**
+- Jetson 需要一个 CAN 接口 / USB-CAN 适配器（经典 CAN 2.0，1 Mbps，标准帧，能发 8 字节帧）。
+- 总线上**至少要有另一个节点 ACK**（Jetson 适配器会 ACK）：CAN1 上只有 C 板一个节点、
+  没人 ACK 时 bxCAN 会一直重发并在 32 次错误后进 bus-off（`AutoBusOff=ENABLE` 会自己恢复，
+  但链路是不通的）。接线前先确认适配器在位、终端电阻正常。
+- CAN1 的滤波器是全收（Mask=0），**不用改 CubeMX / 滤波器**。
+- Manifold 不再占用任何 UART：`main.cpp` 去掉了 `UART_Manifold_Call_Back` 与
+  `UART_Init(&huart6, UART_Manifold_Call_Back, ...)`，USART6 空出。
+- DR16 手柄/遥测仍在 **USART1（`huart1`，程序里的 1 / 硬件 UART2，PB7 RX / PA9 TX）**，
+  `dr16_bridge.py` 照旧连 COM5。
 
 ### 2. 打开总开关
 
-`dvc_manifold.h` 里：
-
-```c
-#define MANIFOLD_LINK_ENABLE 1     ← 已经是 1 了
-```
-
-固件里已经编译进去并链接过了（`Class_Manifold::*` 符号齐全）。
-如果哪天要临时关掉，改回 0 就行 —— 关掉后视觉链路的代码会被 `--gc-sections` 摘掉，不进 Flash。
+`Class_Manifold` 没有单独的宏开关：正常版固件里 `robot.Init()` 会调 `Manifold.Init(&hcan1)`，
+`main.cpp` 的 `CAN_Booster_Pitch_Call_Back()` 把 `0x310` 转发给
+`robot.Manifold.CAN_RxCpltCallback()`。台架版（`LAUNCHER_BENCH`）不初始化 Manifold。
 
 ### 3. Jetson 端
 
-`jetson/config/rm_config.yaml`：
+视觉框架的 `rm_config.yaml` 里原来 `transport.ec.device: /dev/ttyUSB0` + `baud` 那套 UART 配置
+要换成 CAN 适配器（如 `can0` / 串口转 CAN 设备，1 Mbps），**帧格式改成分片**：
 
-```yaml
-transport:
-  ec:
-    enabled: true
-    device: /dev/ttyUSB0     # USB-TTL 插上去是这个
-    baud: 115200             # 两边必须一致，差一位都收不到
-    output_mode: position    # ★ 必须和 C 板 Set_Output_Mode() 一致
-```
-
-`output_mode` 是**位置环 / 速度环**的唯一开关：
+- 直接用 `agent_tools\manifold_can.py` 里的 `fragment()` / `Reassembler` 逻辑（和固件逐条对应）；
+- `output_mode` 仍然是**位置环 / 速度环**的唯一开关：
 
 | `output_mode` | Jetson 发的角 | C 板该用 |
 |---|---|---|
@@ -97,8 +152,7 @@ transport:
 
 ### 4. 电气
 
-Jetson 和 C 板之间是 **3.3V TTL**，不是 RS-232、不是 5V。
-建议用带隔离的 USB-TTL 模块；线别太长，串口线超过 2 m 容易有干扰。
+原 UART 的 3.3V TTL 要求作废；现在是 CAN 差分（CAN_H / CAN_L），按上面 1 Mbps + 终端电阻 + 共地接。
 
 ---
 
@@ -107,6 +161,9 @@ Jetson 和 C 板之间是 **3.3V TTL**，不是 RS-232、不是 5V。
 **不要手改 `dvc_manifold_proto.h`。** 它是生成的。
 
 协议的唯一真相是 `E:\robomaster\视觉框架\jetson\config\protocol.yaml`。
+**加字段只影响 A5 帧长度，CAN 分片层不用改**：帧变长了就是片数变多（`ceil(新长度/7)`），
+接收端按 `LEN` 自动拼、末尾补零自动忽略。只需要两边同步更新 `protocol.yaml` 并重新生成头文件。
+
 加一个字段的完整流程：
 
 ```bash
@@ -205,7 +262,7 @@ Manifold.Set_Chassis_Yaw_Rate(Chassis.Get_Now_AHRS_Omega() * 180.0f / PI);      
 Manifold.Set_Chassis_Velocity_X/Y/Z(...);                                        // 相机平动速度
 ```
 
-上面这些 `robot.Manifold_Data_Update()` 里都接好了（ita_robot.cpp），不用重复写。
+上面这些 `robot.Manifold_Data_Update()` 里都接好了（ita_vision_control.cpp），不用重复写。
 
 **弹速 v0 由视觉端算**：电控只发摩擦轮的**实测**角速度，视觉那边用
 `v0 = ω × 摩擦轮半径 × 滑动系数` 换算（两个常数在 `rm_config.yaml` 的 `ballistics` 段）。
@@ -216,28 +273,32 @@ Manifold.Set_Chassis_Velocity_X/Y/Z(...);                                       
 ### 看链路质量
 
 ```cpp
-Manifold.Get_Rx_Frame_Count();          // 收到多少帧
-Manifold.Get_Crc_Error_Count();         // CRC 错了几帧 ← 链路质量第一指标
-Manifold.Get_Resync_Count();            // 重同步了几次
+Manifold.Get_Rx_Frame_Count();          // 收到多少完整 A5 帧
+Manifold.Get_Crc_Error_Count();         // CRC 错了几帧
+Manifold.Get_Resync_Count();            // 重同步次数（CAN 分片下等于 CRC 错次数）
 Manifold.Get_Lost_Frame_Count();        // 按 seq 统计丢了多少帧
 Manifold.Get_Length_Mismatch_Count();   // 载荷长度和预期不符的次数 ← 两边协议没同步
-Manifold.Get_Tx_Skipped_Count();        // 因为 UART 忙没发出去的帧数
+Manifold.Get_Can_Frag_Error_Count();    // CAN 分片/拼帧错误（丢片、序号不连续、残帧、DLC 不对）
+Manifold.Get_Tx_Skipped_Count();        // 上一帧分片没发完、整帧被丢掉的次数
 ```
 
-**联调时先看 CRC 错误数**。它是 0 才说明物理链路是好的；
-如果非 0，先查接线、波特率、供电共地，别急着调算法。
+**联调时先看这几个**：
 
-`Get_Length_Mismatch_Count()` 不为 0 就说明**两边的 protocol.yaml 没同步** ——
-这时候数值看起来可能"挺正常"，但其实全是错位的，比 CRC 错还难查。
+- `Get_Rx_Frame_Count()` 应随 50 Hz（cmd1）+ 25 Hz（cmd3）增长；
+- `Get_Can_Frag_Error_Count()` 非 0 → 分片丢/乱序（先查总线负载、Jetson 侧发送端是否严格一帧发完再发下一帧、
+  是否 DLC 总是 8、ID 是否 0x310）；
+- `Get_Crc_Error_Count()` 非 0 → 拼齐了但内容不对（极少见，CAN 自身有 CRC；多半是拼帧错位或发送端把两帧交叉分片了）；
+- `Get_Length_Mismatch_Count()` 非 0 → 两边 protocol.yaml 没同步；
+- `Get_Tx_Skipped_Count()` 一直涨 → CAN1 太挤，20 ms 内连 7 片都推不完（降视觉发送频率或查总线负载）。
 
 ### 要一组自洽的数据，用快照
 
-视觉帧是在 UART 中断里写的。主循环里挨个调 `Get_Vision_*()` 有可能读到
+视觉帧是在 **CAN 接收中断**里写的。主循环里挨个调 `Get_Vision_*()` 有可能读到
 "新的 yaw + 旧的 pitch"这种**撕裂**的一帧（结构体整体赋值不是原子的）。
 
 ```cpp
 Struct_RM_VisionToEc v;
-Manifold.Get_Vision_Snapshot(&v);   // 34 字节，短临界区里整体拷贝
+Manifold.Get_Vision_Snapshot(&v);   // 35 字节，短临界区里整体拷贝
 // 之后用 v.yaw_deg / v.pitch_deg / v.valid ...（这组数一定来自同一帧）
 ```
 
@@ -273,7 +334,7 @@ Manifold.Get_Vision_Snapshot(&v);   // 34 字节，短临界区里整体拷贝
 相机系的平动速度**必须已经旋到相机系**：电控那边按云台 yaw 旋转过，
 视觉直接拿去算补偿，**不要再转一次**。
 
-`ita_robot.cpp` 的 `Manifold_Data_Update()` 里已经接好了，
+`ita_vision_control.cpp` 的 `Manifold_Data_Update()` 里已经接好了，
 其中横移方向的符号（`lat` 左正还是右正）取决于底盘轮子的安装方向，
 **上台架对一下**：机器人往左平移时 `lat` 应该是正的。
 符号搞反了补偿会变成加倍打偏，比不补偿还糟。
@@ -299,7 +360,6 @@ Manifold.Get_Vision_Snapshot(&v);   // 34 字节，短临界区里整体拷贝
 自运动补偿本身还有一个总开关 `chassis.self_motion_compensation`，
 **默认关** —— 等台架上验过符号和量级再开。
 
-
 > 这些缺口**不影响第一步跑通链路**。等视觉那侧的反陀螺真的要上时再补。
 > 补的时候就是"改 yaml → 生成 → 编译"三步，不用动 C 板代码。
 
@@ -307,43 +367,32 @@ Manifold.Get_Vision_Snapshot(&v);   // 34 字节，短临界区里整体拷贝
 
 ## 六、已知的坑
 
-1. **`drv_uart.cpp` 的 `HAL_UART_ErrorCallback` 已经补全所有串口了**（2026-11-13）。
-   之前只处理 USART1 和 USART6，USART3（视觉链路）出一次 ORE/FE 之后
-   DMA 就再也没人拉起，链路直接死掉 —— 现在六个口都覆盖了。
+1. **分片 ID 必须是 0x310/0x311，不能是 0x210/0x211。**
+   CAN 按 ID 数值仲裁，0x210/0x211 比 0x2FE（云台 Pitch 命令）小 → 优先级比云台命令高，
+   会把 0x2FE 挤掉（历史问题 Fix40：0x2FE 仲裁失败导致"转一会卡一下"）。
+   0x310/0x311 比 CAN1 上所有电机帧都大，永远排在最后。
 
-2. **`UART_Reinit()` 必须先 `HAL_UART_AbortReceive()` 再 `ReceiveToIdle`**（已修）。
-   `HAL_UARTEx_ReceiveToIdle_DMA` 开头判 `RxState == READY`，
-   而 ReceiveToIdle DMA 正常跑着的时候 `RxState` 一直是 `BUSY_RX` ——
-   不先中止的话，这个"重新初始化"其实是个空操作。已修。
+2. **发视觉分片前必须等 CAN1 三个发送邮箱全空。**
+   `drv_can.cpp` 的 `TIM_CAN` 每 2 ms 往 CAN1 发 0x1FF（发射机构）和 0x2FE（云台），
+   如果视觉分片占着邮箱，电机命令的 `HAL_CAN_AddTxMessage` 会直接失败、电流指令断拍。
+   `Can_Tx_Pump()` 因此要求 `TSR` 的 TME0/1/2 全为 1 才入队一片，并且入队放在关中断的
+   短临界区里（与 TIM2 ISR 里的 `CAN_Send_Data` 互斥，避免两边选中同一个邮箱）。
 
-3. **`UART_Init` 的第三个参数是「DMA 接收缓冲的长度」**，
-   `main.cpp` 里传的是 `UART_BUFFER_SIZE`（256，即 `drv_uart.h` 里那个缓冲的大小）。
-   ⚠ **不能传 512** —— `UART_Init` 是拿它当 `HAL_UARTEx_ReceiveToIdle_DMA` 的接收长度用的，
-   写大了会让 DMA 往 256 字节的数组里写 512 字节，直接写爆全局缓冲。
-   桥接内部另有一个 512 字节缓冲，用来跨空闲中断拼半帧，那个跟这个参数无关。
-   （一帧 `assist_to_ec` 是 60 字节，50 Hz + 25 Hz 一共约 2.9 KB/s，
-   460800 波特率 46 KB/s，绰绰有余。）
+3. **DLC 必须是 8，IDE/RTR 必须是标准数据帧。**
+   短帧里 `Data[DLC..7]` 是上一个帧的残留字节，拼进去就是脏数据。接收端直接判 DLC!=8 丢帧并计
+   `Can_Frag_Error_Count`。
 
-4. **帧头 0xA5 可能出现在载荷里**（float 的一个字节就是 0xA5）。
-   所以拆帧时**不能**用"后面还有别的 0xA5 就是垃圾"这种土办法 ——
-   那样会误杀正在收的半帧。正确的判据是"后面有没有一个**完整且 CRC 正确**的帧"，
-   本目录的实现就是这么做的。
-   ⚠ **Jetson 端和 PC 端原来都是土办法**（`jetson/src/transport.cpp` 的
-   `decode_frame`、`tools/proto.py` 的 `decode_frame`），2026-11-13 已经一起改成同样的判据。
-   `rm_transport_test` 要在板子上重跑一次确认（本机没有 Linux 环境，编译不了那部分）。
+4. **分片必须严格按序、同一帧连续发完再发下一帧。**
+   0x310 上 cmd1 和 cmd3 共用 ID；如果发送端把两帧的分片交叉着发，接收端拼到 `idx==0`
+   会把前一帧当残帧丢掉，报文全乱。丢一片 = 整帧丢掉，等下一个 `idx==0` 恢复，不会出半帧。
 
-5. **C 板发送的判断用 `gState`，不能用 `HAL_UART_GetState()`。**
-   `HAL_UART_GetState()` 会把接收状态也算进去，而 ReceiveToIdle DMA 下
-   `RxState` 一直是 `BUSY_RX` —— 拿它判断会导致**一帧都发不出去**。
-   另外判断忙闲**必须在写发送缓冲之前**做，反过来的话上一帧的 DMA 还在发、
-   缓冲已经被这一帧覆盖了，发出去的是半新半旧的一团乱码。
+5. **最后一帧的补零不参与 CRC/解析。**
+   接收端按 A5 帧头里的 `LEN` 只取 `5+LEN+2` 字节，补零自动忽略；发送端把不足 7 字节的
+   `Data[1..7]` 补 0 即可（不要为了凑整在 A5 帧后面加字节）。
 
-6. **`RxState` 的重新武装发生在用户回调之后**（HAL 的行为，不是我们能改的）。
-   也就是说用户回调执行的那几微秒里，新到的字节没人接。
-   本目录的回调只做 memcpy + 拆帧（几微秒），而对面一帧 41~60 字节、
-   间隔 20~40 ms，撞上的概率可以忽略，所以**不要**把这个顺序反过来
-   （先武装再回调的话，DMA 会在你解析缓冲的时候往里写，那才是真错）。
-   以后要是回调里开始干重活，就得改成循环 DMA 了。
+6. **CAN1 上只有 C 板一个节点时链路不通。**
+   没有其他节点 ACK 时 bxCAN 会一直重发、进 bus-off（`AutoBusOff=ENABLE` 会恢复但永远发不出去）。
+   必须接 Jetson 的 CAN 适配器（1 Mbps + 终端电阻 + 共地）。
 
 7. **不要在 `dvc_manifold.cpp` 之外改协议字段。** 字段表只在 `protocol.yaml` 里。
 
@@ -351,22 +400,27 @@ Manifold.Get_Vision_Snapshot(&v);   // 34 字节，短临界区里整体拷贝
 
 ## 七、验证方法
 
-跨端一致性是这么验的（两套**独立实现**对撞，不是同一份代码自证）：
+**A5 协议层跨端一致性**（原 UART 时代的对撞自检，仍然适用；需要装了视觉框架的机器）：
 
 - **PC 侧**：`视觉框架/tools/proto.py`（直接读 protocol.yaml）
 - **C 板侧**：本目录生成的 `dvc_manifold_proto.h` + 手写的 `dvc_manifold.cpp`
-
-一条命令跑完（需要 g++）：
 
 ```powershell
 cd E:\robomaster\视觉框架
 python tools\bridge_selftest\run.py
 ```
 
-它会：造一条"脏"字节流（前置垃圾 → 完整帧 → 拆两半的帧 → 打坏 CRC 的帧 →
-**噪声里的假帧头** → 尾部垃圾，外加一次缓冲溢出和一次载荷长度不符），
-用 PC 侧编一遍、用 C 板代码解一遍，**逐字段比对 41 项**。
+**CAN 分片层**（本机可跑，验证分片/补零/丢片/CRC 恢复）：
 
-> 那条"噪声里的假帧头"不是凑数的：字节 `A5 64 00` 会被读成"LEN=421 的大帧"，
-> 而它永远等不齐。没有前瞻判据的解析器会卡在这里，链路看着还活着、数据却冻住了
-> （实测：只解出 3 帧、seq 停在 101）。
+```powershell
+$env:PATH = "C:\Users\ReJoiCe\AppData\Local\Python\bin;" + $env:PATH
+cd D:\DKU\Robomaster\RM_Electronic_Debugging\agent_tools
+python manifold_can.py --selftest
+```
+
+它会检查：CRC16 标准值 0x29B1、三帧长度/片数（42→6、47→7、60→9）、最后一帧补零、
+cmd1/cmd3 交替、丢中间片、完整帧后的多余分片、假帧头、CRC 错、短帧 DLC≠8 —— 全部按固件
+`Class_Manifold::CAN_RxCpltCallback` 的同一套状态机跑一遍。
+
+> 以上都只是主机侧/编译期验证。**CAN1 实机链路还没上板跑过**（等机械装好后用
+> `Get_Rx_Frame_Count()` / `Get_Can_Frag_Error_Count()` / `Get_Tx_Skipped_Count()` 实测）。

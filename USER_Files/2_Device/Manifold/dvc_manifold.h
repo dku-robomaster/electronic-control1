@@ -2,14 +2,49 @@
  * @file dvc_manifold.h
  * @author yssickjgd (1345578933@qq.com)   原始 Manifold 驱动
  * @brief 视觉链路桥接：Jetson ↔ C 板
- * @version 2.0
+ * @version 2.1
  * @date 2023-08-29 0.1 23赛季定稿
  * @date 2024-01-18 1.1 新协议
  * @date 2024-07-11 1.2 新协议
  * @date 2026-11-13 2.0 换成视觉框架 protocol.yaml 的帧格式
+ * @date 2026-12-24 2.1 传输层从 UART 换到 CAN1（A5 帧按 7 字节分片）
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
+ */
+
+/**
+ * @brief 2.1 相对 2.0 的变化（重要，先读这段）
+ *
+ * 1) **传输层：UART → CAN1**（Manifold 不再占用任何 UART；USART1 仍归 DR16 手柄/遥测）
+ *    A5 帧本身的格式（SOF/CMD/VER/LEN/PAYLOAD/CRC16，见 dvc_manifold_proto.h）
+ *    **一个字节都没变**，还是协议唯一真相。变的只是把它装进 CAN：
+ *
+ *    CAN 经典数据帧一帧只有 8 字节，装不下 42~60 字节的 A5 帧，所以分片：
+ *      标准数据帧，11 位 ID，DLC = 8，1 Mbps（和 CAN1 上电机一致）
+ *
+ *      ID 0x310  Jetson → C 板   cmd 1 vision_to_ec（整帧 42 B → 6 片）
+ *                                cmd 3 assist_to_ec（整帧 60 B → 9 片）
+ *      ID 0x311  C 板 → Jetson   cmd 2 ec_to_vision（整帧 47 B → 7 片）
+ *
+ *      Data[0]    = 分片序号 idx（每个 A5 帧都从 0 开始，逐片 +1）
+ *      Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
+ *      最后一帧 Data[1..7] 里多出来的字节补 0，接收端按 A5 帧长度只取有效字节
+ *
+ *    接收：idx==0 清掉任何未拼完的残帧重新开始；idx 必须严格连续，否则丢弃
+ *          当前拼帧直到下一个 idx==0；拼满后校验 LEN 与 CRC16，再交给 Handle_Frame。
+ *    发送：C 板每 Tx_Interval_Ms（默认 20 ms）编一帧 cmd 2，按片发；只在 CAN1
+ *          三个发送邮箱全空时才入队下一片 —— 邮箱要留给 0x1FF / 0x2FE 两个
+ *          电机命令帧，视觉分片不能占着邮箱把它们挡掉（见 Can_Tx_Pump 注释）。
+ *
+ * 2) **分片 ID 取得比电机命令还大（0x310/0x311 > 0x2FE）是有意的**
+ *    CAN 按 ID 数值仲裁，数值越小优先级越高。CAN1 上已有 0x1FF（发射机构命令）、
+ *    0x2FE（云台命令）和 0x205~0x20A 反馈；视觉分片必须在 0x2FE 之后，
+ *    否则它会抢在云台命令前面上总线（曾经的 Fix40 问题）。
+ *    代价是视觉分片在总线拥挤时会让路，链路的实时性靠 20 ms 周期 + 分片重试兜底。
+ *
+ * 3) **上层接口没变**：Get_Vision_* / Set_* 全部保持原样；
+ *    ita_robot.cpp 只改 Init 参数（&huart6 → &hcan1）。
  */
 
 /**
@@ -43,39 +78,50 @@
 /* Includes ------------------------------------------------------------------*/
 
 #include "1_Middleware/1_Driver/Math/drv_math.h"
-#include "1_Middleware/1_Driver/UART/drv_uart.h"
+#include "1_Middleware/1_Driver/CAN/drv_can.h"
 #include "dvc_manifold_proto.h"
 
 /* Exported macros -----------------------------------------------------------*/
 
 /**
- * @brief 视觉链路总开关
+ * @brief CAN1 上视觉链路的两个标准帧 ID（分片传输，见文件头 2.1 说明）
  *
- *   1 = 接上了 Jetson（当前状态）
- *   0 = 关掉（代码会被 --gc-sections 摘掉，不进 Flash）
+ * 取 0x310 / 0x311：比 CAN1 上所有电机帧（0x1FF / 0x205~0x20A / 0x2FE）都大，
+ * 仲裁优先级最低，总线上忙时视觉流量让路给电机命令与反馈。
+ * 不要改回 0x210/0x211 —— 那两个 ID 小于 0x2FE，会抢在云台命令前面上总线。
+ */
+#define MANIFOLD_CAN_ID_VISION_TO_EC 0x310U
+#define MANIFOLD_CAN_ID_EC_TO_VISION 0x311U
+
+/* CAN 经典数据帧固定 8 字节：Data[0] = 分片序号，Data[1..7] = 7 字节 A5 帧数据 */
+#define MANIFOLD_CAN_FRAME_BYTES 8U
+#define MANIFOLD_CAN_FRAG_BYTES  7U
+
+/**
+ * @brief 传输层说明（2026-12-24 起：CAN1；不再占用 UART，USART1 归 DR16）
  *
- * 硬件：J29（USART6，3 线口）↔ Jetson 的 USB-TTL。
- *   USART6 在 CubeMX 里已经配好：**115200 8N1，收发都走 DMA**。
- *   **不需要再动 CubeMX** —— 原来这个口是 serialplot 的，
- *   serialplot 已经并到 USART1 的发送方向了（见 dvc_dr16.h 的说明）。
+ * 硬件：Jetson（CAN 接口 / USB-CAN 适配器）↔ C 板 CAN1（PD0 RX / PD1 TX，1 Mbps）。
+ *   CAN1 同时挂发射机构（0x205~0x207，命令 0x1FF）与云台 Pitch（0x20A，命令 0x2FE）；
+ *   视觉分片走 0x310 / 0x311，仲裁优先级低于全部电机帧。
  *
- * ⚠ 打开之前要确认 main.cpp 里有：
- *     UART_Init(&huart6, UART_Manifold_Call_Back, UART_BUFFER_SIZE);
- *   并且它在 robot.Init() 之前调用（UART_Init 负责把 handler 挂到
- *   UART6_Manage_Object 上，Manifold.Init 靠它找得到串口）。
+ * main.cpp 里对应：
+ *     CAN_Init(&hcan1, CAN_Booster_Pitch_Call_Back);
+ *     CAN_Booster_Pitch_Call_Back() 的 case 0x310 → robot.Manifold.CAN_RxCpltCallback()
+ *     ita_robot.cpp: Manifold.Init(&hcan1);
  *
- * 接线细节见同目录 README.md。
+ * 接线与分片细节见同目录 README.md。
  */
 
 /**
- * @brief 接收缓冲区大小（字节）
+ * @brief 拼帧缓冲区大小（字节）
  *
- * 正常情况下每次 UART 空闲中断就把数据解掉了，缓冲区只用来跨中断拼半帧。
- * 512 字节够放十几帧，余量留给噪声。
+ * CAN 分片拼帧用：一次只拼一帧 A5 帧，最大合法帧 = 5(帧头) + 256(最大载荷) + 2(CRC)。
+ * 512 字节留足余量。与 UART 时代的跨空闲中断拼半帧不同，分片是帧对齐的，
+ * 这个缓冲里不会再出现"两帧挤在一起"的情况。
  */
 #define MANIFOLD_RX_BUFFER_SIZE 512
 
-/* 缓冲必须放得下一个"最大合法帧"，否则那种帧永远拼不齐、会一直占着缓冲头
+/* 缓冲必须放得下一个"最大合法帧"，否则那种帧永远拼不齐
  * （RM_PROTO_MAX_PAYLOAD 在 dvc_manifold_proto.h 里，加帧加字段时它可能会变大） */
 static_assert(MANIFOLD_RX_BUFFER_SIZE >= RM_PROTO_MAX_PAYLOAD + 7,
               "MANIFOLD_RX_BUFFER_SIZE 太小，放不下最大合法帧（帧头 5 + 载荷 + CRC 2）");
@@ -159,10 +205,9 @@ public:
     /**
      * @brief 初始化
      *
-     * @param __huart 绑定的 UART（一般用 USART3 接 Jetson）
-     * @param __Frame_Header @deprecated 旧协议的帧头标，新协议固定 0xA5，这个参数不再使用
+     * @param __hcan 绑定的 CAN 句柄（CAN1：&hcan1）
      */
-    void Init(UART_HandleTypeDef *__huart, uint16_t __Frame_Header = 0xcdab);
+    void Init(CAN_HandleTypeDef *__hcan);
 
     /* ───────────────────────────────────────────────────────────────────
      *  链路状态与统计
@@ -210,11 +255,16 @@ public:
     inline uint32_t Get_Length_Mismatch_Count();
 
     /**
-     * @brief 因为 UART 忙而没能发出去的帧数
+     * @brief 因为上一帧还没发完（总线太挤 / 邮箱一直被占）而丢掉整帧的次数
      *
-     * 正常应该一直是 0。一直涨说明发送跟不上（波特率不够 / DMA 被卡住）。
+     * 正常应该一直是 0。一直涨说明 CAN1 太挤，20 ms 内连 7 片都推不完。
      */
     inline uint32_t Get_Tx_Skipped_Count();
+
+    /**
+     * @brief CAN 分片/拼帧错误次数（分片序号不连续、残帧、帧头/长度非法、DLC 不对）
+     */
+    inline uint32_t Get_Can_Frag_Error_Count();
 
     /**
      * @brief 最近一次收到有效帧的时刻（HAL tick，毫秒）
@@ -341,9 +391,9 @@ public:
      *
      * @param out 输出结构体
      *
-     * @note 视觉帧是在 UART 中断里写的，主循环直接读结构体成员有可能读到
+     * @note 视觉帧是在 CAN 接收中断里写的，主循环直接读结构体成员有可能读到
      *       "新的 yaw + 旧的 pitch"这种**撕裂**的一帧。
-     *       要一组自洽的数据就用这个 —— 拷贝只有 34 字节，临界区极短。
+     *       要一组自洽的数据就用这个 —— 拷贝只有 35 字节，临界区极短。
      */
     inline void Get_Vision_Snapshot(Struct_RM_VisionToEc *out);
 
@@ -725,39 +775,44 @@ public:
      * ─────────────────────────────────────────────────────────────────── */
 
     /**
-     * @brief UART 接收回调（收到一段字节就调一次，可能是半帧）
+     * @brief CAN 接收回调：把 0x310 上的分片拼回一帧 A5 帧再分发
      *
-     * @param Rx_Data 收到的数据
-     * @param Length  长度
+     * @param Rx_Frame 收到的 CAN 帧（标准数据帧，DLC=8；由 main.cpp 的 CAN1 回调按 ID 转发进来）
+     *
+     * @note 在 CAN RX 中断里执行。只做 memcpy + CRC16 + 结构体拷贝，几微秒。
      */
-    void UART_RxCpltCallback(uint8_t *Rx_Data, uint16_t Length);
+    void CAN_RxCpltCallback(Struct_CAN_Rx_Buffer *Rx_Frame);
 
     /**
-     * @brief 1 秒定时：判断视觉是否还活着，掉了就重初始化 UART
+     * @brief 1 秒定时：判断视觉是否还活着
      */
     void TIM_1000ms_Alive_PeriodElapsedCallback();
 
     /**
-     * @brief 10ms 定时：按周期把电控的数据（cmd 2）发给视觉
+     * @brief 按周期把电控的数据（cmd 2）分片发到 CAN1（ID 0x311）
+     *
+     * 主循环每拍调一次：推进上一帧剩下的分片；到发送时刻就编新帧。
      */
     void TIM_10ms_Send_PeriodElapsedCallback();
 
 protected:
     // 初始化相关常量
 
-    // 绑定的UART
-    Struct_UART_Manage_Object *UART_Manage_Object = nullptr;
-    // 数据包头标（保留字段，新协议固定 0xA5，不使用）
-    uint16_t Frame_Header = 0xcdab;
+    // 绑定的 CAN 句柄（CAN1）
+    CAN_HandleTypeDef *CAN_Handler = nullptr;
 
     // 常量
 
     // 内部变量
 
     // ── 接收 ──
-    // 跨中断拼接用的字节缓冲
+    // 分片拼帧缓冲（一次只装一帧 A5 帧）
     uint8_t Rx_Buffer[MANIFOLD_RX_BUFFER_SIZE];
     uint16_t Rx_Buffer_Length = 0;
+    // 当前 A5 帧的整帧长度（帧头 5 + 载荷 + CRC 2；0 = 还没读到帧头）
+    uint16_t Rx_Expected_Total = 0;
+    // 期望的下一个分片序号（不连续就丢残帧，等下一个 idx==0）
+    uint8_t Rx_Next_Frag = 0;
     // 视觉 → 电控（cmd 1）
     Struct_RM_VisionToEc Vision_Data;
     // 操作手提示（cmd 3）
@@ -778,6 +833,7 @@ protected:
     uint32_t Lost_Frame_Count = 0;
     uint32_t Length_Mismatch_Count = 0;
     uint32_t Tx_Skipped_Count = 0;
+    uint32_t Can_Frag_Error_Count = 0;
     uint32_t Vision_Frame_Count = 0;
     uint32_t Assist_Frame_Count = 0;
     uint32_t Last_Rx_Tick = 0;
@@ -789,6 +845,12 @@ protected:
     // ── 发送 ──
     // 电控 → 视觉（cmd 2）
     Struct_RM_EcToVision Ec_Data;
+    // 等待分片发送的 A5 整帧（ec_to_vision 整帧 5+40+2=47 字节，缓冲留 64）
+    uint8_t Can_Tx_Buffer[64];
+    uint16_t Can_Tx_Length = 0;    // 整帧字节数
+    uint16_t Can_Tx_Sent = 0;      // 已经发出去的字节数
+    uint8_t Can_Tx_Frag = 0;       // 下一个要发的分片序号
+    bool Can_Tx_Pending = false;   // 还有分片没发完
     // 发送周期（毫秒），默认 20 ms = 50 Hz
     uint16_t Tx_Interval_Ms = 20;
     // 下次允许发送的时刻（HAL tick）
@@ -815,11 +877,6 @@ protected:
     // 内部函数
 
     /**
-     * @brief 从接收缓冲里拆出所有完整帧
-     */
-    void Parse_Frames();
-
-    /**
      * @brief 处理一帧
      *
      * @param cmd     命令字
@@ -830,13 +887,11 @@ protected:
     void Handle_Frame(uint8_t cmd, uint8_t ver, const uint8_t *payload, uint16_t length);
 
     /**
-     * @brief 从 from 开始，找下一个能解出**完整且 CRC 通过**的帧的位置
+     * @brief 把待发 A5 帧的下一片送上 CAN1
      *
-     * @param from    起始位置
-     * @param out_pos 找到时写入帧的起始位置
-     * @return true = 找到了
+     * 只在 CAN1 三个发送邮箱全空时才入队（给 0x1FF/0x2FE 电机命令帧留邮箱）。
      */
-    bool Find_Next_Valid_Frame(uint16_t from, uint16_t *out_pos);
+    void Can_Tx_Pump();
 };
 
 /* Exported variables --------------------------------------------------------*/
@@ -902,11 +957,19 @@ inline uint32_t Class_Manifold::Get_Length_Mismatch_Count()
 }
 
 /**
- * @brief 因为 UART 忙而没能发出去的帧数
+ * @brief 因为上一帧还没发完而丢掉整帧的次数
  */
 inline uint32_t Class_Manifold::Get_Tx_Skipped_Count()
 {
     return (Tx_Skipped_Count);
+}
+
+/**
+ * @brief CAN 分片/拼帧错误次数
+ */
+inline uint32_t Class_Manifold::Get_Can_Frag_Error_Count()
+{
+    return (Can_Frag_Error_Count);
 }
 
 /**

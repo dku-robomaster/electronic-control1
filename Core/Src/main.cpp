@@ -99,15 +99,24 @@ static volatile int16_t g_raw20A_angle = 0;
 static volatile int16_t g_raw20A_omega = 0;
 
 /**
- * @brief CAN1 接收回调 —— 发射机构 + 云台（2026-12-23 CAN1/CAN2 互换后）
+ * @brief CAN1 接收回调 —— 发射机构 + 云台 Pitch + Manifold 视觉分片
  * @note CAN1 承载发射机构（0x205~0x207，控制帧 0x1FF）与云台 Pitch（0x20A，
  *       控制帧 0x2FE）；云台两轴反馈（0x209 Yaw / 0x20A Pitch）两条总线都收，
  *       电调接在 CAN1 还是 CAN2 上都能解析，换线不用重烧固件。
+ *       2026-12-24 起 Manifold 视觉链路也走 CAN1（A5 帧按 7 字节分片）：
+ *       0x310 = Jetson → C 板（cmd1 vision_to_ec / cmd3 assist_to_ec），
+ *       C 板 → Jetson 用 0x311（见 dvc_manifold.h 的分片说明）。
  */
 void CAN_Booster_Pitch_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 {
     switch (Rx_Buffer->Header.StdId)
     {
+        case (MANIFOLD_CAN_ID_VISION_TO_EC):
+        {
+            // 视觉链路分片：拼帧 / CRC 校验在 Class_Manifold 内部完成
+            robot.Manifold.CAN_RxCpltCallback(Rx_Buffer);
+        }
+        break;
         case (0x205):
         {
             g_raw205_angle = (int16_t)((uint16_t)Rx_Buffer->Data[0] |
@@ -237,16 +246,7 @@ void UART_DR16_Call_Back(uint8_t *Buffer, uint16_t Length)
     robot.DR16.UART_RxCpltCallback(Buffer, Length);
 }
 
-/**
- * @brief USART6 接收回调 —— Jetson 视觉链路
- * @note 融合时从底盘工程继承。收到的是"一段字节"不是"一帧"，
- *
- * Class_Manifold 内部自己拼帧拆帧（cmd 1 云台指令 50 Hz / cmd 3 操作手提示 25 Hz）。
- */
-void UART_Manifold_Call_Back(uint8_t *Buffer, uint16_t Length)
-{
-    robot.Manifold.UART_RxCpltCallback(Buffer, Length);
-}
+/* Manifold 视觉链路 2026-12-24 起改走 CAN1（0x310/0x311 分片），不再有 UART 接收回调 */
 
 /* USER CODE END 0 */
 
@@ -267,7 +267,9 @@ int main(void)
       HAL_Init();
 
   /* USER CODE BEGIN Init */
-
+  // bootloader 跳转前可能关了全局中断（PRIMASK=1），进入应用后重新开启；
+  // 否则 SysTick / TIM2 / CAN / UART 中断都不会响应。
+  __enable_irq();
   /* USER CODE END Init */
 
   /* Configure the system clock */
@@ -289,7 +291,7 @@ int main(void)
   MX_CAN1_Init();
   MX_CAN2_Init();
   MX_USART1_UART_Init();
-  MX_USART6_UART_Init();  // Kept available for future peripherals; diagnostics use USART1/COM5.
+  // Manifold 视觉链路 2026-12-24 起改走 CAN1（分片 0x310/0x311），USART6 不再初始化。
   MX_TIM2_Init();
   MX_SPI1_Init();
 #endif
@@ -303,10 +305,9 @@ int main(void)
   // CAN1 = 发射机构（0x205~0x207）+ 云台 Pitch（0x20A）；CAN2 = 底盘 4 轮（0x201~0x204）+ 云台 Yaw（0x209）。
   CAN_Init(&hcan1, CAN_Booster_Pitch_Call_Back);
   CAN_Init(&hcan2, CAN_Chassis_Yaw_Call_Back);
-    // 64 字节
-    UART_Init(&huart1, UART_DR16_Call_Back, 64);
-  // Manifold 靠 UART6_Manage_Object 找串口，顺序错了会收不到帧。
-  UART_Init(&huart6, UART_Manifold_Call_Back, UART_BUFFER_SIZE);
+  // DR16 手柄/遥测走 USART1（PB7 RX / PA9 TX，64 字节缓冲）；
+  // Manifold 视觉链路走 CAN1，不再有 UART 初始化/回调。
+  UART_Init(&huart1, UART_DR16_Call_Back, 64);
 #endif
 
 #if GIMBAL_TRACE_ENABLE
