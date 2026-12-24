@@ -389,9 +389,9 @@ int main(void)
         if (!trace_dumping && (HAL_GetTick() - last_telemetry_tick >= kTelemetryPeriodMs))
         {
           last_telemetry_tick = HAL_GetTick();
-          // 只回传全部 9 个电机的当前转速 (mrad/s), 顺序不能动:
-          // 1~4 底盘两路 CAN 四个轮子, 5~6 云台, 7 拨盘, 8~9 左右摩擦轮。
-          // 测速网站按第 8、9 路读 frL/frR, 所以后两路位置必须保持在这里。
+          // 回传 9 个电机的当前转速 (mrad/s) + 底盘 IMU 的 Yaw 角 (deg)。
+          // 1~4 底盘两路 CAN 四个轮子, 5~6 云台, 7 拨盘, 8~9 左右摩擦轮, 10 底盘 IMU Yaw。
+          // 测速网站按第 8、9 路读 frL/frR；新增通道只能往后追加，不能挪前 9 路。
           const float telemetry[] = {
               robot.Chassis.Motor_Wheel[2].Get_Now_Omega() * 1000.0f,  // 1 wLF 左前
               robot.Chassis.Motor_Wheel[3].Get_Now_Omega() * 1000.0f,  // 2 wRF 右前
@@ -402,12 +402,13 @@ int main(void)
               robot.Booster.Motor_Driver.Get_Now_Omega() * 1000.0f,    // 7 dial
               robot.Booster.Motor_Friction_Left.Get_Now_Omega() * 1000.0f,   // 8 frL
               robot.Booster.Motor_Friction_Right.Get_Now_Omega() * 1000.0f,  // 9 frR
+              robot.BMI088_Chassis.Get_Angle_Yaw() * 57.29577951308232f,     // 10 imuYawDeg 底盘 IMU 融合 Yaw, 度
           };
-          static_assert(sizeof(telemetry) / sizeof(telemetry[0]) == 9U,
-                        "telemetry 元素数必须 = Send_Telemetry 的道数 = 9");
-          static_assert(9U <= DR16_TELEMETRY_MAX_CHANNEL,
+          static_assert(sizeof(telemetry) / sizeof(telemetry[0]) == 10U,
+                        "telemetry 元素数必须 = Send_Telemetry 的道数 = 10");
+          static_assert(10U <= DR16_TELEMETRY_MAX_CHANNEL,
                         "遥测道数不得超过 DR16_TELEMETRY_MAX_CHANNEL");
-          robot.DR16.Send_Telemetry(telemetry, 9);
+          robot.DR16.Send_Telemetry(telemetry, 10);
         }
       }
 #endif
