@@ -8,7 +8,7 @@
     STM32 USART1 -> USB-UART -> 本脚本 -> 画图 / 转发
 
     ⚠ 板子上没有真的 DR16 接收机：手柄套了 DBUS 的壳。
-      协议照抄大疆 DR16 接收机的帧，波特率按本工程的配置用 115200 8N1
+      协议照抄大疆 DR16 接收机的帧，波特率按本工程的配置用 2000000 8N1
       （真 DBUS 是 100 kbps 8E1，这里不是）。
 
 协议（PC -> C 板）: **23 字节**
@@ -36,7 +36,7 @@
     键盘位图（dvc_dr16.h 的 DR16_KEY_*）:
       bit0 W   bit1 S   bit2 A   bit3 D   bit4 SHIFT=Y
       bit11 Z=A键   bit12 X   bit13 C   bit15 B
-    ⚠ bit5(CTRL) 必须恒 0：固件用它做底盘使能，写进去底盘会完全没反应。
+    bit5(CTRL)～bit7 保留恒 0：手柄没有 Ctrl 键，固件也不读取 bit5。
 
     Home 为什么只发 3 帧：固件收到 home=1 直接 HAL_NVIC_SystemReset()。
     发 1 帧怕丢，按住不放又会在 MCU 重启后再次喂 1 而陷入无限重启。
@@ -59,7 +59,8 @@
 
 --log 的行为:
     默认目录是脚本同级的 logs/，文件名 telemetry_YYYYmmdd_HHMMSS.csv。
-    表头 = host_time + 68 路通道名（见 DEFAULT_NAMES），每行一个 150 ms 采样。
+    表头 = host_time + 9 路电机转速 + 底盘 IMU 融合 Yaw 角（共 10 路，见 DEFAULT_NAMES），
+    每行一个 150 ms 采样。
     utf-8-sig 带 BOM，Excel 双击不乱码；每写一行都 flush，
     按 Ctrl+C 最多丢最后一行。不加 --log 就不写 CSV。
     #TRACE 波形落盘（trace_时间戳.txt）：只有【调试版】固件会发这个，
@@ -69,10 +70,10 @@
     左摇杆        底盘前后 / 左右平动
     右摇杆        云台 Yaw / Pitch
     A            yaw 速控 / 位控切换（按下沿）
-    X            云台反向补偿 toggle（按下沿）
-    Y            底盘跟随 toggle（按下沿）
-    B            pitch 回水平 + yaw 回车头（按下沿）
-    START        固件当前没占用这个位，先占着
+    X            未使用；云台反向补偿已改为固件默认常开
+    Y            未使用
+    B            pitch 回水平 + 底盘转去对准枪口（按下沿）
+    START        按下后全失能并跳回 Bootloader（无线烧录重新生效）
     RB           摩擦轮开关 toggle（短按开、再短按关）
     LB           小陀螺逆时针
     LT           小陀螺顺时针（行程 >=0.55）
@@ -117,7 +118,7 @@ ROCKER_RANGE = 660
 #
 # LT/RT 是数字键的手柄：轴 4/5 恒为 +1.000 不动，单按 RT 只报 button 9。
 DEFAULT_AXES = {"lx": 0, "ly": 1, "rx": 3, "ry": 4, "lt": None, "rt": None}
-DEFAULT_BUTTONS = {"a": 0, "b": 1, "x": 2, "y": 3, "lb": 4, "rb": 5,
+DEFAULT_BUTTONS = {"a": 0, "b": 1, "y": 3, "lb": 4, "rb": 5,
                    "back": 6, "start": 7,
                    "lt_btn": None, "rt_btn": None}
 
@@ -129,9 +130,7 @@ CW_TRIGGER_LEVEL = 0.55    # LT 行程超过它才算"按下顺时针小陀螺"
 
 # 画图窗口
 #
-# 68 个通道全画在一个窗口里必然看不清（每路只剩十几像素，波形被压成线），
-# 所以改成：每路固定 PLOT_BAND_H 像素高，一屏放几路就放几路，放不下滚轮翻页。
-# 另外默认只画 KEY_CHANNELS 里的关键通道，按 K 可以切成全通道。
+# 遥测为 9 路电机当前转速 + 1 路底盘 IMU Yaw 角，共 10 路，每路固定 PLOT_BAND_H 像素高。
 PLOT_W, PLOT_H = 1100, 900        # 窗口的最大尺寸，实际按屏幕再夹一次
 PLOT_FPS = 30
 HISTORY_POINTS = 300          # 每路保留多少个点
@@ -139,155 +138,19 @@ PLOT_BAND_H = 68              # 每路小带的固定高度（波形 + 标签）
 PLOT_TOP = 34                 # 标题栏高度
 PLOT_BOTTOM = 24              # 底部状态栏高度
 
-# 默认视图只画这些通道（按通道名，不按下标 —— 固件加减通道不会错位）。
-# 覆盖：云台两轴的位置/速度/电流、发射机构的关键量、链路健康度。
-KEY_CHANNELS = (
-    "yaw", "pitch",            # 云台两轴转速 mrad/s
-    "yawAng", "pitchAng",     # 云台两轴角度 rad
-    "yawPosErr",               # yaw 位置误差 rad
-    "pitchTarget",             # pitch 目标角 rad（看限位有没有起作用）
-    "yawCmd", "yawCur",       # yaw 指令 / 反馈电流 mA
-    "pitchCmd", "pitchCur",   # pitch 指令 / 反馈电流 mA
-    "pitchGravFF",             # pitch 重力前馈 mA
-    "dial", "frL", "frR",     # 拨盘 / 摩擦轮转速
-    "heat", "feedShots",      # 热量 / 累计发数
-    "yawOscHz", "pitchOscHz", # 振荡检测频率
-    "yawFault", "pitchFault", # 云台故障位
-    "tx1Drop", "tx2Drop",     # CAN 丢帧
-    "mok",                     # 手柄/电机链路状态
-)
+# 上位机只显示、只写日志：9 个电机转速 (mrad/s) + 底盘 IMU Yaw 角 (deg)。
+# 顺序与固件 Core/Src/main.cpp 的 telemetry 数组一致。
+KEY_CHANNELS = ("wLF", "wRF", "wRB", "wLB", "yaw", "pitch", "dial", "frL", "frR", "imuYawDeg")
 
-# 遥测通道名，顺序由 Core/Src/main.cpp 的 telemetry 数组写死。
-# 通道数对不上时本脚本会退化成 ch1..chN，日志就不好读了，所以这里必须同步。
-#
-# 单位（通道号与 DEFAULT_NAMES 一一对应）：
-#   1~9   转速 mrad/s（底盘 4 轮 / 云台 2 轴 / 拨盘 / 摩擦轮 2 个）
-#   10~16 状态量（RT、发射机构状态、home、视觉链路、视觉驱动、控制类型、mok）
-#         其中 15 ctrl = 云台控制类型：0=失能 1=手动位控 2=视觉位控 3=手动速控
-#   17~24 累计计数 / 毫秒数（CAN2 与 CAN1 的发送链路判决量）
-#   25    encReady：基准与状态位 bit0=yaw编码器 bit1=pitch编码器
-#         bit2=yaw车头基准已建立 bit3=yaw回车头斜坡中
-#   26    yawDemand：yaw 原始速度需求 rad/s
-#   27    fricFault：摩擦轮 ESC 故障位掩码（bit0=左轮 bit1=右轮）
-#   28~31 电流 mA（摩擦轮 指令 / 反馈）
-#   32    pitchAng: pitch 软件角 rad（正=抬头）—— 限位标定的读数依据
-#   33~34 右摇杆 X/Y，-1~+1（0=中位）—— 摇杆输入，用来和云台输出对时间
-#   35    heat: 当前射击热量（规则每发 +10，步兵对抗赛 Q0=80）
-#   36    jamFSM: 防卡弹状态机 0=正常 1=嫌疑 2=确认 3=处理(回拨)中
-#   37    feedShots: 累计发射发数（射速 = 增量/时间）
-#   38    jamCount: 累计确认卡弹次数
-#   39    yawPosErr: yaw 的位置误差（目标角 - 实际角）rad —— 位置环行为的读数
-#   40~53 底盘 CAN1 判决量 + 云台诊断量
-#     40 tx200OK  : CAN1 0x200 帧【入队成功】次数
-#     41 tx1Drop  : CAN1 硬件级丢帧数
-#     42 yawFault : yaw 故障位掩码（bit0=破断超时）
-#     43 pitchEstW: pitch 编码器窗口速度估计 rad/s（速度环的反馈）
-#     44 pitchFault: pitch 故障位 bit0=堵转 bit1~3=电机故障位
-#     45 chassisMode: 底盘控制类型（0=DISABLE 1=NORMAL）
-#     46 chassisVx : 底盘目标前后速度 m/s
-#     47~48 stickLX/stickLY: 【左摇杆】X/Y（底盘用）
-#     49~50 whCmd/whCur : 左前轮 指令/反馈 电流 mA
-#     51~52 pitchCmd/pitchCur : pitch 电机 指令/反馈 电流 mA
-#     53 yawSpeedCmd: yaw 速度环的总速度目标 rad/s
-#   54~57 云台两轴的角与电流
-#     54 yawAng : yaw 相对车头的角 rad（0 = 枪口指向车头）
-#     55 yawCmd / 56 yawCur : yaw 电机 指令/反馈 电流 mA
-#     57 pitchGravFF : pitch 重力前馈 mA
-#   58~64 把"黑箱"打开
-#     58 pitchTarget   : pitch 目标角（软件角 rad）★限位有没有起作用
-#     59 pitchSpeedCmd : pitch 速度环总速度目标 rad/s
-#     60 pitchFF       : pitch 限位修正后的前馈角速度 rad/s
-#     61 chassisGz     : 底盘 Z 轴角速度 rad/s（反向补偿的输入）
-#     62 gyroArm       : 反向补偿武装状态 0=关 1=武装 2=IMU 没数据
-#     63 gyroComp      : 反向补偿量 rad/s
-#     64 gyroAngleErr  : 累积的世界系角度误差 rad（积分项状态）
-#   65~68 振荡检测（固件内 1 kHz 统计，遥测只报结果）
-#     65 yawOscHz  : yaw 振荡频率 Hz（0 = 未检出）
-#     66 yawOscAmp : yaw 振荡时的角度摆幅 rad（0 = 未检出）
-#     67 pitchOscHz  : pitch 振荡频率 Hz（0 = 未检出）
-#     68 pitchOscAmp : pitch 振荡时的角度摆幅 rad（0 = 未检出）
-#
-# ⚠ 道数必须和固件 Core/Src/main.cpp 里的 telemetry 数组【严格一致】。
-#   固件多发一列的话，本脚本会判定"道数对不上"，退化成 ch1..chN，
-#   所有具名列全部丢失，CSV 表头变成无意义的编号。
-#
-#     以后发现表头是 ch1..chN，先核对固件那一版到底发了多少路。
-#
-# 名字用 ASCII：画图窗口的字体是 consolas，中文会画成方块。
-DEFAULT_NAMES = ["wLF", "wRF", "wRB", "wLB", "yaw", "pitch",
-                 "dial", "frL", "frR", "RT", "mode", "home", "vlink", "vassist",
-                 "ctrl", "mok",
-                 # --- CAN2 判决量 + 摩擦轮 ---
-                 "tx2Done",    # CAN2 真的上总线的帧数（累计）
-                 "tx2Drop",    # CAN2 没发成的帧数（累计）
-                 "pitchZero",  # pitch 零点基准是否已建立（1=已建立）
-                 "tx2Age",     # 距最近一次 CAN2 成功上总线的 ms（健康 0~2）
-                 "yawEstW",    # yaw 速度环反馈（快速速度估计）, rad/s
-                 "rx209",      # 云台 Yaw 反馈帧计数
-                 "rx20a",      # 云台 Pitch 反馈帧计数
-                 "tx1Done",    # CAN1 真的上总线的帧数
-                 # 基准与状态位 bit0=yaw编码器 bit1=pitch编码器
-                 # bit2=yaw车头基准已建立 bit3=yaw回车头斜坡中
-                 "encReady",
-                 "yawDemand",  # yaw 原始速度需求, rad/s
-                 "fricFault",  # 摩擦轮 ESC 故障位（bit0 左 / bit1 右）
-                 "frLcmd",     # 摩擦轮左 指令电流 mA
-                 "frRcmd",     # 摩擦轮右 指令电流 mA
-                 "frLcur",     # 摩擦轮左 反馈电流 mA
-                 "frRcur",     # 摩擦轮右 反馈电流 mA
-                 "pitchAng",     # pitch 软件角 rad（正=抬头）★限位标定读数
-                 "stickRX",      # 右摇杆 X -1~+1（0=中位）对应云台 Yaw
-                 "stickRY",      # 右摇杆 Y -1~+1 对应云台 Pitch
-                 # --- 发射机构专用 ---
-                 "heat",         # 当前射击热量（每发 +10，Q0=80）
-                 "jamFSM",       # 防卡弹 FSM 0=正常 1=嫌疑 2=确认 3=回拨中
-                 "feedShots",    # 累计发射发数（射速 = 增量/时间）
-                 "jamCount",     # 累计确认卡弹次数
-                 # yaw 的位置误差（目标角 - 实际角）, rad
-                 "yawPosErr",
-                 # --- 底盘 CAN1 判决量 + pitch 电流 ---
-                 "tx200OK",      # CAN1 0x200 帧【入队成功】次数
-                 "tx1Drop",      # CAN1 硬件级丢帧数（yaw 搬到 CAN1 后看这一路）
-                 "yawFault",     # yaw 故障位掩码
-                 # can1Free/can1State 两路换成云台诊断量
-                 "pitchEstW",    # pitch 编码器窗口速度估计 rad/s（速度环的反馈）
-                 "pitchFault",   # pitch 故障位 bit0=堵转 bit1~3=电机故障位
-                 "chassisMode",  # 底盘控制类型 0=DISABLE 1=NORMAL
-                 "chassisVx",    # 底盘目标前后速度 m/s
-                 "stickLX",      # 左摇杆 X（底盘左右）
-                 "stickLY",      # 左摇杆 Y（底盘前后）
-                 "whCmd",        # 左前轮 指令电流 mA
-                 "whCur",        # 左前轮 反馈电流 mA
-                 "pitchCmd",     # pitch 电机 指令电流 mA
-                 "pitchCur",     # pitch 电机 反馈电流 mA
-                 "yawSpeedCmd",  # yaw 速度环的总速度目标, rad/s
-                 # --- 云台两轴对照量 ---
-                 "yawAng",       # yaw 相对车头的角 rad（0 = 枪口指向车头）
-                 "yawCmd",       # yaw 电机 指令电流 mA
-                 "yawCur",       # yaw 电机 反馈电流 mA
-                 "pitchGravFF",  # pitch 重力前馈 mA（I = K*sin(θ) 的下发值）
-                 # --- 把黑箱打开 ---
-                 "pitchTarget",    # pitch 目标角（软件角 rad）★限位有没有起作用
-                 "pitchSpeedCmd",  # pitch 速度环总速度目标 rad/s（软件正方向）
-                 "pitchFF",        # pitch 限位修正后的前馈角速度 rad/s
-                 "chassisGz",      # 底盘 Z 轴角速度 rad/s（反向补偿的输入）
-                 "gyroArm",        # 反向补偿武装状态 0=关 1=武装 2=IMU 没数据
-                 "gyroComp",       # 反向补偿量 rad/s
-                 "gyroAngleErr",   # 累积的世界系角度误差 rad（积分项状态）
-                 # --- yaw 振荡检测（固件内 1 kHz 统计，遥测只报结果）---
-                 "yawOscHz",       # yaw 振荡频率 Hz（0 = 未检出振荡）
-                 "yawOscAmp",      # yaw 振荡的角度摆幅 rad（0 = 未检出振荡）
-                 # --- pitch 振荡检测（固件内 1 kHz 统计，遥测只报结果）---
-                 "pitchOscHz",     # pitch 振荡频率 Hz（0 = 未检出振荡）
-                 "pitchOscAmp"]    # pitch 振荡的角度摆幅 rad（0 = 未检出振荡）
-#
-# ⚠ stickRX/stickRY 的【符号约定】：
-#   stickRX 右推为正（SDL X 轴）
-#   stickRY 下推为正、上推为负（SDL Y 轴向下为正）
-#   而云台遥测用的是【电机编码器】角速度，所以：
-#     stickRX 与 yaw 遥测【反号】（相关 -0.97），stickRY 与 pitch 遥测【同号】。
-#   这是编码器符号约定，不是故障。读 CSV 时记住：
-#     stickRY 正 = 推下；yaw 遥测为负 = 云台往右转。
+# 遥测共 10 路：前 9 路是电机当前转速 (mrad/s)，第 10 路是底盘 IMU 融合 Yaw 角 (deg)。
+# 顺序由固件 Core/Src/main.cpp 的 telemetry 数组写死，必须保持一致：
+#   1 wLF  左前轮    2 wRF  右前轮    3 wRB  右后轮    4 wLB  左后轮
+#   5 yaw  云台 yaw  6 pitch 云台 pitch
+#   7 dial 拨盘      8 frL  左摩擦轮  9 frR  右摩擦轮
+#   10 imuYawDeg 底盘 BMI088 六轴融合 Angle_Yaw，单位度（不是云台 yaw 电机转速）
+# 测速网站读 tools/dr16_bridge/logs/telemetry_*.csv 时固定取 frL/frR 两路，
+# 它们必须在第 8、9 路；新增通道只能追加在后面。日志 CSV = host_time + 这 10 路。
+DEFAULT_NAMES = ["wLF", "wRF", "wRB", "wLB", "yaw", "pitch", "dial", "frL", "frR", "imuYawDeg"]
 
 def _window_size():
     """按屏幕实际大小定窗口。
@@ -464,13 +327,16 @@ class Telemetry:
         """把一行数据写进 CSV。写失败绝不影响主流程。"""
         if self.log_writer is None:
             return
+        # 只记完整的 10 路（9 路电机转速 + 底盘 IMU Yaw）。刚打开串口时可能读到上一行的半截
+        # （例如只剩尾部 3 个 0），绝不能让它先定下 ch1..ch3 的表头。
+        if len(values) != len(DEFAULT_NAMES):
+            self.log_skipped += 1
+            return
         try:
             if self.log_columns == 0:
-                # 第一次有数据才写表头：道数此刻才知道
+                # 第一条完整数据才写表头。
                 self.log_columns = len(values)
-                names = (self.names if len(self.names) == self.log_columns
-                         else ["ch%d" % (i + 1) for i in range(self.log_columns)])
-                self.log_writer.writerow(["host_time"] + names)
+                self.log_writer.writerow(["host_time"] + list(DEFAULT_NAMES))
                 self.log_file.flush()
             elif len(values) != self.log_columns:
                 # 道数和表头对不上就跳过这一行，避免把表格写歪
@@ -535,7 +401,11 @@ class Telemetry:
             return
         if not text:
             return
-        self.last_raw = text
+        # last_raw 会直接交给 pygame 字体绘制，也会打印到终端。错波特率、上电毛刺
+        # 或半帧都可能混入 NUL 等控制字符；保留下来会让字体渲染抛 ValueError。
+        # 原始 text 仍用于解析，显示副本把不可打印字符转成可见的 \xNN。
+        self.last_raw = "".join(
+            ch if ch.isprintable() else "\\x%02x" % ord(ch) for ch in text)
 
         # ⓪ #TRACE 环形缓冲：不是遥测，单独落盘后直接返回，
         #    绝不能走到下面的浮点解析去把画图通道冲掉。
@@ -572,13 +442,14 @@ class Telemetry:
         self._push(values)
 
     def _push(self, values) -> None:
+        # 固件固定只发 10 路。串口上电/半行残帧可能给出 1~9 个浮点，
+        # 直接丢掉，不能拿它重建 series，否则后面的正常行会全部对不上。
+        if len(values) != len(DEFAULT_NAMES):
+            self.bad_lines += 1
+            return
         if len(values) != len(self.series):
             self.series = [[] for _ in values]
-            # 道数和固件那边对得上就用真名，对不上退回 ch1..chN，免得张冠李戴。
-            if len(values) == len(DEFAULT_NAMES):
-                self.names = list(DEFAULT_NAMES)
-            else:
-                self.names = ["ch%d" % (i + 1) for i in range(len(values))]
+            self.names = list(DEFAULT_NAMES)
         for i, v in enumerate(values):
             s = self.series[i]
             s.append(v)
@@ -590,10 +461,9 @@ class Telemetry:
 class PlotWindow:
     """每个通道一条独立刻度的小带（速度、角速度单位不同，共用一根轴会互相压扁）。
 
-    68 路全画在一个窗口里每路只剩十几像素，看不出波形，所以：
-      * 每路固定 PLOT_BAND_H 高，一屏放几路就放几路；
+    遥测为 9 路电机当前转速 + 1 路底盘 IMU Yaw 角：每路固定 PLOT_BAND_H 高，十路同屏显示。
       * 滚轮上下翻页；
-      * 默认只画 KEY_CHANNELS 里的关键通道（按 K 切成全通道）。
+      * 按 K 切换视图（默认关键通道包含 imuYawDeg，全通道视图也是这些通道）。
     """
 
     def __init__(self, title: str = "C board telemetry") -> None:
@@ -744,7 +614,7 @@ class PlotWindow:
 
 
 class DR16Bridge:
-    def __init__(self, port: str, baud: int = 115200, print_data: bool = False,
+    def __init__(self, port: str, baud: int = 2000000, print_data: bool = False,
                  print_period: float = 0.1, make_plot: bool = True,
                  forward_port: str = None, forward_baud: int = 115200,
                  monitor_only: bool = False, log_path: str = None,
@@ -795,6 +665,8 @@ class DR16Bridge:
             # Windows 下 CH340/CP2102 上电会拉高 DTR/RTS 触发 MCU 复位, 必须关掉
             self.ser.dtr = False
             self.ser.rts = False
+            # 丢掉打开瞬间已缓冲的半行旧遥测，避免首行只有尾部几个数。
+            self.ser.reset_input_buffer()
             print(f"[+] 串口已打开: {port} @ {baud} 8N1 (23 字节 DR16 扩展帧 + 回传)")
             print("[+] 接线: USB-UART TX -> PB7(USART1_RX), USB-UART RX -> PA9(USART1_TX), GND-GND")
         else:
@@ -921,7 +793,7 @@ class DR16Bridge:
                 print("    (--calibrate 模式：继续)", file=sys.stderr)
 
         n_btn = self.joy.get_numbuttons()
-        for key, name in (('a', 'A'), ('x', 'X'), ('y', 'Y'), ('lb', 'LB'), ('rb', 'RB'),
+        for key, name in (('a', 'A'), ('y', 'Y'), ('lb', 'LB'), ('rb', 'RB'),
                           ('lt_btn', 'LT'), ('rt_btn', 'RT')):
             btn = self.btn.get(key)
             if isinstance(btn, int) and 0 <= btn < n_btn and self.joy.get_button(btn):
@@ -1153,17 +1025,13 @@ class DR16Bridge:
             keys |= 1 << 3   # D
         if self._button_pressed('y'):
             keys |= 1 << 4   # 底盘跟随 toggle（固件 ita_robot.cpp 的 Status_Control）
-        if self._button_pressed('x'):
-            keys |= 1 << 12  # 云台反向补偿 toggle（DR16_KEY_X）
         if self._button_pressed('a'):
             keys |= 1 << 11  # yaw 速控/位控 toggle（借 DR16_KEY_Z 的位，A 不在协议键表里）
         if self._button_pressed('b'):
             keys |= 1 << 15  # pitch 回水平 + yaw 回车头（DR16_KEY_B）
         if self._button_pressed('start'):
-            keys |= 1 << 13  # C 键（DR16_KEY_C）= START。固件当前没占用这个位。
-        # ⚠ 不要再往键盘位图的 bit5~7 写东西：bit5 是 DR16_KEY_CTRL，
-        #   固件里 ita_robot.cpp / ita_chassis_control.cpp 都在读它，
-        #   写进去会让【底盘完全没反应】。
+            keys |= 1 << 13  # C 键位 = START；固件据此全失能并跳回 Bootloader。
+        # bit5~7 保留恒0；手柄没有Ctrl键，固件的Status_Control不再读取bit5。
 
         switch_packed = ((s1 & 0x3) << 2) | (s2 & 0x3)   # Switch_2 低位、Switch_1 高位
 
@@ -1353,7 +1221,7 @@ class DR16Bridge:
                         + f" LT={self._trigger('lt'):.2f}"
                         + f" RT={self._trigger('rt'):.2f}"
                         + f" | 按下的按钮编号 = {pressed}"
-                        + f" | 映射: a={self.btn['a']} b={self.btn['b']} x={self.btn['x']}"
+                        + f" | 映射: a={self.btn['a']} b={self.btn['b']}"
                         + f" y={self.btn['y']} lb={self.btn['lb']} rb={self.btn['rb']}",
                         flush=True)
                 time.sleep(0.02)
@@ -1454,7 +1322,7 @@ def run_calibration(bridge) -> None:
             pygame.event.pump()
             time.sleep(0.01)
         time.sleep(0.2)
-    button_steps = [("a", "A"), ("b", "B"), ("x", "X"), ("y", "Y"),
+    button_steps = [("a", "A"), ("b", "B"), ("y", "Y"),
                     ("lb", "LB"), ("rb", "RB"), ("back", "BACK"), ("start", "START")]
     for key, name in button_steps:
         print("-> 按一下【%s】" % name)
@@ -1483,9 +1351,9 @@ def run_calibration(bridge) -> None:
 def main() -> None:
     parser = argparse.ArgumentParser(
         description="手柄桥接 + 画图上位机 (XInput 手柄 -> STM32 USART1 的 23 字节 DR16 扩展帧)")
-    parser.add_argument("--port", default="COM12", help="串口号, 如 COM3 / COM5")
-    parser.add_argument("--baud", type=int, default=115200,
-                        help="波特率, 默认 115200（要跟 C 板 usart.c 里的一致）")
+    parser.add_argument("--port", default="COM6", help="串口号, 如 COM3 / COM5")
+    parser.add_argument("--baud", type=int, default=2000000,
+                        help="波特率, 默认 2000000（要跟 C 板 usart.c 里的一致）")
     parser.add_argument("--list", action="store_true", help="列出可用串口后退出")
     parser.add_argument("--print-data", action="store_true", help="打印即将发送的帧 + 最近一行回传")
     parser.add_argument("--print-period", type=float, default=0.1, help="打印间隔秒数，默认 0.1")

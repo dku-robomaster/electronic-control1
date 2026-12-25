@@ -96,6 +96,20 @@ public:
 
     void TIM_1ms_Calculate_Callback();
 
+    /**
+     * @brief START 安全回 Bootloader：输出已连续清零、可以停止外设并跳转。
+     */
+    bool Is_Bootloader_Shutdown_Active() const
+    {
+        return (Bootloader_Shutdown_Active != false);
+    }
+
+    bool Is_Bootloader_Jump_Ready() const
+    {
+        return (Bootloader_Shutdown_Active != false) &&
+               (Bootloader_Shutdown_Ticks >= Bootloader_Zero_Output_Ticks);
+    }
+
 protected:
     // 初始化相关常量
 
@@ -148,6 +162,12 @@ protected:
 
     // UI初始化属性
     bool UI_Init_Status = false;
+
+    // START 回 Bootloader：先看到松开才武装，防按住启动时反复跳转。
+    volatile bool Bootloader_Start_Armed = false;
+    volatile bool Bootloader_Shutdown_Active = false;
+    volatile uint32_t Bootloader_Shutdown_Ticks = 0U;
+    static constexpr uint32_t Bootloader_Zero_Output_Ticks = 30U;
 
     // 读变量
 

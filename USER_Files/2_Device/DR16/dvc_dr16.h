@@ -80,8 +80,8 @@
  * 带宽核算（改这一行时务必重算）：
  *   每路最坏 12 字符 + 1 空格 => 66 路最坏 66*13 + 2 = 860 字节/行。
  *   发送周期 150 ms => 最坏 5.7 kB/s；
- *   USART1 是 115200 8N1 = 11.5 kB/s，占用约 50%。
- *   发送端是阻塞式的（见 dvc_dr16.cpp），一行最坏 860/11520 = 75 ms 阻塞主循环。
+ *   USART1 是 2000000 8N1 = 200 kB/s，占用约 2.9%。
+ *   发送端是阻塞式的（见 dvc_dr16.cpp），一行最坏 860/200000 = 4.3 ms 阻塞主循环。
  *
  *   ⇒ 阻塞只影响主循环（Manifold 视觉发帧、LED、UI），
  *     **不影响 1 kHz 的云台/发射机构控制**（那些跑在 TIM2 中断里）。
@@ -284,6 +284,11 @@ public:
      * @brief 手柄 Y 键（键盘位 bit4）
      */
     inline Enum_DR16_Key_Status Get_Pad_Button_Y();
+
+    /**
+     * @brief 手柄 START 键（键盘位 bit13，采集端借协议里的 C 键位）
+     */
+    inline Enum_DR16_Key_Status Get_Pad_Button_Start();
 
     inline float Get_Yaw();
 
@@ -649,6 +654,17 @@ inline Enum_DR16_Key_Status Class_DR16::Get_Pad_Button_X()
 inline Enum_DR16_Key_Status Class_DR16::Get_Pad_Button_Y()
 {
     return (Data.Keyboard_Key[DR16_KEY_SHIFT]);
+}
+
+/**
+ * @brief 手柄 START 键（键盘位 bit13）
+ *
+ * @note 采集端 dr16_bridge.py 把 START 映射到 Keyboard_Key 的 bit13（原 C 键位）。
+ *       固件用这一位请求全失能并跳回 Bootloader；原来的 Home 字段保留给 BACK 复位。
+ */
+inline Enum_DR16_Key_Status Class_DR16::Get_Pad_Button_Start()
+{
+    return (Data.Keyboard_Key[DR16_KEY_C]);
 }
 
 /**

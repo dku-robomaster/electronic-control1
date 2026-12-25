@@ -532,7 +532,7 @@ void Class_DR16::Send_Telemetry(const float *values, uint8_t num)
     //   之后的 INIT_OK / LINK_OK / 遥测全都发不出去，但 buf 里数据是齐的
     //   （从 RAM 里读 txbuf 能看到 "16105.000 0.000 000 "）。
     //   所以这里直接写寄存器：只等 TXE/TC，不看任何 HAL 状态。
-    //   67 字节 @115200 ≈ 5.9 ms，20 Hz 发送占 12% CPU，不影响 1 ms 的 TIM2 控制中断。
+    //   67 字节 @2000000 ≈ 0.34 ms，20 Hz 发送占 0.7% 时间，不影响 1 ms 的 TIM2 控制中断。
     DR16_Send_Raw(txbuf, length);
 }
 

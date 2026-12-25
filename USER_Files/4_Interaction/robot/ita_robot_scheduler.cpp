@@ -23,6 +23,13 @@ void Robot_TIM2_PeriodElapsedCallback(void)
     // Keep sensor/input and gimbal calculations on a fixed 1 ms cadence.
     robot.TIM_1ms_Calculate_Callback();
 
+    // START 停机关断：只继续发零电流帧，不再跑底盘/云台/发射控制与存活检查。
+    if (robot.Is_Bootloader_Shutdown_Active())
+    {
+        TIM_CAN_PeriodElapsedCallback();
+        return;
+    }
+
     // Chassis feedback/control is intentionally updated every 2 ms, before TX.
     if (++divider_2ms >= 2U)
     {

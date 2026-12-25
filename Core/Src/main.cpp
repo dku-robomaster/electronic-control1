@@ -75,6 +75,80 @@ extern volatile uint32_t Gimbal_Ctrl_Last_Tick;
 // Class_AHRS_BMI088 BMI088_Chassis;
 Class_Robot robot;
 
+// Application 位于 0x08020000（sector 5 起），sector 0 起为 Bootloader。
+constexpr uint32_t kBootloaderBaseAddress = 0x08000000UL;
+constexpr uint32_t kApplicationBaseAddress = 0x08020000UL;
+constexpr uint32_t kSramStartAddress = 0x20000000UL;
+constexpr uint32_t kSramEndAddress = 0x20020000UL;
+
+/**
+ * @brief START 安全关机完成后，停止应用外设并跳回 Bootloader 复位入口。
+ *
+ * 调用前 TIM2 调度器已连续 30 ms 发送四轮/云台/发射机构全 0 A。
+ * 这里不再触发普通软复位，而是恢复 Bootloader 所需的时钟/外设状态、
+ * 切回 Bootloader 向量表与栈，再把控制权交给其 Reset_Handler。
+ */
+[[noreturn]] __attribute__((noinline)) static void Jump_To_System_Bootloader(void)
+{
+    const uint32_t boot_stack =
+        *reinterpret_cast<volatile uint32_t *>(kBootloaderBaseAddress);
+    const uint32_t boot_reset =
+        *reinterpret_cast<volatile uint32_t *>(kBootloaderBaseAddress + 4UL);
+    const uint32_t boot_entry = boot_reset & ~1UL;
+
+    // 向量表异常时不允许把 MSP/PC 跳到非法地址；硬件复位仍由 Bootloader 接管。
+    if ((boot_stack < kSramStartAddress) || (boot_stack > kSramEndAddress) ||
+        ((boot_stack & 0x7UL) != 0UL) || ((boot_reset & 1UL) == 0UL) ||
+        (boot_entry < kBootloaderBaseAddress) || (boot_entry >= kApplicationBaseAddress))
+    {
+        HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9, GPIO_PIN_RESET);
+        NVIC_SystemReset();
+        __builtin_unreachable();
+    }
+
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9, GPIO_PIN_RESET);
+    __disable_irq();
+
+    HAL_TIM_Base_Stop_IT(&htim2);
+    HAL_TIM_Base_DeInit(&htim2);
+    HAL_UART_DeInit(&huart1);
+    HAL_CAN_Stop(&hcan1);
+    HAL_CAN_DeInit(&hcan1);
+#if !LAUNCHER_BENCH
+    HAL_CAN_Stop(&hcan2);
+    HAL_CAN_DeInit(&hcan2);
+    HAL_SPI_DeInit(&hspi1);
+#endif
+
+    SysTick->CTRL = 0UL;
+    SysTick->LOAD = 0UL;
+    SysTick->VAL = 0UL;
+    SCB->ICSR = SCB_ICSR_PENDSTCLR_Msk | SCB_ICSR_PENDSVCLR_Msk;
+    HAL_DeInit();
+    (void)HAL_RCC_DeInit();
+
+    for (uint32_t i = 0U; i < 8U; ++i)
+    {
+        NVIC->ICER[i] = 0xFFFFFFFFUL;
+        NVIC->ICPR[i] = 0xFFFFFFFFUL;
+    }
+    SCB->VTOR = kBootloaderBaseAddress;
+    __DSB();
+    __ISB();
+
+    // 切 MSP 后不能再从旧栈取任何局部变量，因此栈切换、开中断和分支放在同一段汇编。
+    __asm volatile(
+        "msr msp, %0\n\t"
+        "dsb\n\t"
+        "isb\n\t"
+        "cpsie i\n\t"
+        "bx %1\n\t"
+        :
+        : "r"(boot_stack), "r"(boot_reset)
+        : "memory");
+    __builtin_unreachable();
+}
+
 
 /* USER CODE END PV */
 
@@ -327,6 +401,10 @@ int main(void)
       // Chassis, gimbal, launcher and CAN are all dispatched by the TIM2 scheduler.
       robot.Loop();  // BMI088 SPI sampling runs here, outside the 1 ms ISR.
       // 视觉链路（接收 / 回填 / 发送 / 1 秒存活）都在 Class_Robot::Loop() 里。
+      if (robot.Is_Bootloader_Jump_Ready())
+      {
+        Jump_To_System_Bootloader();
+      }
 
 #if LAUNCHER_BENCH
       // 台架遥测：与正常版同一条 USART1（COM5）DR16 遥测通道

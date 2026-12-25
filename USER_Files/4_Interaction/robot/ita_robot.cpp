@@ -12,6 +12,9 @@
 /* 头文件包含 ---- */
 
 #include "ita_robot.h"
+#include "1_Middleware/1_Driver/CAN/drv_can.h"
+
+#include <cstring>
 
 /**
  * @brief 控制交互端初始化
@@ -19,6 +22,9 @@
  */
 void Class_Robot::Init()
 {
+    Bootloader_Start_Armed = false;
+    Bootloader_Shutdown_Active = false;
+    Bootloader_Shutdown_Ticks = 0U;
 
 #if LAUNCHER_BENCH
     // 台架版：只初始化发射机构；键鼠上位机帧走 USART1（COM5，DR16 链路）。
@@ -81,6 +87,11 @@ void Class_Robot::Init()
  */
 void Class_Robot::Loop()
 {
+    if (Bootloader_Shutdown_Active)
+    {
+        return;
+    }
+
 #if !LAUNCHER_BENCH
     // BMI088 SPI reads execute in foreground context, never inside TIM2 ISR.
     BMI088_Chassis.Sample_Task();
@@ -161,12 +172,94 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
 #if LAUNCHER_BENCH
     // 台架版：键鼠上位机帧（DR16 兼容）→ 发射机构交互状态机 → 电机控制环。
     DR16.TIM_1ms_Calculate_PeriodElapsedCallback();
+    const Enum_DR16_Key_Status start_key = DR16.Get_Pad_Button_Start();
+    if (DR16.Get_Status() == DR16_Status_ENABLE)
+    {
+        if (start_key == DR16_Key_Status_FREE ||
+            start_key == DR16_Key_Status_TRIG_PRESSED_FREE)
+        {
+            Bootloader_Start_Armed = true;
+        }
+        if (Bootloader_Start_Armed && start_key != DR16_Key_Status_FREE &&
+            !Bootloader_Shutdown_Active)
+        {
+            Bootloader_Shutdown_Active = true;
+            Bootloader_Shutdown_Ticks = 0U;
+            Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
+            // 双模式无线桥的 MODE 引脚：应用常驻高，回 Bootloader 前先拉低。
+            HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9, GPIO_PIN_RESET);
+        }
+    }
+    if (Bootloader_Shutdown_Active)
+    {
+        // 每个控制拍都把原始 CAN 发送缓冲清成 0 A；由调度器紧接的 CAN
+        // 发送任务连续发出，保证所有电调先收到零电流，再拆除外设。
+        std::memset(CAN1_0x1ff_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x200_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x2ff_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x2fe_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x1fe_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x1ff_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x200_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x2ff_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x2fe_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x1fe_Tx_Data, 0, 8U);
+        std::memset(CAN_Supercap_Tx_Data, 0, 8U);
+        if (Bootloader_Shutdown_Ticks < Bootloader_Zero_Output_Ticks)
+        {
+            ++Bootloader_Shutdown_Ticks;
+        }
+        return;
+    }
     Status_Control();
     Booster_Control();
     Booster.TIM_1ms_Calculate_PeriodElapsedCallback();
 #else
     // 遥控器处理上升沿下降沿
     DR16.TIM_1ms_Calculate_PeriodElapsedCallback();
+
+    // START：先松开过一次才武装；按下后锁存，持续按住也只进入一次。
+    const Enum_DR16_Key_Status start_key = DR16.Get_Pad_Button_Start();
+    if (DR16.Get_Status() == DR16_Status_ENABLE)
+    {
+        if (start_key == DR16_Key_Status_FREE ||
+            start_key == DR16_Key_Status_TRIG_PRESSED_FREE)
+        {
+            Bootloader_Start_Armed = true;
+        }
+        if (Bootloader_Start_Armed && start_key != DR16_Key_Status_FREE &&
+            !Bootloader_Shutdown_Active)
+        {
+            Bootloader_Shutdown_Active = true;
+            Bootloader_Shutdown_Ticks = 0U;
+            Chassis.Set_Chassis_Control_Type(Chassis_Control_Type_DISABLE);
+            Gimbal.Set_Gimbal_Control_Type(Gimbal_Control_Type_DISABLE);
+            Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
+            // 双模式无线桥的 MODE 引脚：应用常驻高，回 Bootloader 前先拉低。
+            HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9, GPIO_PIN_RESET);
+        }
+    }
+    if (Bootloader_Shutdown_Active)
+    {
+        // 高层的“失能”仍可能做位置保持或刹车。这里直接清空原始 CAN 发送缓冲，
+        // 每个控制拍由调度器的 TIM_CAN 发送真实 0 A 指令，共保持 30 ms。
+        std::memset(CAN1_0x1ff_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x200_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x2ff_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x2fe_Tx_Data, 0, 8U);
+        std::memset(CAN1_0x1fe_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x1ff_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x200_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x2ff_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x2fe_Tx_Data, 0, 8U);
+        std::memset(CAN2_0x1fe_Tx_Data, 0, 8U);
+        std::memset(CAN_Supercap_Tx_Data, 0, 8U);
+        if (Bootloader_Shutdown_Ticks < Bootloader_Zero_Output_Ticks)
+        {
+            ++Bootloader_Shutdown_Ticks;
+        }
+        return;
+    }
 
     Status_Control();
 

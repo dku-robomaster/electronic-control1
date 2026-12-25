@@ -4,7 +4,7 @@
 发射机构台架版（Bench 固件）键鼠上位机
 
 链路（与正常版相同的 COM5 / USART1 DR16 通道）：
-    PC COM5 <-> C 板 USART1（PB7 收 / PA9 发），115200 8N1。
+    PC COM5 <-> C 板 USART1（PB7 收 / PA9 发），2000000 8N1。
 
 发送协议（与固件 dvc_dr16.cpp 一致，23 字节）：
     0xAA 0x55 | 18 字节 DR16 载荷 | RB | RT | CRC8
@@ -712,7 +712,7 @@ def _text_preview(text, limit=40):
 
 class BenchUI:
     def __init__(self, width: int, height: int, port: str = "COM5",
-                 baud: int = 115200, gears=GEARS):
+                 baud: int = 2000000, gears=GEARS):
         self.w = int(width)
         self.h = int(height)
         self.port = port
@@ -1844,7 +1844,7 @@ def main():
     parser = argparse.ArgumentParser(
         description="发射机构台架版（Bench 固件）键鼠上位机")
     parser.add_argument("--port", default="COM5", help="串口，默认 COM5")
-    parser.add_argument("--baud", type=int, default=115200, help="波特率，默认 115200")
+    parser.add_argument("--baud", type=int, default=2000000, help="波特率，默认 2000000")
     parser.add_argument("--gear", type=float, default=DEFAULT_GEAR,
                         help="初始挡位 rad/s，默认 %d" % DEFAULT_GEAR)
     parser.add_argument("--gears", default=",".join(str(g) for g in GEARS),
