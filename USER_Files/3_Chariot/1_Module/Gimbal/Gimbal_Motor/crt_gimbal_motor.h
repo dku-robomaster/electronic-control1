@@ -51,7 +51,7 @@ public:
     // 读取编码器速度估计, rad/s。破断判据用的就是这个量。
     inline float Get_Breakaway_Encoder_Omega();
 
-    // 读取速度环真正用的反馈（最小二乘滑窗估计）, rad/s。
+    // 读取速度环真正用的反馈（LSQ + 两级抑制低通）, rad/s。
     inline float Get_Speed_Feedback();
 
     // 读取云台故障位掩码，每轴独立。
@@ -62,6 +62,18 @@ public:
 
     // 读取本拍实际施加的电流前馈, A（带符号），每轴独立。
     inline float Get_Speed_Feedforward();
+
+    // 初始化惯量前馈状态（Init 时调用一次）
+    void Init_Assist();
+
+    // 云台层每拍设置：惯量前馈参考角速度（世界系指令，不含陀螺补偿）, rad/s
+    inline void Set_Inertia_Ref_Omega(float omega);
+
+    // 本拍惯量前馈电流, A（电机原始坐标域，带符号）
+    inline float Get_Inertia_FF_Current();
+
+    // 惯量前馈是否在更新（gain > 0 且校准完成下一拍起为 1）
+    inline uint8_t Get_Inertia_Valid();
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
 
@@ -74,6 +86,12 @@ protected:
     // 常量
 
     // 内部变量
+    // 惯量前馈状态
+    float Inertia_Ref_Omega = 0.0f;          // 惯量前馈参考速度（世界系指令）, rad/s
+    float Inertia_Ref_Omega_Prev = 0.0f;     // 上一拍参考速度, rad/s
+    float Inertia_Alpha_Filtered = 0.0f;     // 低通后的参考角加速度, rad/s^2
+    uint8_t Inertia_Valid = 0U;
+    float Inertia_FF_Current = 0.0f;         // 本拍惯量前馈电流, A
     float Breakaway_Level = 0.0f;
     float Breakaway_Enc_Angle_Ref = 0.0f;
     float Breakaway_Enc_Omega = 0.0f;
@@ -180,6 +198,17 @@ public:
     // 设置总速度目标的限幅（电机域, rad/s）。
     inline void Set_Speed_Limit(float min_omega, float max_omega, uint8_t enable);
 
+    // 初始化惯量前馈状态（Init 时调用一次）
+    void Init_Assist();
+
+    // 云台层每拍设置：惯量前馈参考角速度（摇杆/回正指令，不含限位回拉）, rad/s
+    inline void Set_Inertia_Ref_Omega(float omega);
+
+    // 本拍惯量前馈电流, A（电机原始坐标域，带符号）
+    inline float Get_Inertia_FF_Current();
+
+    // 惯量前馈是否在更新（gain > 0 且校准完成下一拍起为 1）
+    inline uint8_t Get_Inertia_Valid();
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
 
@@ -191,6 +220,12 @@ protected:
     // 常量
 
     // 内部变量
+    // 惯量前馈状态
+    float Inertia_Ref_Omega = 0.0f;          // 惯量前馈参考速度（摇杆/回正指令）, rad/s
+    float Inertia_Ref_Omega_Prev = 0.0f;     // 上一拍参考速度, rad/s
+    float Inertia_Alpha_Filtered = 0.0f;     // 低通后的参考角加速度, rad/s^2
+    uint8_t Inertia_Valid = 0U;
+    float Inertia_FF_Current = 0.0f;         // 本拍惯量前馈电流, A
     float Breakaway_Level = 0.0f;
     float Breakaway_Enc_Angle_Ref = 0.0f;
     float Breakaway_Enc_Omega = 0.0f;
@@ -221,6 +256,19 @@ protected:
     uint8_t Speed_Lsq_Count = 0U;
     uint8_t Speed_Lsq_Valid = 0U;
     float Speed_Lsq = 0.0f;
+    // v12b：速度反馈陷波器（RBJ 二阶，1 kHz），只压 pitch 20.5 Hz 结构模态。
+    // Speed_Lsq 仍是未陷波的原始估计（振荡检测/遥测用），控制环用 Speed_Feedback_Notched。
+    float Speed_Notch_B0 = 1.0f;
+    float Speed_Notch_B1 = 0.0f;
+    float Speed_Notch_B2 = 0.0f;
+    float Speed_Notch_A1 = 0.0f;
+    float Speed_Notch_A2 = 0.0f;
+    float Speed_Notch_X1 = 0.0f;
+    float Speed_Notch_X2 = 0.0f;
+    float Speed_Notch_Y1 = 0.0f;
+    float Speed_Notch_Y2 = 0.0f;
+    uint8_t Speed_Notch_Enable = 0U;
+    float Speed_Feedback_Notched = 0.0f;
     // 角度测量带限：两阶一阶低通。高频噪声不许直接进位置环和速度估计。
     float Angle_Fb_Filtered = 0.0f;
     float Angle_Fb_Filtered_2nd = 0.0f;
@@ -420,6 +468,16 @@ inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Speed_Feedforward()
     return (Speed_Feedforward_Current);
 }
 
+inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Inertia_FF_Current()
+{
+    return (Inertia_FF_Current);
+}
+
+inline uint8_t Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Inertia_Valid()
+{
+    return (Inertia_Valid);
+}
+
 /**
  * @brief 获取本拍实际施加的电流前馈
  * @return float 电流前馈, A （带符号）
@@ -427,6 +485,16 @@ inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Speed_Feedforward()
 inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Speed_Feedforward()
 {
     return (Speed_Feedforward_Current);
+}
+
+inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Inertia_FF_Current()
+{
+    return (Inertia_FF_Current);
+}
+
+inline uint8_t Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Inertia_Valid()
+{
+    return (Inertia_Valid);
 }
 
 /**
@@ -453,6 +521,18 @@ inline void Class_Gimbal_Pitch_Motor_DJI_GM6020::Set_Speed_Limit(float min_omega
     Speed_Limit_Min    = min_omega;
     Speed_Limit_Max    = max_omega;
     Speed_Limit_Enable = (enable != 0U) ? 1U : 0U;
+}
+
+/// 云台层每拍设置惯量前馈参考角速度（世界系指令，不含陀螺补偿, rad/s）。
+inline void Class_Gimbal_Yaw_Motor_DJI_GM6020::Set_Inertia_Ref_Omega(float omega)
+{
+    Inertia_Ref_Omega = omega;
+}
+
+/// 云台层每拍设置 pitch 惯量前馈参考角速度（不含墙回拉）, rad/s。
+inline void Class_Gimbal_Pitch_Motor_DJI_GM6020::Set_Inertia_Ref_Omega(float omega)
+{
+    Inertia_Ref_Omega = omega;
 }
 
 #endif

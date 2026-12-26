@@ -10,10 +10,124 @@
 
 #include "crt_gimbal_motor.h"
 #include "crt_gimbal_trace.h"
+#include <math.h>
 
 // TIM2 的 1 ms 中断里跑着 gimbal + launcher + chassis 的
 volatile uint32_t Gimbal_Ctrl_Tick_Count = 0U;
 volatile uint32_t Gimbal_Ctrl_Last_Tick = 0U;
+
+/**
+ * @brief 惯量前馈：由参考速度差分得到参考角加速度，输出 J*alpha/kt 电流
+ *
+ * 参考速度只取世界系指令角速度（摇杆斜坡 + 回车头斜坡，不含陀螺补偿），
+ * 由云台层通过 Set_Inertia_Ref_Omega 传进来。默认 gain=0 时返回 0。
+ * 世界系锁定时枪口世界系角加速度≈0，不该因底盘转动/陀螺补偿跳变注入脉冲。
+ */
+static float Gimbal_Inertia_FF_Step(float ref_omega, float &prev_omega, float &alpha_f,
+                                    uint8_t &valid, float inertia, float gain,
+                                    float max_current, float tau)
+{
+    if ((gain <= 0.0f) || (inertia <= 0.0f) || (GIMBAL_TEST_MOTOR_KT <= 1e-6f))
+    {
+        prev_omega = ref_omega;
+        alpha_f = 0.0f;
+        valid = 0U;
+        return (0.0f);
+    }
+    if (valid == 0U)
+    {
+        prev_omega = ref_omega;
+        alpha_f = 0.0f;
+        valid = 1U;
+        return (0.0f);
+    }
+    const float dt = 0.001f;
+    const float alpha_raw = (ref_omega - prev_omega) / dt;
+    prev_omega = ref_omega;
+    const float k = dt / (tau + dt);
+    alpha_f += (alpha_raw - alpha_f) * k;
+    float i_ff = gain * inertia * alpha_f / GIMBAL_TEST_MOTOR_KT;
+    if (i_ff > max_current) { i_ff = max_current; }
+    if (i_ff < -max_current) { i_ff = -max_current; }
+    return (i_ff);
+}
+
+/**
+ * @brief 二阶陷波器（RBJ notch biquad，Direct Form I，1 kHz）
+ *
+ * y[n] = b0*x[n] + b1*x[n-1] + b2*x[n-2] - a1*y[n-1] - a2*y[n-2]
+ * a1/a2 已按 a0 归一化（带符号，见调用处）。只用于 pitch 速度反馈模态抑制。
+ */
+static float Gimbal_Notch_Step(float x, float b0, float b1, float b2,
+                               float a1, float a2,
+                               float &x1, float &x2, float &y1, float &y2)
+{
+    const float y = b0 * x + b1 * x1 + b2 * x2 - a1 * y1 - a2 * y2;
+    x2 = x1;
+    x1 = x;
+    y2 = y1;
+    y1 = y;
+    return (y);
+}
+
+/**
+ * @brief 初始化 yaw 轴的惯量前馈（参数在 params.yaml）
+ */
+void Class_Gimbal_Yaw_Motor_DJI_GM6020::Init_Assist()
+{
+    Inertia_Ref_Omega = 0.0f;
+    Inertia_Ref_Omega_Prev = 0.0f;
+    Inertia_Alpha_Filtered = 0.0f;
+    Inertia_Valid = 0U;
+    Inertia_FF_Current = 0.0f;
+}
+
+/**
+ * @brief 初始化 pitch 轴的惯量前馈与速度反馈陷波器（参数在 params.yaml）
+ */
+void Class_Gimbal_Pitch_Motor_DJI_GM6020::Init_Assist()
+{
+    Inertia_Ref_Omega = 0.0f;
+    Inertia_Ref_Omega_Prev = 0.0f;
+    Inertia_Alpha_Filtered = 0.0f;
+    Inertia_Valid = 0U;
+    Inertia_FF_Current = 0.0f;
+
+    // v12b：pitch 速度反馈陷波器系数（参数 f0<=0 或 Q<=0 时直通）。
+    Speed_Notch_X1 = 0.0f;
+    Speed_Notch_X2 = 0.0f;
+    Speed_Notch_Y1 = 0.0f;
+    Speed_Notch_Y2 = 0.0f;
+    Speed_Feedback_Notched = 0.0f;
+    {
+        const float fs = 1000.0f;
+        const float f0 = GIMBAL_TEST_PITCH_SPEED_NOTCH_HZ;
+        const float q = GIMBAL_TEST_PITCH_SPEED_NOTCH_Q;
+        if ((f0 > 0.0f) && (f0 < (0.45f * fs)) && (q > 0.0f))
+        {
+            const float w0 = 6.2831853072f * f0 / fs;
+            const float cw = cosf(w0);
+            const float sw = sinf(w0);
+            const float alpha = sw / (2.0f * q);
+            const float a0 = 1.0f + alpha;
+            Speed_Notch_B0 = 1.0f / a0;
+            Speed_Notch_B1 = -2.0f * cw / a0;
+            Speed_Notch_B2 = 1.0f / a0;
+            Speed_Notch_A1 = -2.0f * cw / a0;
+            Speed_Notch_A2 = (1.0f - alpha) / a0;
+            Speed_Notch_Enable = 1U;
+        }
+        else
+        {
+            Speed_Notch_B0 = 1.0f;
+            Speed_Notch_B1 = 0.0f;
+            Speed_Notch_B2 = 0.0f;
+            Speed_Notch_A1 = 0.0f;
+            Speed_Notch_A2 = 0.0f;
+            Speed_Notch_Enable = 0U;
+        }
+    }
+}
 
 // ── 内环不再按 GIMBAL_MECHANISM_READY 分叉 ────────────────────────
 /**
@@ -468,6 +582,10 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         relay_ticks = 0U;
         relay_init = 0U;
         relay_latched = 0U;
+        // 惯量前馈：掉线时必须清状态，重新使能后从当前测量重新对齐。
+        Inertia_Valid = 0U;
+        Inertia_Alpha_Filtered = 0.0f;
+        Inertia_FF_Current = 0.0f;
         // 速度估计与两级控制低通的状态一并清除，重新在线后从当前编码器重新建立。
         Speed_Lsq = 0.0f;
         Speed_Fb_Control = 0.0f;
@@ -476,6 +594,18 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         Pos_Out_Filter1 = 0.0f;
         Pos_Out_Filter2 = 0.0f;
         Pos_Out_Filter_Valid = 0U;
+        // v12b：掉线前的交付失配/破断锁存一并清掉，重新上线第一拍按正常控制走。
+        Delivery_Mismatch_Ticks = 0U;
+        Delivery_Fast_Ticks = 0U;
+        Delivery_Failed = 0U;
+        Breakaway_Level = 0.0f;
+        Breakaway_Armed = 0U;
+        Breakaway_Arm_Ticks = 0U;
+        Breakaway_Inhibited = 0U;
+        Breakaway_Inhibit_Ticks = 0U;
+        Breakaway_Release_Ticks = 0U;
+        Breakaway_Rearm_Ticks = 0U;
+        Breakaway_State = 0U;
         Out = 0;
         Output();
         return;
@@ -824,6 +954,31 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
     // 速度环反馈：最小二乘滑窗估计 + 两级控制低通（见 yaw_speed_fb_lpf_tau / lpf2）。
     const float speed_feedback = Speed_Fb_Control2;
 
+    // 惯量前馈（gain=0 时关闭）：参考只取世界系指令角速度，
+    // 不含陀螺补偿：世界系保持时枪口世界系角加速度≈0，不应因
+    // 底盘转动/补偿跳变注入 ±0.3 A 脉冲（会激出 2 Hz 欠阻尼振荡）。
+    float assist_inertia_current = 0.0f;
+    {
+        const bool closed_loop =
+            (Motor_DJI_Control_Method == Motor_DJI_Control_Method_ANGLE) ||
+            (Motor_DJI_Control_Method == Motor_DJI_Control_Method_OMEGA);
+        if (closed_loop)
+        {
+            assist_inertia_current = Gimbal_Inertia_FF_Step(
+                Inertia_Ref_Omega, Inertia_Ref_Omega_Prev, Inertia_Alpha_Filtered,
+                Inertia_Valid, GIMBAL_TEST_YAW_INERTIA,
+                GIMBAL_TEST_YAW_INERTIA_FF_GAIN, GIMBAL_TEST_YAW_INERTIA_FF_MAX,
+                GIMBAL_TEST_INERTIA_FF_FILTER_TAU);
+            Inertia_FF_Current = assist_inertia_current;
+        }
+        else
+        {
+            Inertia_Valid = 0U;
+            Inertia_Alpha_Filtered = 0.0f;
+            Inertia_FF_Current = 0.0f;
+        }
+    }
+
     // 陀螺仪离线，则使用电机原本的编码器数据进行反馈
     switch (Motor_DJI_Control_Method)
     {
@@ -904,6 +1059,8 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
                 Demand_Omega, speed_feedback,
                 GIMBAL_TEST_YAW_ZERO_BRAKE_GAIN, GIMBAL_TEST_YAW_ZERO_BRAKE_CURRENT_MAX,
                 GIMBAL_TEST_ZERO_BRAKE_MAX_OMEGA);
+            // 惯量前馈（gain=0 时关闭）。
+            Target_Current += GIMBAL_TEST_YAW_CURRENT_SIGN * assist_inertia_current;
         }
 
         break;
@@ -944,7 +1101,11 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
                     float decay = 1.0f - GIMBAL_TEST_ANGLE_I_REST_DECAY * 0.001f;
                     if (decay < 0.0f) decay = 0.0f;
                     PID_Angle.Set_Integral_Error(PID_Angle.Get_Integral_Error() * decay);
-                    // 2026-12-27 v8 回滚：不同时泄放 PID_Omega 积分（第二版改动，需单独验证）。
+                    // 2026-12-27 第2轮：静止时一并泄放速度环积分。
+                    // 实机遥测：停稳后 yawSpeedCmd≈0、yawPosErr≈0.006 rad，但 yawCur 长期
+                    // 保持 +0.2~0.35 A（速度环积分记忆顶静摩擦），一拨就弹/自激。
+                    // 静止判据只覆盖“已到位且几乎不动”，运动/纠偏过程中不触发。
+                    PID_Omega.Set_Integral_Error(PID_Omega.Get_Integral_Error() * decay);
                 }
             }
             PID_Angle.TIM_Calculate_PeriodElapsedCallback();
@@ -1014,10 +1175,16 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
 
             Target_Current = PID_Omega.Get_Out();
             // 电流前馈拖曳摩擦工作点前馈 + PI 残差（重新标定）。
+            // 2026-12-27 v9：ANGLE 分支摩擦前馈改用前馈指令 ff_speed_target，
+            // 不再用含位置环输出的 speed_target —— 否则 softsign 零附近斜率
+            // 0.9 A/(rad/s) 会把位置误差直接变成电流（位置环额外前向增益），
+            // 把位置环穿越频率推到 2 Hz 且相位裕度转负，底盘扰动后 2 Hz 振荡。
             Speed_Feedforward_Current = Gimbal_Speed_Current_Feedforward(
-                speed_target, GIMBAL_TEST_YAW_SPEED_FF_BASE,
+                ff_speed_target, GIMBAL_TEST_YAW_SPEED_FF_BASE,
                 GIMBAL_TEST_YAW_SPEED_FF_SLOPE);
             Target_Current += Speed_Feedforward_Current;
+            // 惯量前馈（gain=0 时关闭）。
+            Target_Current += GIMBAL_TEST_YAW_CURRENT_SIGN * assist_inertia_current;
             // 位控模式不加零目标反向制动：回位靠位置环，阻尼靠速度环比例项。
             // 再叠一条速度反馈阻尼会抬高速度环增益，延迟反馈环就会自持振荡。
         }
@@ -1098,6 +1265,27 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         relay_ticks = 0U;
         relay_init = 0U;
         relay_latched = 0U;
+        // 惯量前馈：掉线时必须清状态，重新使能后从当前测量重新对齐。
+        Inertia_Valid = 0U;
+        Inertia_Alpha_Filtered = 0.0f;
+        Inertia_FF_Current = 0.0f;
+        // v12b：掉线前的交付失配/破断锁存与陷波器状态一并清掉。
+        Delivery_Mismatch_Ticks = 0U;
+        Delivery_Fast_Ticks = 0U;
+        Delivery_Failed = 0U;
+        Breakaway_Level = 0.0f;
+        Breakaway_Armed = 0U;
+        Breakaway_Arm_Ticks = 0U;
+        Breakaway_Inhibited = 0U;
+        Breakaway_Inhibit_Ticks = 0U;
+        Breakaway_Release_Ticks = 0U;
+        Breakaway_Rearm_Ticks = 0U;
+        Breakaway_State = 0U;
+        Speed_Notch_X1 = 0.0f;
+        Speed_Notch_X2 = 0.0f;
+        Speed_Notch_Y1 = 0.0f;
+        Speed_Notch_Y2 = 0.0f;
+        Speed_Feedback_Notched = 0.0f;
         Out = 0;
         Output();
         return;
@@ -1150,6 +1338,19 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
     Gimbal_Encoder_Omega_LSQ(Angle_Fb_Filtered_2nd, Speed_Lsq_Ring, Speed_Lsq_Head,
                              Speed_Lsq_Count, Speed_Lsq, Speed_Lsq_Valid,
                              (int32_t)GIMBAL_TEST_PITCH_SPEED_LSQ_WINDOW_TICKS);
+    // v12b：控制环用的速度反馈过一个 20.5 Hz 陷波器，只压结构模态；
+    // Speed_Lsq 原样保留给振荡检测 / 遥测。
+    if (Speed_Notch_Enable != 0U)
+    {
+        Speed_Feedback_Notched = Gimbal_Notch_Step(
+            Speed_Lsq, Speed_Notch_B0, Speed_Notch_B1, Speed_Notch_B2,
+            Speed_Notch_A1, Speed_Notch_A2,
+            Speed_Notch_X1, Speed_Notch_X2, Speed_Notch_Y1, Speed_Notch_Y2);
+    }
+    else
+    {
+        Speed_Feedback_Notched = Speed_Lsq;
+    }
     // 振荡检测：1 kHz 统计转子速度的完整半周期数与速度峰值。
     // 遥测 150 ms 采样对几十赫兹的振荡是严重混叠，所以在这里算成标量再上报。
     {
@@ -1454,7 +1655,38 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
 void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
 {
     // 速度环反馈用最小二乘滑窗估计：与 yaw 同款，量化噪声小一个量级。
-    const float speed_feedback = Speed_Lsq;
+    // v12b：控制环改用过了 20.5 Hz 陷波器的版本（Speed_Lsq 原始值仍给诊断）。
+    const float speed_feedback = Speed_Feedback_Notched;
+
+    // 惯量前馈（gain=0 时关闭）：2026-12-27 v11：ANGLE 模式的惯量参考改用云台层
+    // 单独传入的摇杆/回正指令角速度，不能用 Feedforward_Omega —— 后者还叠加了
+    // 限位回拉项（与位置误差成正比），在 30° 墙附近随 20 Hz 振荡来回
+    // 变号，被差分后变成 ±0.2 A 饱和方波，持续给极限环注能。
+    float assist_inertia_current = 0.0f;
+    {
+        const bool closed_loop =
+            (Motor_DJI_Control_Method == Motor_DJI_Control_Method_ANGLE) ||
+            (Motor_DJI_Control_Method == Motor_DJI_Control_Method_OMEGA);
+        if (closed_loop)
+        {
+            const float ref_omega =
+                (Motor_DJI_Control_Method == Motor_DJI_Control_Method_OMEGA)
+                    ? Target_Omega
+                    : Inertia_Ref_Omega;
+            assist_inertia_current = Gimbal_Inertia_FF_Step(
+                ref_omega, Inertia_Ref_Omega_Prev, Inertia_Alpha_Filtered,
+                Inertia_Valid, GIMBAL_TEST_PITCH_INERTIA,
+                GIMBAL_TEST_PITCH_INERTIA_FF_GAIN, GIMBAL_TEST_PITCH_INERTIA_FF_MAX,
+                GIMBAL_TEST_INERTIA_FF_FILTER_TAU);
+            Inertia_FF_Current = assist_inertia_current;
+        }
+        else
+        {
+            Inertia_Valid = 0U;
+            Inertia_Alpha_Filtered = 0.0f;
+            Inertia_FF_Current = 0.0f;
+        }
+    }
     // 位置环阻尼源：速度反馈。误差差分带基线再加低通后相位滞后太大，
     // 在振荡频段阻尼会变成负阻尼。
 
@@ -1531,6 +1763,8 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
                 Speed_Target, GIMBAL_TEST_PITCH_SPEED_FF_BASE,
                 GIMBAL_TEST_PITCH_SPEED_FF_SLOPE);
             Target_Current += Speed_Feedforward_Current;
+            // 惯量前馈（gain=0 时关闭）。
+            Target_Current += GIMBAL_TEST_PITCH_CURRENT_SIGN * assist_inertia_current;
             // 松杆后的收停交给位置环，这里不叠加速器。
         }
 
@@ -1627,9 +1861,7 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
                 const float i_out_now = PID_Omega.Get_Integral_Error() * k_i;
                 if ((k_i > 0.0f) && ((speed_target * i_out_now) < 0.0f))
                 {
-                    // 判据用总速度目标（位置环纠偏 + 摇杆前馈）：
-                    // 松杆回位/扰动恢复时前馈为 0，只有位置环纠偏给出反向速度目标，
-                    // 若只看前馈则反向积分永不泄放，尾部拖 11~29 mrad、恢复 1 s 以上。
+                    // 同 Yaw：判据用总速度目标（位置环纠偏 + 摇杆前馈）。
                     if (Math_Abs(speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
                     {
                         const float max_step =
@@ -1653,6 +1885,8 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
                 speed_target, GIMBAL_TEST_PITCH_SPEED_FF_BASE,
                 GIMBAL_TEST_PITCH_SPEED_FF_SLOPE);
             Target_Current += Speed_Feedforward_Current;
+            // 惯量前馈（gain=0 时关闭）。
+            Target_Current += GIMBAL_TEST_PITCH_CURRENT_SIGN * assist_inertia_current;
             // 松杆后的收停交给位置环：目标角冻结，位置误差换算成纠偏速度。
         }
 

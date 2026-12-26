@@ -97,6 +97,8 @@ public:
     // 反向补偿开关。
     inline void Set_Enabled(uint8_t __Enable);
     inline uint8_t Get_Enabled();
+    // 清零世界系角度误差积分（yaw 电机掉线恢复重同步时调用，v12b）。
+    void Reset_Angle_Error();
 
 protected:
 

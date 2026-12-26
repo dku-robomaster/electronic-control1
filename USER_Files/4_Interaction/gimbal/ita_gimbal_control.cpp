@@ -193,10 +193,28 @@ void Class_Robot::Gimbal_Control()
     // 速率前馈最多再顶这么久，超时就交给位置环。
     static uint16_t s_pitch_home_ff_ticks = 0U;
 
+    // 整机：A 键在 yaw 速控和位控之间切换（声明提前到早退分支之前，
+    // 便于 yaw 掉线重同步时统一复位状态）。
+    static bool mode_switch_previous = false;
+    static bool mode_switch_release_seen = false;
+
+    // 视觉 / 手动路径的持久状态：声明提前到早退分支之前，供 yaw 掉线重同步重置。
+    static bool  s_had_target = false;
+    static float s_target_yaw_angle = 0.0f;
+    static float s_target_pitch_angle = 0.0f;
+    static bool  s_was_vision_mode = false;
+    static bool  s_yaw_stick_raw_prev = false;
+    static bool  s_yaw_release_valid = false;
+    static float s_yaw_release_target = 0.0f;
+    static bool  s_yaw_stick_moving = false;
+    static bool  s_yaw_braking = false;
+    static uint16_t s_yaw_brake_ticks = 0U;
+
     // 开机时序：BMI088 零偏标定要求底盘静止，而云台回正只依赖编码器基准，
     // 会在标定窗口内就开始转，反作用力矩/振动会把 IMU 静止窗口抖废，导致
     // AHRS 长期 DISABLE（反向补偿=0）。这里先等 IMU 标定完成再放行上电回正；
     // 最多等 2 s，IMU 真坏时也不能把回正永远堵住。
+#if !LAUNCHER_BENCH
     static uint32_t s_gimbal_boot_tick = 0U;
     static bool s_gimbal_boot_tick_valid = false;
     if (!s_gimbal_boot_tick_valid)
@@ -207,6 +225,9 @@ void Class_Robot::Gimbal_Control()
     const bool imu_boot_ok =
         (BMI088_Chassis.Get_Status() == AHRS_BMI088_Status_ENABLE) ||
         ((HAL_GetTick() - s_gimbal_boot_tick) >= 2000U);
+#else
+    const bool imu_boot_ok = true;
+#endif
 
     // pitch 水平零位没校准前，俯仰角没有物理意义：
     // 持久目标角不初始化、归位斜坡不启动、目标角锁在当前角。
@@ -238,6 +259,45 @@ void Class_Robot::Gimbal_Control()
         s_yaw_home_ramp = true;
     }
 
+    // ── v12b: yaw 电机掉线恢复时的重新同步 ───────────────────────
+    // v12a 实测（t≈106 s 小陀螺）：yaw GM6020 的反馈帧 0x209 中断 0.46 s 后恢复。
+    // 掉线期间电机层输出归零、底盘带着云台转，而云台层持久目标角/世界系误差积分
+    // 仍按旧状态累积；恢复瞬间位置环把掉线期间攒出的 1.4 rad 差值当成真实误差
+    // 满电流猛拉。这里只在“曾经在线 → 掉线 → 重新在线”的边沿做一次重同步：
+    // 目标角对齐当前实际角、清掉掉线期间的刹停/锁定/积分状态。
+    {
+        static bool s_yaw_ever_online = false;
+        static bool s_yaw_offline = false;
+        if (yaw_ok)
+        {
+            s_yaw_ever_online = true;
+            if (s_yaw_offline)
+            {
+                s_yaw_offline = false;
+                s_yaw_target_abs = Gimbal.Get_Now_Yaw_Angle();
+                s_yaw_target_abs_init = true;
+                s_target_yaw_angle = s_yaw_target_abs;
+                s_yaw_home_ramp = false;
+                s_yaw_home_goal = s_yaw_target_abs;
+                s_yaw_home_ff_rate = 0.0f;
+                s_yaw_stick_moving = false;
+                s_yaw_braking = false;
+                s_yaw_brake_ticks = 0U;
+                s_yaw_release_valid = false;
+                s_yaw_stick_raw_prev = false;
+                ramped_yaw_omega = 0.0f;
+                Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+                Gimbal.Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
+                Gimbal.Motor_Yaw.PID_Current.Set_Integral_Error(0.0f);
+                Posture.Reset_Angle_Error();
+            }
+        }
+        else if (s_yaw_ever_online)
+        {
+            s_yaw_offline = true;
+        }
+    }
+
     // 两台都掉线才是整机失能。掉一台时，那一台由电机层自己停住
     // （不下发电流），另一台照常工作 —— 比赛时一台掉线不能连坐另一台。
     if (!yaw_ok && !pitch_ok)
@@ -251,6 +311,7 @@ void Class_Robot::Gimbal_Control()
         Gimbal_Debug_Control_Type = 0U;
         Gimbal.Set_Gimbal_Control_Type(Gimbal_Control_Type_DISABLE);
         Gimbal.Set_Target_Yaw_Omega(0.0f);
+        Gimbal.Set_Target_Yaw_Inertia_Ref_Omega(0.0f);
         Gimbal.Set_Target_Pitch_Omega(0.0f);
         Gimbal.Motor_Yaw.Set_Target_Current(0.0f);
         Gimbal.Motor_Pitch.Set_Target_Current(0.0f);
@@ -367,6 +428,7 @@ void Class_Robot::Gimbal_Control()
         Gimbal.Motor_Pitch.PID_Angle.Set_K_P(
             s_pitch_home_ramp ? GIMBAL_TEST_PITCH_HOME_ANGLE_KP : GIMBAL_TEST_PITCH_ANGLE_KP);
         Gimbal.Set_Target_Yaw_Omega(0.0f);
+        Gimbal.Set_Target_Yaw_Inertia_Ref_Omega(0.0f);
         Gimbal.Set_Target_Pitch_Omega(0.0f);
         Gimbal.Set_Target_Yaw_Angle(s_yaw_target_abs);
         Gimbal.Set_Target_Pitch_Angle(s_pitch_target_abs);
@@ -445,9 +507,7 @@ void Class_Robot::Gimbal_Control()
         s_yaw_target_abs_init = true;
     }
 
-    // 整机：A 键在 yaw 速控和位控之间切换
-    static bool mode_switch_previous = false;
-    static bool mode_switch_release_seen = false;
+    // 整机：A 键在 yaw 速控和位控之间切换（mode_switch_* 已在函数开头声明）
 
     // B 键 = pitch 一键回水平 + 底盘就近转去对准云台（云台相对地面不动）
 
@@ -496,16 +556,11 @@ void Class_Robot::Gimbal_Control()
     mode_switch_previous = mode_key_now;
 
     // 视觉目标出现的那一拍自动切到位控；A 键始终可用，不被强制。
-    static bool s_had_target = false;
     if (has_target && (!s_had_target))
     {
         Gimbal_Yaw_Speed_Mode = 0U;
     }
     s_had_target = has_target;
-
-    static float s_target_yaw_angle = 0.0f;
-    static float s_target_pitch_angle = 0.0f;
-    static bool s_was_vision_mode = false;
 
     // 视觉给的是度，转弧度
     constexpr float kDegToRad = 0.017453292519943295f;
@@ -698,9 +753,6 @@ void Class_Robot::Gimbal_Control()
     // 期间小陀螺在转，相对角会被底盘自转带走，用反向补偿量积回来，
     // 锁住的仍是松手那一刻的世界系朝向。
     const float yaw_speed_now = Gimbal.Motor_Yaw.Get_Speed_Feedback();
-    static bool  s_yaw_stick_raw_prev = false;
-    static bool  s_yaw_release_valid = false;
-    static float s_yaw_release_target = 0.0f;
     const bool yaw_stick_raw_active = (right_x != 0.0f);
     if (has_target || s_yaw_home_ramp)
     {
@@ -725,9 +777,6 @@ void Class_Robot::Gimbal_Control()
     // 位置环去拽一个还在飞的转子 —— 转子冲过锁存点再被拉回来，表现就是
     // 松手后晃一下。所以先留在速度环里刹停，停稳了再锁角。
     // 视觉驱动时目标角来自视觉，不走这套（视觉目标才是真值）。
-    static bool  s_yaw_stick_moving = false;
-    static bool  s_yaw_braking = false;
-    static uint16_t s_yaw_brake_ticks = 0U;
     const bool stick_released = (s_yaw_stick_moving && (!stick_active));
     s_yaw_stick_moving = stick_active;
 
@@ -794,6 +843,9 @@ void Class_Robot::Gimbal_Control()
 
     // 两条位控路径的共同速度前馈（回车头斜坡的速率也算进去）。
     Gimbal.Set_Target_Yaw_Omega(yaw_total_omega + yaw_home_ff);
+    // 惯量前馈参考只取世界系指令角速度（摇杆斜坡 + 回车头斜坡，不含陀螺补偿）：
+    // 世界系锁定时枪口世界系角加速度≈0，底盘转动/陀螺补偿不应被当成加速指令。
+    Gimbal.Set_Target_Yaw_Inertia_Ref_Omega(ramped_yaw_omega + yaw_home_ff);
     Gimbal.Set_Target_Pitch_Omega(ramped_pitch_omega);
 
     if (yaw_speed_active)

@@ -32,12 +32,12 @@ namespace Params
     constexpr float chassis_wheel_pid_d_t[4] = {0.002f, 0.002f, 0.002f, 0.002f};  // 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_dead_zone[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
     constexpr bool chassis_wheel_pid_anti_windup[4] = {true, true, true, true};  // 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
-    constexpr float chassis_yaw_angle_kp = 1.5f;  // 偏航控制: 有旋转指令时只输出手柄要求的角速度, 不累加航向目标;
-    constexpr float chassis_yaw_angle_ki = 0.15f;  // 积分增益, (rad/s)/(rad·s) = 1/s²
+    constexpr float chassis_yaw_angle_kp = 4.0f;  // 偏航控制: 有旋转指令时只输出手柄要求的角速度, 不累加航向目标;
+    constexpr float chassis_yaw_angle_ki = 0.4f;  // 积分增益, (rad/s)/(rad·s) = 1/s²
     constexpr float chassis_yaw_angle_kd = 0.0f;  // 微分增益, s; 陀螺融合角有噪声, 先不用
     constexpr float chassis_yaw_angle_feedforward = 0.0f;  // 前馈增益, 先不用（期望角速度已直接作为前馈）
-    constexpr float chassis_yaw_angle_i_out_max = 0.2f;  // 直行保持时积分项输出的最大纠偏角速度, rad/s
-    constexpr float chassis_yaw_angle_out_max = 0.8f;  // 直行保持时角度环总速度修正上限, rad/s
+    constexpr float chassis_yaw_angle_i_out_max = 0.35f;  // 直行保持时积分项输出的最大纠偏角速度, rad/s
+    constexpr float chassis_yaw_angle_out_max = 1.6f;  // 直行保持时角度环总速度修正上限, rad/s
     constexpr float chassis_yaw_angle_d_t = 0.002f;  // 角度环计算周期, s
     constexpr bool chassis_yaw_angle_anti_windup = true;  // 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
     constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);  // 轮向电机减速比
@@ -52,13 +52,17 @@ namespace Params
     constexpr float chassis_gravity_comp_deadband = 0.015f;  // 坡度死区, 无量纲（水平面附近 sinθ 很小时不补, 防 pitch/roll 零偏造成平路自走）
     constexpr float chassis_wheel_position_angle[4] = {((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f), (kPi / 4.0f)};  // 四轮位置角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
-    constexpr float chassis_stop_omega_deadband = 6.0f;  // 四轮都低于它就判定车没动, rad/s
+    constexpr float chassis_stop_omega_deadband = 0.3f;  // 四轮都低于它就判定车没动, rad/s（正解速度强制为 0）
     constexpr float chassis_stop_brake_gain = 0.4f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
     constexpr float chassis_stop_brake_current_max = 1.5f;  // 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面的 4.0 A）
     constexpr float chassis_stop_brake_omega_deadband = 0.8f;  // 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
     constexpr float chassis_stop_brake_translation_gain = 1.2f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
     constexpr float chassis_stop_brake_translation_current_max = 4.0f;  // 纯平移刹停电流上限, A
-    constexpr float chassis_ramp_step_lin_accel = 0.04f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.04/0.002=20 m/s²。
+    constexpr float chassis_ramp_step_lin_accel = 0.025f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.025/0.002=12.5 m/s²。
+    constexpr float chassis_velocity_trim_kp = 0.4f;  // ── 平移速度闭环修正（trim） ──
+    constexpr float chassis_velocity_trim_ki = 1.5f;  // 速度环积分增益, 1/s（每秒把单位速度误差补成多少 m/s 的修正）
+    constexpr float chassis_velocity_trim_max = 0.25f;  // 速度修正幅值上限, m/s
+    constexpr float chassis_velocity_trim_i_max = 0.15f;  // 速度修正积分项上限, m/s
     constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
     constexpr float chassis_ramp_step_ang_accel = 0.06f;  // 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。
     constexpr float chassis_ramp_step_ang_decel = 0.12f;  // 旋转目标斜坡减速步长: 每2ms角速度最多减少量, rad/s; 0.12/0.002=60 rad/s²。
@@ -84,11 +88,13 @@ namespace Params
     constexpr float gimbal_speed_fb_filter_tau = 0.008f;  // 慢速估计低通时间常数, s（两轴共用，只给破断/堵转判据用）
     constexpr int gimbal_speed_fb_fast_window_ticks = 3;  // 快速速度估计窗口拍数, 1 ms 一拍（两轴共用）
     constexpr float gimbal_speed_fb_fast_filter_tau = 0.003f;  // 快速速度估计低通时间常数, s（两轴共用）
-    constexpr int gimbal_yaw_speed_lsq_window_ticks = 16;  // yaw 最小二乘滑窗速度估计的窗口拍数, 1 ms 一拍。
-    constexpr float gimbal_yaw_speed_fb_lpf_tau = 0.02f;  // yaw 速度反馈（LSQ 之后）的一阶低通时间常数, s（第一级）；两级串联，见下。
-    constexpr float gimbal_yaw_speed_fb_lpf2_tau = 0.02f;  // yaw 速度反馈第二级一阶低通时间常数, s（0 = 不启用第二级）。
-    constexpr float gimbal_yaw_angle_out_lpf_tau = 0.016f;  // yaw 位置环输出（纠偏速度）两级串联一阶低通时间常数, s（0 = 不启用）。
+    constexpr int gimbal_yaw_speed_lsq_window_ticks = 8;  // yaw 最小二乘滑窗速度估计的窗口拍数, 1 ms 一拍。
+    constexpr float gimbal_yaw_speed_fb_lpf_tau = 0.012f;  // yaw 速度反馈（LSQ 之后）的一阶低通时间常数, s（第一级）；两级串联，见下。
+    constexpr float gimbal_yaw_speed_fb_lpf2_tau = 0.0f;  // yaw 速度反馈第二级一阶低通时间常数, s（0 = 不启用第二级）。
+    constexpr float gimbal_yaw_angle_out_lpf_tau = 0.0f;  // yaw 位置环输出（纠偏速度）两级串联一阶低通时间常数, s（0 = 不启用）。
     constexpr int gimbal_pitch_speed_lsq_window_ticks = 24;  // pitch 速度估计的最小二乘滑窗拍数
+    constexpr float gimbal_pitch_speed_notch_hz = 20.5f;  // pitch 速度反馈陷波中心频率, Hz（0 = 关闭）。
+    constexpr float gimbal_pitch_speed_notch_q = 1.5f;  // pitch 速度反馈陷波器品质因数（越大越窄）。
     constexpr float gimbal_pitch_angle_fb_filter_tau = 0.015f;  // pitch 角度测量的带限时间常数, s
     constexpr float gimbal_pitch_min_angle = -1.317f;  // pitch 机械保护下限, rad（相对底盘水平, 水平=0, 抬头为正；约低头75.5°）
     constexpr float gimbal_pitch_max_angle = 0.853f;  // pitch 机械保护上限, rad（相对底盘水平, 抬头为正；约抬头48.9°）
@@ -110,16 +116,16 @@ namespace Params
     constexpr float gimbal_pitch_home_fast_band = 0.6f;  // 回正分级切换的角距离, rad
     constexpr float gimbal_pitch_home_recover_rate = 1.5f;  // 远距离回正的速度, rad/s
     constexpr int gimbal_pitch_home_cooldown_ticks = 300;  // 回正结束后的冷却拍数, 1 ms 一拍
-    constexpr float gimbal_pitch_wall_recover_gain = 8.0f;  // 越界回拉的比例增益, rad/s per rad
-    constexpr float gimbal_pitch_wall_recover_max = 2.0f;  // 越界回拉的速度上限, rad/s
-    constexpr float gimbal_yaw_angle_kp = 4.0f;  // 2026-12-25 第四轮：位置环增益按轴拆开。pitch 的激进增益（18/0.70/LSQ12/tau8）
+    constexpr float gimbal_pitch_wall_recover_gain = 3.0f;  // 越界回拉的比例增益, rad/s per rad
+    constexpr float gimbal_pitch_wall_recover_max = 1.0f;  // 越界回拉的速度上限, rad/s
+    constexpr float gimbal_yaw_angle_kp = 12.0f;  // 2026-12-25 第四轮：位置环增益按轴拆开。pitch 的激进增益（18/0.70/LSQ12/tau8）
     constexpr float gimbal_pitch_angle_kp = 11.0f;  // pitch 位置环比例增益, rad/s per rad
     constexpr float gimbal_angle_i_out_max = 0.8f;  // 角度环积分输出限幅, rad/s（两轴共用）
-    constexpr float gimbal_yaw_angle_ki = 1.2f;  // yaw 位置环积分增益, rad/s per rad
+    constexpr float gimbal_yaw_angle_ki = 2.5f;  // yaw 位置环积分增益, rad/s per rad
     constexpr float gimbal_pitch_angle_ki = 1.5f;  // pitch 位置环积分增益, rad/s per rad（保持 1.5）
     constexpr float gimbal_yaw_angle_i_separate = 0.0f;  // yaw 位置环积分分离阈值, rad（0 = 关闭）
     constexpr float gimbal_pitch_angle_i_separate = 0.02f;  // pitch 位置环积分分离阈值, rad（0 = 关闭；|误差| >= 它时清掉积分且不积累，误差回带内再恢复）
-    constexpr float gimbal_angle_i_rest_deadband = 0.006f;  // 位置环静止积分泄放门限, rad（两轴共用）：|误差| < 它且 |速度反馈| < angle_i_rest_speed 时，
+    constexpr float gimbal_angle_i_rest_deadband = 0.014f;  // 位置环静止积分泄放门限, rad（两轴共用）：|误差| < 它且 |速度反馈| < angle_i_rest_speed 时，
     constexpr float gimbal_angle_i_rest_speed = 0.06f;  // 静止积分泄放的速度反馈门限, rad/s（两轴共用）
     constexpr float gimbal_angle_i_rest_decay = 3.0f;  // 静止积分泄放速率, 1/s（指数衰减时间常数 = 1/它）
     constexpr float gimbal_angle_ki_boost = 1.5f;  // 归位整定用的角度环积分增益, rad/s per rad（pitch 归位用）
@@ -129,7 +135,7 @@ namespace Params
     constexpr float gimbal_pitch_angle_damp_max = 1.0f;  // 位置环阻尼项限幅, rad/s
     constexpr float gimbal_angle_damp_tau = 0.02f;  // 阻尼增量的低通时间常数, s
     constexpr float gimbal_pitch_speed_kp = 0.3f;  // pitch 速度环比例增益, A/(rad/s)
-    constexpr float gimbal_yaw_speed_kp = 0.15f;  // yaw 速度环比例增益, A/(rad/s)
+    constexpr float gimbal_yaw_speed_kp = 0.45f;  // yaw 速度环比例增益, A/(rad/s)
     constexpr float gimbal_speed_ki = 0.1f;  // 速度环积分增益, A/(rad/s)（两轴共用）
     constexpr float gimbal_speed_i_out_max = 0.35f;  // 速度环积分限幅, A（两轴共用）
     constexpr float gimbal_speed_i_separate = 0.0f;  // 速度环积分分离阈值, rad/s（两轴共用，0 = 关闭）
@@ -138,20 +144,28 @@ namespace Params
     constexpr float gimbal_yaw_speed_pid_out_max = 2.0f;  // yaw 速度环 PID 输出限幅, A
     constexpr float gimbal_pitch_speed_pid_out_max = 1.3f;  // pitch 速度环 PID 输出限幅, A
     constexpr float gimbal_pitch_speed_correction_max = 2.0f;  // pitch 速度环总电流权限, A
-    constexpr float gimbal_pitch_gravity_ff = 0.265f;  // pitch 重力补偿电流, A
+    constexpr float gimbal_pitch_gravity_ff = 0.025f;  // pitch 重力补偿电流, A
     constexpr float gimbal_pitch_gravity_ff_max = 0.6f;  // pitch 重力补偿电流上限, A
-    constexpr float gimbal_pitch_gravity_ff_sign = -1.0f;  // pitch 重力补偿符号, +1 / -1
-    constexpr float gimbal_pitch_gravity_ff_angle_offset = 2.0671f;  // pitch 重力模型 sin(俯仰角+偏置) 的相位偏置, rad（已按水平0坐标折算）
+    constexpr float gimbal_pitch_gravity_ff_sign = 1.0f;  // pitch 重力补偿符号, +1 / -1
+    constexpr float gimbal_pitch_gravity_ff_angle_offset = 1.5707963f;  // pitch 重力模型 sin(俯仰角+偏置) 的相位偏置, rad（已按水平0坐标折算）
     constexpr float gimbal_yaw_speed_ff_base = 0.27f;  // yaw 前馈底值, A
     constexpr float gimbal_yaw_speed_ff_slope = 0.015f;  // yaw 前馈斜率, A/(rad/s)
     constexpr float gimbal_pitch_speed_ff_base = 0.1f;  // pitch 前馈底值, A
     constexpr float gimbal_pitch_speed_ff_slope = 0.06f;  // pitch 前馈斜率, A/(rad/s)
     constexpr float gimbal_speed_ff_smooth_omega = 0.3f;  // 前馈 tanh 平滑的拐点, rad/s（两轴共用）
-    constexpr float gimbal_yaw_heading_raw = 4.9562919f;  // 车头基准：枪口指向车头时的单圈绝对角, rad（0 = 未标定）
+    constexpr float gimbal_motor_kt = 0.741f;  // GM6020 力矩常数 kt, N·m/A（手册标称；惯量前馈电流换算用）
+    constexpr float gimbal_yaw_inertia = 0.039f;  // yaw 轴总转动惯量, kg·m^2（参考模型假设值，尚未带载台架辨识）
+    constexpr float gimbal_pitch_inertia = 0.025f;  // pitch 轴总转动惯量, kg·m^2（同样是假设值，须带载辨识后写回）
+    constexpr float gimbal_yaw_inertia_ff_gain = 1.0f;  // yaw 参考角加速度前馈增益（0 = 关；1 = 全量 J*alpha_ref/kt）
+    constexpr float gimbal_pitch_inertia_ff_gain = 1.0f;  // pitch 参考角加速度前馈增益（0 = 关）
+    constexpr float gimbal_yaw_inertia_ff_max = 0.3f;  // yaw 惯量前馈电流限幅, A
+    constexpr float gimbal_pitch_inertia_ff_max = 0.2f;  // pitch 惯量前馈电流限幅, A
+    constexpr float gimbal_inertia_ff_filter_tau = 0.02f;  // 参考角加速度低通时间常数, s
+    constexpr float gimbal_yaw_heading_raw = 3.3988478f;  // 车头基准：枪口指向车头时的单圈绝对角, rad（0 = 未标定）
     constexpr float gimbal_yaw_home_band = 0.02f;  // 回车头的到位死区, rad
     constexpr float gimbal_yaw_home_slow_band = 0.2f;  // 回车头斜坡的近目标减速带, rad
     constexpr float gimbal_yaw_home_ramp_rate = 1.5f;  // 上电回车头的斜坡速率, rad/s
-    constexpr float gimbal_chassis_align_kp = 3.0f;  // B 键底盘对准云台的比例增益, rad/s per rad
+    constexpr float gimbal_chassis_align_kp = 10.0f;  // B 键底盘对准云台的比例增益, rad/s per rad
     constexpr float gimbal_chassis_align_band = 0.02f;  // B 键底盘对准云台的到位死区, rad
     constexpr float gimbal_chassis_align_decel = 5.0f;  // B 键底盘对准云台的减速角加速度, rad/s^2
     constexpr float gimbal_yaw_zero_brake_gain = 0.4f;  // yaw 零目标反向制动增益, A/(rad/s)（松杆滑行时补阻尼力矩）
@@ -280,9 +294,9 @@ namespace Params
     constexpr float booster_heat_limit_resume_threshold = 50.0f;  // 停火后的恢复线（迟滞）, 热量单位
 
     // ── interaction ──
-    constexpr float interaction_chassis_velocity_max_normal = 3.2f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
+    constexpr float interaction_chassis_velocity_max_normal = 2.0f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
     constexpr float interaction_chassis_velocity_max_boost = 4.4f;  // 超级电容加速模式最大平移速度, m/s
-    constexpr float interaction_chassis_omega_max_normal = (4.0f * kPi);  // 旋转按钮按下时的目标角速度幅值, rad/s。4π≈12.566, 5π≈15.708。
+    constexpr float interaction_chassis_omega_max_normal = 6.0f;  // 旋转按钮按下时的目标角速度幅值, rad/s。4π≈12.566, 5π≈15.708。
     constexpr float interaction_chassis_omega_max_boost = (5.0f * kPi);  // 超级电容加速模式最大自转角速度, rad/s
     constexpr float interaction_dr16_rocker_offset = 1024.0f;  // 手柄摇杆中点原始值
     constexpr float interaction_dr16_rocker_num = 660.0f;  // 手柄摇杆半行程刻度

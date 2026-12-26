@@ -62,6 +62,14 @@ void Class_Posture::Update_Heading_Sample(float __Yaw_Angle_Now,
 }
 
 /**
+ * @brief 清零世界系角度误差积分（v12b：yaw 电机掉线恢复后重同步用）
+ */
+void Class_Posture::Reset_Angle_Error()
+{
+    Angle_Error_Int = 0.0f;
+}
+
+/**
  * @brief 每拍更新反向补偿
  *
  * 补偿方向与底盘自转相反：底盘顺时针自转时给 yaw 一个逆时针的角速度增量，

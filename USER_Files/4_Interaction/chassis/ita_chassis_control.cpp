@@ -147,7 +147,10 @@ void Class_Robot::Chassis_Control()
                     // 继续对准只会原地空转，立即取消。
                     (Gimbal_Gyro_Compensation_Armed != 1U) ||
                     (dr16_left_x != 0.0f) || (dr16_left_y != 0.0f) ||
-                    (Math_Abs(heading) <= GIMBAL_TEST_CHASSIS_ALIGN_BAND) ||
+                    // 到位后还要等车体真正停稳再退出，否则低速越过死区时
+                    // 直接撤销指令会靠惯性滑出一段残余角。
+                    ((Math_Abs(heading) <= GIMBAL_TEST_CHASSIS_ALIGN_BAND) &&
+                     (Math_Abs(Chassis.Get_Now_AHRS_Omega()) < 0.25f)) ||
                     (++s_align_ticks > 5000U);
                 if (align_cancel)
                 {
@@ -181,9 +184,11 @@ void Class_Robot::Chassis_Control()
         stick_x /= stick_norm;
         stick_y /= stick_norm;
     }
-    // 操作系目标: X前、Y右。左摇杆 Y前推经 Get_Left_Y 取反后为正，所以取负成前行；
-    // X 右推为正，不再取负。底盘末端再按实测轴向换算。
-    const float target_vx_g = -stick_y * tmp_chassis_velocity_max;
+    // 操作系目标: X前、Y右。左摇杆前推时 Get_Left_Y 为正，直接作为前行分量；
+    // X 右推为正，不再取负。底盘末端再按实测轴向换算（见下面 Set_Target_*）。
+    // 2026-12-27 v11：此前这里误写成 -stick_y，导致枪口系前后整体反向
+    // （前推后退、后推前进），左右轴不受影响；只改这一轴的符号。
+    const float target_vx_g = stick_y * tmp_chassis_velocity_max;
     const float target_vy_g = stick_x * tmp_chassis_velocity_max;
 
     // ② 操纵向 -> 底盘系原始目标, 并补偿参考方向相对车头的采样延迟。
@@ -227,10 +232,11 @@ void Class_Robot::Chassis_Control()
 
     // ③ 写给底盘的是未经斜坡的原始目标; 下面由 Chassis 自己的斜坡产生 Smooth 值。
     //    tmp_chassis_velocity_x / tmp_chassis_velocity_y 是操作系两轴旋转到底盘后的分量。
-    //    实车标定：底盘 +X 实际向左、+Y 实际向后；前行已由 Y=tmp_x 验证正确，
-    //    右推得到 tmp_y>0，取负给 +X 才向左的反方向，即向右。
+    //    实车标定（2026-12-27 实测）：底盘四轮正转推力方向与 Wheel_Azimuth 整体反 180°，
+    //    即 +Y 指令物理后退、+X 指令物理向右、+Ω 指令物理顺时针。
+    //    两条平移轴在这里统一取反；操作系前向的符号已在上面的 target_vx_g 修正。
     Chassis.Set_Target_Velocity_X(-tmp_chassis_velocity_y);
-    Chassis.Set_Target_Velocity_Y(tmp_chassis_velocity_x);
+    Chassis.Set_Target_Velocity_Y(-tmp_chassis_velocity_x);
     Chassis.Set_Target_Omega(tmp_expect_direction_omega);
     }
 }

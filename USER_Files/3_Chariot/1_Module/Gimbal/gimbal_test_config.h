@@ -140,6 +140,10 @@
 #define GIMBAL_TEST_PITCH_ANGLE_FB_FILTER_TAU (Params::gimbal_pitch_angle_fb_filter_tau)
 // pitch 速度估计的最小二乘滑窗拍数（pitch 自己一档）。
 #define GIMBAL_TEST_PITCH_SPEED_LSQ_WINDOW_TICKS (Params::gimbal_pitch_speed_lsq_window_ticks)
+// pitch 速度反馈陷波中心频率, Hz（0 = 关闭，v12b 抑制 20.5 Hz 结构模态）。
+#define GIMBAL_TEST_PITCH_SPEED_NOTCH_HZ (Params::gimbal_pitch_speed_notch_hz)
+// pitch 速度反馈陷波器品质因数。
+#define GIMBAL_TEST_PITCH_SPEED_NOTCH_Q (Params::gimbal_pitch_speed_notch_q)
 // 零目标反向制动的最高介入速度, rad/s：超过它就不再介入。
 #define GIMBAL_TEST_ZERO_BRAKE_MAX_OMEGA (Params::gimbal_zero_brake_max_omega)
 
@@ -180,7 +184,7 @@
 // pitch 水平零位：枪管相对底盘水平时，pitch 电机单圈绝对编码器的读数, rad。
 #define GIMBAL_TEST_PITCH_ABS_HOME_RAW (Params::gimbal_pitch_abs_home_raw)
 
-// 角度环（位置环）增益, rad/s per rad（yaw/pitch 拆开，不能共用）。
+// 角度环（位置环）增益, rad/s per rad（2026-12-25 第四轮：yaw/pitch 拆开，不能再共用）。
 // pitch 激进增益会撞 39 Hz 结构模态自激，yaw 没有该问题，必须独立整定。
 #define GIMBAL_TEST_YAW_ANGLE_KP (Params::gimbal_yaw_angle_kp)
 #define GIMBAL_TEST_PITCH_ANGLE_KP (Params::gimbal_pitch_angle_kp)
@@ -297,5 +301,23 @@ static_assert((int)(GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA * 0.010f /
 #define GIMBAL_TEST_SPEED_I_REVERSE_DECAY_RATE (Params::gimbal_speed_i_reverse_decay_rate)  // A/s
 // 速度环积分反向泄放的起效阈值, rad/s。
 #define GIMBAL_TEST_SPEED_I_REVERSE_FREEZE (Params::gimbal_speed_i_reverse_freeze)  // rad/s
+
+/**
+ * 惯量前馈：参考角加速度前馈（J*alpha_ref/kt），只依赖参考量、不改闭环稳定性。
+ * 参数在 params.yaml；把 *_inertia_ff_gain 改为 0 即关闭。
+ */
+// GM6020 力矩常数, N·m/A
+#define GIMBAL_TEST_MOTOR_KT (Params::gimbal_motor_kt)
+// yaw / pitch 转动惯量, kg·m^2（参考值，未带载辨识）
+#define GIMBAL_TEST_YAW_INERTIA (Params::gimbal_yaw_inertia)
+#define GIMBAL_TEST_PITCH_INERTIA (Params::gimbal_pitch_inertia)
+// 参考角加速度前馈增益（0 = 关）
+#define GIMBAL_TEST_YAW_INERTIA_FF_GAIN (Params::gimbal_yaw_inertia_ff_gain)
+#define GIMBAL_TEST_PITCH_INERTIA_FF_GAIN (Params::gimbal_pitch_inertia_ff_gain)
+// 惯量前馈电流限幅, A
+#define GIMBAL_TEST_YAW_INERTIA_FF_MAX (Params::gimbal_yaw_inertia_ff_max)
+#define GIMBAL_TEST_PITCH_INERTIA_FF_MAX (Params::gimbal_pitch_inertia_ff_max)
+// 参考角加速度低通时间常数, s
+#define GIMBAL_TEST_INERTIA_FF_FILTER_TAU (Params::gimbal_inertia_ff_filter_tau)
 
 #endif

@@ -39,6 +39,7 @@ void Class_Gimbal::Init()
     // PID初始化
     // yaw 位置环：P + 带积分分离的小积分（消除松杆锁角在持续外力/线缆扭矩下的静差；
     // 积分分离 + 条件抗饱和保证松手/受碰大误差和归位斜坡时不攒饱和积分）。
+    // yaw 没有重力，积分分离阈值与 pitch 共用同一个参数。
     Motor_Yaw.PID_Angle.Init(GIMBAL_TEST_YAW_ANGLE_KP, GIMBAL_TEST_YAW_ANGLE_KI, 0.0f, 0.0f,
                               GIMBAL_TEST_ANGLE_I_OUT_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX, 0.001f,
                               0.0f, 0.0f, 0.0f, GIMBAL_TEST_YAW_ANGLE_I_SEPARATE);
@@ -70,6 +71,11 @@ void Class_Gimbal::Init()
     // GM6020 physical ID 6: feedback 0x20A, 2023 current command group 0x2FE bytes 2-3.
     // 2026-12-23 CAN1/CAN2 互换：pitch 走 CAN1（与发射机构同一条总线）。
     Motor_Pitch.Init(&hcan1, Motor_DJI_ID_0x20A, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_PITCH_CURRENT_MAX);
+
+    // 惯量前馈（参数在 params.yaml，gain=0 时关闭）
+    Motor_Yaw.Init_Assist();
+    Motor_Pitch.Init_Assist();
+
 }
 
 /**
@@ -469,7 +475,9 @@ void Class_Gimbal::Output()
         Motor_Yaw.Set_Target_Current(0.0f);
         Motor_Yaw.Set_Target_Omega(0.0f);
         Motor_Yaw.Set_Feedforward_Omega(0.0f);
+        Motor_Yaw.Set_Inertia_Ref_Omega(0.0f);
         Motor_Yaw.Set_Feedforward_Current(0.0f);
+        Motor_Pitch.Set_Inertia_Ref_Omega(0.0f);
         Motor_Pitch.Set_Target_Current(0.0f);
         Motor_Pitch.Set_Target_Omega(0.0f);
         Motor_Pitch.Set_Feedforward_Omega(0.0f);
@@ -529,6 +537,7 @@ void Class_Gimbal::Output()
             // 速控：摇杆角速度直接进速度环，没有位置环。
             Motor_Yaw.Set_Target_Omega(Target_Yaw_Omega);
             Motor_Yaw.Set_Feedforward_Omega(0.0f);
+            Motor_Yaw.Set_Inertia_Ref_Omega(Target_Yaw_Inertia_Ref_Omega);
             // 位置环不在跑，积分必须清掉，否则切回位控时会顶一下。
             Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
         }
@@ -537,6 +546,8 @@ void Class_Gimbal::Output()
             Motor_Yaw.Set_Target_Angle(Target_Yaw_Angle);
             // ── 摇杆速度前馈 ────────────────────────────────────────
             Motor_Yaw.Set_Feedforward_Omega(Target_Yaw_Omega);
+            // 惯量前馈参考：世界系指令角速度（不含陀螺补偿）。
+            Motor_Yaw.Set_Inertia_Ref_Omega(Target_Yaw_Inertia_Ref_Omega);
         }
         Motor_Pitch.Set_Target_Angle(-(Target_Pitch_Angle + Pitch_Angle_Offset));
         // ── pitch 限位作用在速度前馈上────────────
@@ -557,6 +568,10 @@ void Class_Gimbal::Output()
             // 归位斜坡的速率也并进来：位置环是纯 P，不给速率前馈就跟不住
             // 匀速斜坡，斜坡末尾会剩一段位置误差顶着转子慢慢磨。
             Motor_Pitch.Set_Feedforward_Omega(-(pitch_ff_sw + Pitch_Home_Ramp_Rate));
+            // 惯量前馈参考只取摇杆角速度 + 回正斜坡速率（编码器域取反），
+            // 不含限位回拉 pitch_ff_sw：回拉是位置反馈量，混进参考角速度
+            // 会在 30° 限位处被差分放大成高频电流脉冲。
+            Motor_Pitch.Set_Inertia_Ref_Omega(-(Target_Pitch_Omega + Pitch_Home_Ramp_Rate));
             // 墙的总速度限幅（位置环输出 + 摇杆前馈 一起限幅）
             Gimbal_Pitch_Apply_Wall_Speed_Limit(Motor_Pitch, Now_Pitch_Angle);
         }
@@ -574,8 +589,6 @@ void Class_Gimbal::Output()
             Gimbal_Pitch_Gravity_FF = gravity_ff;
         }
     }
-
-
 }
 
 /************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

@@ -118,6 +118,12 @@ public:
 
     inline float Get_Target_Omega();
 
+    // 逆解算后的各轮目标角速度, rad/s（index 同 Motor_Wheel：0右后 1左后 2左前 3右前）
+    inline float Get_Target_Wheel_Omega(int index);
+
+    // 斜坡与航向角外环修正后真正进逆解的自转角速度目标, rad/s（正 = 逆时针）
+    inline float Get_Effective_Target_Omega();
+
     inline void Set_Power_Limit_Max(float __Power_Limit_Max);
 
     inline void Set_Chassis_Control_Type(Enum_Chassis_Control_Type __Chassis_Control_Type);
@@ -242,6 +248,12 @@ protected:
     uint16_t Yaw_Lock_Settle_Ticks = 0U;
     // 角速度前馈 + 偏航角外环修正后的最终期望角速度, rad/s; 逆解使用它。
     float Effective_Target_Omega = 0.0f;
+    // 平动速度闭环修正（trim）：对平滑目标与编码器正解速度的误差做 PI，补轮速开环跟踪差/打滑。
+    // 叠加在 Target_Velocity_*_Smooth 上再进逆解，上限 chassis_velocity_trim_max。
+    float Velocity_Trim_X = 0.0f;
+    float Velocity_Trim_Y = 0.0f;
+    float Velocity_Trim_Int_X = 0.0f;
+    float Velocity_Trim_Int_Y = 0.0f;
     // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。
     uint16_t Stationary_Gyro_Ticks = 0U;
 
@@ -256,6 +268,8 @@ protected:
     void Output_To_Motor();
     
     void Velocity_Ramp_Update();
+
+    void Velocity_Trim_Update();
 
     void Yaw_Angle_Loop_Update();
 
@@ -421,6 +435,20 @@ inline float Class_Chassis::Get_Target_Velocity_Y()
 inline float Class_Chassis::Get_Target_Omega()
 {
     return (Target_Omega);
+}
+
+inline float Class_Chassis::Get_Target_Wheel_Omega(int index)
+{
+    if (index < 0 || index > 3)
+    {
+        return 0.0f;
+    }
+    return (Target_Wheel_Omega[index]);
+}
+
+inline float Class_Chassis::Get_Effective_Target_Omega()
+{
+    return (Effective_Target_Omega);
 }
 
 /**

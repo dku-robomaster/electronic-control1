@@ -111,6 +111,9 @@ public:
 
     inline void Set_Target_Yaw_Omega(float __Target_Yaw_Omega);
 
+    // yaw 惯量前馈参考角速度（世界系指令，不含陀螺补偿）, rad/s
+    inline void Set_Target_Yaw_Inertia_Ref_Omega(float __Target_Yaw_Inertia_Ref_Omega);
+
     inline void Set_Target_Pitch_Omega(float __Target_Pitch_Omega);
 
     // 告诉云台层"上电归位斜坡进行中"。
@@ -165,6 +168,8 @@ protected:
 
     // yaw轴目标角速度
     float Target_Yaw_Omega = 0.0f;
+    // yaw 惯量前馈参考角速度（世界系指令，不含陀螺补偿）, rad/s
+    float Target_Yaw_Inertia_Ref_Omega = 0.0f;
     // pitch轴目标角速度
     float Target_Pitch_Omega = 0.0f;
 
@@ -176,6 +181,7 @@ protected:
     void Self_Resolution();
 
     void Output();
+
 };
 
 /* 外部变量 ------ */
@@ -377,6 +383,15 @@ inline void Class_Gimbal::Set_Target_Pitch_Angle(float __Target_Pitch_Angle)
 inline void Class_Gimbal::Set_Target_Yaw_Omega(float __Target_Yaw_Omega)
 {
     Target_Yaw_Omega = __Target_Yaw_Omega;
+}
+
+/**
+ * @brief 设定yaw轴惯量前馈参考角速度（世界系指令，不含陀螺补偿）
+ * @param __Target_Yaw_Inertia_Ref_Omega yaw 世界系指令角速度, rad/s
+ */
+inline void Class_Gimbal::Set_Target_Yaw_Inertia_Ref_Omega(float __Target_Yaw_Inertia_Ref_Omega)
+{
+    Target_Yaw_Inertia_Ref_Omega = __Target_Yaw_Inertia_Ref_Omega;
 }
 
 /**
