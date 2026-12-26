@@ -234,11 +234,12 @@ protected:
     float Gyro_Yaw_Angle = 0.0f;
     float Gyro_Yaw_Raw_Prev = 0.0f;
     bool Gyro_Yaw_Angle_Valid = false;
-    // 手柄角速度指令积分得到的目标航向角, rad（连续, 可超过 ±π）。
+    // 直行保持目标：锁角那拍的陀螺航向角，之后保持不动供偏航角 PID 纠偏。
+    // 手柄主动旋转期间不更新、不累加这个目标。
     float Target_Gyro_Yaw_Angle = 0.0f;
     bool Yaw_Angle_Hold_Ready = false;
-    // 上一拍旋转指令方向 -1/0/+1; 正反转切换时丢掉旧方向的角度超前量。
-    int32_t Prev_Yaw_Command_Direction = 0;
+    // 旋转指令消失后，等待车体停稳再锁定新航向的连续 2 ms 拍数。
+    uint16_t Yaw_Lock_Settle_Ticks = 0U;
     // 角速度前馈 + 偏航角外环修正后的最终期望角速度, rad/s; 逆解使用它。
     float Effective_Target_Omega = 0.0f;
     // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。

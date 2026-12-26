@@ -266,18 +266,22 @@ void Class_Chassis::Self_Resolution()
 }
 
 /**
- * @brief 偏航角外环: 陀螺角度反馈, 输出角速度修正; 与角速度前馈合成最终期望角速度
- *
+ * @brief 偏航控制：有旋转指令时只跟踪速度；无旋转指令时把停稳处锁为新航向并保持直行。
  */
 void Class_Chassis::Yaw_Angle_Loop_Update()
 {
+    constexpr float kRotationRequestEpsilon = 0.001f;
+    constexpr float kOmegaFeedforwardEpsilon = 0.01f;
+    constexpr float kYawLockOmegaMax = 0.15f;        // rad/s，低于它认为旋转已停稳
+    constexpr uint16_t kYawLockWaitMaxTicks = 200U;  // 2 ms × 200 = 0.4 s 最长等待
+
     const bool gyro_ok = (AHRS_Chassis != nullptr) &&
                          (AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE);
     if (!gyro_ok)
     {
         Gyro_Yaw_Angle_Valid = false;
         Yaw_Angle_Hold_Ready = false;
-        Prev_Yaw_Command_Direction = 0;
+        Yaw_Lock_Settle_Ticks = 0U;
         Effective_Target_Omega = Target_Omega_Smooth;  // 没陀螺角度时退化为原来的速度模式
         PID_YawAngle.Set_Target(0.0f);
         PID_YawAngle.Set_Now(0.0f);
@@ -312,7 +316,7 @@ void Class_Chassis::Yaw_Angle_Loop_Update()
     if (disabled || dead_zone)
     {
         Yaw_Angle_Hold_Ready = false;
-        Prev_Yaw_Command_Direction = 0;
+        Yaw_Lock_Settle_Ticks = 0U;
         Effective_Target_Omega = 0.0f;
         PID_YawAngle.Set_Target(0.0f);
         PID_YawAngle.Set_Now(0.0f);
@@ -322,48 +326,52 @@ void Class_Chassis::Yaw_Angle_Loop_Update()
     }
 
     const float omega_ff = Target_Omega_Smooth;
+    const bool operator_requests_rotation = fabsf(Target_Omega) >= kRotationRequestEpsilon;
+    const bool omega_feedforward_active = fabsf(omega_ff) >= kOmegaFeedforwardEpsilon;
+
+    // 旋转指令存在：只把斜坡后的手柄角速度送给轮速逆解，不累加角度、不运行位置环。
+    // 实际追不上时，下一拍仍然只追当时的手柄速度，不会留下以后再补的角度。
+    if (operator_requests_rotation || omega_feedforward_active)
+    {
+        Yaw_Angle_Hold_Ready = false;
+        Yaw_Lock_Settle_Ticks = 0U;
+        PID_YawAngle.Set_Target(0.0f);
+        PID_YawAngle.Set_Now(0.0f);
+        PID_YawAngle.Set_Integral_Error(0.0f);
+        PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
+        Effective_Target_Omega = omega_ff;
+        return;
+    }
+
+    // 手柄已松开、旋转前馈也降到 0，但惯性和制动可能还在转。只等很短一段时间，
+    // 等车体基本停稳再把“当前实际航向”锁成新的直行保持目标，避免刚松手就回拉。
     if (!Yaw_Angle_Hold_Ready)
     {
-        // 使能/重新起步: 目标角从当前实际航向开始, 第一拍修正为 0。
+        const float yaw_rate = Get_Now_AHRS_Omega();
+        if ((fabsf(yaw_rate) > kYawLockOmegaMax) &&
+            (Yaw_Lock_Settle_Ticks < kYawLockWaitMaxTicks))
+        {
+            ++Yaw_Lock_Settle_Ticks;
+            PID_YawAngle.Set_Target(0.0f);
+            PID_YawAngle.Set_Now(0.0f);
+            PID_YawAngle.Set_Integral_Error(0.0f);
+            PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
+            Effective_Target_Omega = omega_ff;
+            return;
+        }
         Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle;
         Yaw_Angle_Hold_Ready = true;
-        Prev_Yaw_Command_Direction = 0;
+        Yaw_Lock_Settle_Ticks = 0U;
         PID_YawAngle.Set_Integral_Error(0.0f);
     }
-    else
-    {
-        int32_t dir = 0;
-        if (omega_ff > 0.05f) dir = 1;
-        else if (omega_ff < -0.05f) dir = -1;
-        // 正转直接给反转: 旧方向留下的超前角立刻作废, 从当前实际航向重新起算。
-        if (dir != 0 && Prev_Yaw_Command_Direction != 0 && dir != Prev_Yaw_Command_Direction)
-        {
-            Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle;
-            PID_YawAngle.Set_Integral_Error(0.0f);
-        }
-        if (dir != 0) Prev_Yaw_Command_Direction = dir;
-        // 手柄角度指令 = 期望角速度积分。目标连续累加, 不受 ±π 限制。
-        Target_Gyro_Yaw_Angle += omega_ff * Params::chassis_yaw_angle_d_t;
-    }
 
-    // 防参考角累积失控: 高速旋转实际跟不上时, 目标最多领先实际 max_lead;
-    // 松杆后目标不会留在几百弧度之外, 不会一直追旧目标。
-    // 2026-12-26 修复：原先无条件从两侧钳位，纯平移(omega_ff=0)时目标角被
-    // 实测航向拖着走（实际偏多少目标就跟多少），位置误差永远 ≤ max_lead，
-    // 角度环修正被死死钉在 kp*max_lead≈0.3 rad/s，压不住平移诱发的自转。
-    // 现在只在“沿指令方向领先”时钳位，纯平移/反向超调时目标保持不动。
-    const float max_lead = Params::chassis_yaw_angle_max_lead;
-    if ((omega_ff > 0.05f) && (Target_Gyro_Yaw_Angle > Gyro_Yaw_Angle + max_lead))
-        Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle + max_lead;
-    else if ((omega_ff < -0.05f) && (Target_Gyro_Yaw_Angle < Gyro_Yaw_Angle - max_lead))
-        Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle - max_lead;
-
+    // 直行保持：目标固定为锁角时的航向；车实际偏多少，角度 PID 的输出就是多少修正。
     PID_YawAngle.Set_Target(Target_Gyro_Yaw_Angle);
     PID_YawAngle.Set_Now(Gyro_Yaw_Angle);
     PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
     float omega_trim = PID_YawAngle.Get_Out();
     if (isnan(omega_trim)) omega_trim = 0.0f;
-    Effective_Target_Omega = omega_ff + omega_trim;
+    Effective_Target_Omega = omega_trim;
 }
 
 /**
