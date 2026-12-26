@@ -128,6 +128,12 @@
 // 最小二乘滑窗速度估计的窗口拍数（1 ms 一拍）：两轴的速度环反馈都用这一路。
 // 参数名沿用 yaw 的历史名。
 #define GIMBAL_TEST_SPEED_LSQ_WINDOW_TICKS (Params::gimbal_yaw_speed_lsq_window_ticks)
+// yaw 速度反馈（LSQ 之后）的一阶低通时间常数, s：抑制转子侧弹性耦合的 87~92 Hz 极限环。
+#define GIMBAL_TEST_YAW_SPEED_FB_LPF_TAU (Params::gimbal_yaw_speed_fb_lpf_tau)
+// 第二级一阶低通时间常数，s（两级串联；0 = 不启用第二级）。
+#define GIMBAL_TEST_YAW_SPEED_FB_LPF2_TAU (Params::gimbal_yaw_speed_fb_lpf2_tau)
+// yaw 位置环输出（纠偏速度）两级串联一阶低通时间常数, s（0 = 不启用）。
+#define GIMBAL_TEST_YAW_ANGLE_OUT_LPF_TAU (Params::gimbal_yaw_angle_out_lpf_tau)
 // 滑窗缓冲的编译期上限, 拍。
 #define GIMBAL_TEST_SPEED_LSQ_MAX_TICKS (32U)
 // pitch 角度测量的带限时间常数, s：两阶一阶低通。
@@ -174,12 +180,22 @@
 // pitch 水平零位：枪管相对底盘水平时，pitch 电机单圈绝对编码器的读数, rad。
 #define GIMBAL_TEST_PITCH_ABS_HOME_RAW (Params::gimbal_pitch_abs_home_raw)
 
-// 角度环（位置环）增益, rad/s per rad。
-#define GIMBAL_TEST_ANGLE_KP (Params::gimbal_angle_kp)
-// pitch 位置环的小积分—— 消除重力残差造成的静差。
+// 角度环（位置环）增益, rad/s per rad（yaw/pitch 拆开，不能共用）。
+// pitch 激进增益会撞 39 Hz 结构模态自激，yaw 没有该问题，必须独立整定。
+#define GIMBAL_TEST_YAW_ANGLE_KP (Params::gimbal_yaw_angle_kp)
+#define GIMBAL_TEST_PITCH_ANGLE_KP (Params::gimbal_pitch_angle_kp)
+// 位置环的小积分—— 消除重力残差/线缆/摩擦造成的静差。
 // 残余的那点电流靠积分补齐，收敛速度 ≈ Ki / ANGLE_KP。
-#define GIMBAL_TEST_ANGLE_KI (Params::gimbal_angle_ki)
+#define GIMBAL_TEST_YAW_ANGLE_KI (Params::gimbal_yaw_angle_ki)
+#define GIMBAL_TEST_PITCH_ANGLE_KI (Params::gimbal_pitch_angle_ki)
 #define GIMBAL_TEST_ANGLE_I_OUT_MAX (Params::gimbal_angle_i_out_max)  // rad/s，位置环积分输出限幅
+// 位置环积分分离阈值, rad（0 = 关闭）：大误差/归位/受碰时清掉积分且不累积。
+#define GIMBAL_TEST_YAW_ANGLE_I_SEPARATE (Params::gimbal_yaw_angle_i_separate)
+#define GIMBAL_TEST_PITCH_ANGLE_I_SEPARATE (Params::gimbal_pitch_angle_i_separate)
+// 静止积分泄放：|角度误差| < DEADBAND 且 |速度反馈| < SPEED 时积分按 DECAY(1/s) 衰减。
+#define GIMBAL_TEST_ANGLE_I_REST_DEADBAND (Params::gimbal_angle_i_rest_deadband)
+#define GIMBAL_TEST_ANGLE_I_REST_SPEED (Params::gimbal_angle_i_rest_speed)
+#define GIMBAL_TEST_ANGLE_I_REST_DECAY (Params::gimbal_angle_i_rest_decay)
 // 归位/复位整定用的积分增益：位置误差还没进带内时用它，快一倍。
 #define GIMBAL_TEST_ANGLE_KI_BOOST (Params::gimbal_angle_ki_boost)
 // 归位整段用的位置环比例增益, rad/s per rad。

@@ -14,6 +14,9 @@
 #include "../robot/ita_robot.h"
 #include <math.h>
 
+// 云台反向补偿是否已武装（=1 表示 IMU 在线且反向补偿在输出）。
+extern volatile uint8_t Gimbal_Gyro_Compensation_Armed;
+
 void Class_Robot::Chassis_Control()
 {
     // 无 yaw 云台时用底盘自身陀螺：记录本次连续旋转开始时车头的世界航向角。
@@ -140,6 +143,9 @@ void Class_Robot::Chassis_Control()
                 const bool align_cancel =
                     (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE) ||
                     (Gimbal.Get_Yaw_Heading_Ready() == 0U) ||
+                    // 反向补偿未武装（IMU 未就绪/掉线）时 yaw 会跟着底盘转，
+                    // 继续对准只会原地空转，立即取消。
+                    (Gimbal_Gyro_Compensation_Armed != 1U) ||
                     (dr16_left_x != 0.0f) || (dr16_left_y != 0.0f) ||
                     (Math_Abs(heading) <= GIMBAL_TEST_CHASSIS_ALIGN_BAND) ||
                     (++s_align_ticks > 5000U);
@@ -164,7 +170,12 @@ void Class_Robot::Chassis_Control()
         }
 
     // ── 操作手柄目标映射到固定底盘坐标；目标斜坡由 Chassis 内部 Velocity_Ramp_Update 完成 ──
-    // 操作系“前”=枪口方向；底盘目标坐标固定为 +X右 / +Y车头 / ω角速度。
+    // 默认以车头为操作系：前推=车头前进、右推=车头右移，不随枪口相对车头角旋转。
+    // 2026-12-26 修复：原先把左摇杆映射到枪口方向（yaw_now=-heading），yaw 在速控/
+    // 云台转过任意角后，前推会变成横移甚至倒车；实测 ly=+0.3 时 target 被转成
+    // X=-0.87/Y=-0.40，是"方向完全不对"的直接原因。
+    // 只有小陀螺阶段才使用世界系固定参考（进入旋转瞬间的车头航向），
+    // 避免车体自转时摇杆方向跟着转圈。
     // ① 左摇杆 X,Y 先做圆形限幅: 模长超过1才整体缩回单位圆, 斜推满杆不会得到√2倍速度。
     float stick_x = dr16_left_x;
     float stick_y = dr16_left_y;
@@ -174,26 +185,18 @@ void Class_Robot::Chassis_Control()
         stick_x /= stick_norm;
         stick_y /= stick_norm;
     }
-    // 枪口系目标: X前、Y右。左摇杆 Y前推经 Get_Left_Y 取反后为正，所以取负成前行；
-    // X 右推为正，不再取负。底盘末端再按实测轴向换算到 +X左 / +Y后。
+    // 操作系目标: X前、Y右。左摇杆 Y前推经 Get_Left_Y 取反后为正，所以取负成前行；
+    // X 右推为正，不再取负。底盘末端再按实测轴向换算。
     const float target_vx_g = -stick_y * tmp_chassis_velocity_max;
     const float target_vy_g = stick_x * tmp_chassis_velocity_max;
 
-    // ② 操纵向 -> 底盘系原始目标, 补偿参考方向相对车头的采样延迟。
-    //    有 yaw 云台且车头基准已建立: 操纵向 = 枪口相对世界/车头方向, 用编码器相对角。
-    //    无 yaw 云台或基准未建立: 操纵向以底盘车头为参考。
-    //      · 纯平移/未旋转: yaw_now=0, 车头前进就是正前, 不经过云台角。
-    //      · 小陀螺阶段: 进入旋转时记录当前车头陀螺航向作为固定参考, 整个旋转阶段
-    //        都用“当前陀螺航向-进入时航向”, 摇杆前方固定在开始旋转时的车头方向。
+    // ② 操纵向 -> 底盘系原始目标。
+    //    · 纯平移/未旋转: yaw_now=0, 车头前进就是正前, 不经过云台角。
+    //    · 小陀螺阶段: 进入旋转时记录当前车头陀螺航向作为固定参考, 整个旋转阶段
+    //      都用“当前陀螺航向-进入时航向”, 摇杆前方固定在开始旋转时的车头方向。
     //    实测底盘角速度正方向与外推角同号, 所以提前量用加号。
     const float chassis_omega_now = Chassis.Get_Now_AHRS_Omega();
     float yaw_now = 0.0f;
-    if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
-    {
-        yaw_now = -Gimbal.Get_Yaw_Heading_Angle();
-        s_no_gimbal_spin_reference_valid = false;
-    }
-    else
     {
         const bool spinning = (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE);
         if (spinning && Chassis.Is_Gyro_Yaw_Angle_Valid())

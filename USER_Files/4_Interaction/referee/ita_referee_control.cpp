@@ -292,17 +292,17 @@ void Class_Robot::Referee_Draw_Dynamic_UI()
     }
     // 云台灯条yaw角圆弧
 
-    // 云台Pitch角浮点数
+    // 云台Pitch角浮点数（有符号度：相对底盘水平，水平=0、抬头为正；不做 0~2π 归一化）
     Struct_Referee_Data_Interaction_Graphic_Config *graphic_pitch_float;
     if(Gimbal.Motor_Yaw.Get_Status() == Motor_DJI_Status_DISABLE || Gimbal.Motor_Pitch.Get_Status() == Motor_DJI_Status_DISABLE)
     {
         // 云台掉线
-        graphic_pitch_float = Referee.Set_Referee_UI_Float(4, 1, Referee_Data_Interaction_Graphic_Color_PURPLE, 5, 50, 780, 40, Math_Modulus_Normalization(Gimbal.Get_Now_Pitch_Angle(), 2.0f * PI) / DEG_TO_RAD);
+        graphic_pitch_float = Referee.Set_Referee_UI_Float(4, 1, Referee_Data_Interaction_Graphic_Color_PURPLE, 5, 50, 780, 40, Gimbal.Get_Now_Pitch_Angle() / DEG_TO_RAD);
     }
     else
     {
         // 云台在线
-        graphic_pitch_float = Referee.Set_Referee_UI_Float(4, 1, Referee_Data_Interaction_Graphic_Color_GREEN, 5, 50, 780, 40, Math_Modulus_Normalization(Gimbal.Get_Now_Pitch_Angle(), 2.0f * PI) / DEG_TO_RAD);
+        graphic_pitch_float = Referee.Set_Referee_UI_Float(4, 1, Referee_Data_Interaction_Graphic_Color_GREEN, 5, 50, 780, 40, Gimbal.Get_Now_Pitch_Angle() / DEG_TO_RAD);
     }
     // 自瞄方框
     Struct_Referee_Data_Interaction_Graphic_Config *graphic_autoaiming_range_rectangle;

@@ -42,17 +42,29 @@
 #define BMI088_ACCEL_LSB_PER_G        2730.0f
 #define GRAVITY_MS2                   9.80665f
 #define MAHONY_TWO_KP                 (2.0f * 0.5f)
-#define CALIBRATE_SAMPLES             1000U
-// 开机校准期间摇杆/车体被碰、搬动时，样本方差会明显变大；这一窗口作废并重采。
-// 0.5 dps 对 BMI088 原始单帧噪声过严，静止时也会一直作废校准；2.0 dps 留出噪声余量。
-#define CALIBRATE_MAX_STD_DPS         2.0f
+// 2026-12-26 修复：原先要求连续 1000 拍(约 1 s)静止且三轴 std<=2 dps，
+// 上电容台回正的反作用振动、或操作手一起步的振动都会让整窗作废；
+// 一旦整窗失败 AHRS 一直保持 DISABLE，反向补偿/底盘航向环/B 对准全失效
+// （03:48 日志 gyroArm=2 持续 173 s）。改为短窗 + 有界重试：
+// 0.3 s 的窗口通过即完成；连续失败最多试 4 窗(约 1.2 s)，之后采用其中
+// std 最小的一窗完成标定（零偏限幅），保证 AHRS 必能进入 ENABLE；
+// 之后停止时由 Zero_Rate 在线更新零偏持续收敛。
+#define CALIBRATE_SAMPLES             300U
+// 窗口标准差门限；0.5 dps 对 BMI088 单帧噪声过严，30 deg/s 量程下静止噪声
+// 通常 0.3~1.5 dps，留出振动余量。
+#define CALIBRATE_MAX_STD_DPS         5.0f
+// 最多尝试的窗口数（含第一个窗口）
+#define CALIBRATE_MAX_WINDOWS         4U
+// 标定结果零偏的硬限幅，防止运动中的窗口被当成零偏
+#define CALIBRATE_BIAS_LIMIT_DPS      20.0f
 // 停车确认后，每累计 0.5 s 的三轴残余角速度求一次均值，用来修正零偏。
 #define ZERO_RATE_WINDOW_S            0.5f
-// 用于零偏平均的样本门限：任轴超过它就不把该批读数算进零偏均值。
+// 用于零偏平均的样本门限：保留宏作诊断参考，实际只要停车保持成立就累计。
 #define ZERO_RATE_RESIDUAL_MAX_DPS    2.0f
-// 用于零速姿态保持的退出阈值：静止原始噪声可能有几个 dps 的尖峰，不能因为
-// 一两帧噪声越过 2 dps 就恢复积分；明显超过它才认定为真实转动，恢复 Mahony。
-#define ZERO_RATE_HOLD_RELEASE_DPS    8.0f
+// 用于零速姿态保持的退出阈值：停车时即使零偏还没收敛，残余角速度也可能
+// 有十几 dps；只有超过它才认定为真实转动、恢复积分。停车状态由底盘四轮
+// 编码器确认，真实转动同样会使轮子转动，因此这个门限可以放宽。
+#define ZERO_RATE_HOLD_RELEASE_DPS    25.0f
 // 单次 SPI 事务的超时时间
 #define SPI_TIMEOUT_MS                2U
 
@@ -239,6 +251,11 @@ bool Class_AHRS_BMI088::BMI088_Init_Sensor()
     Calib_Accel_Sum_X = Calib_Accel_Sum_Y = Calib_Accel_Sum_Z = 0.0f;
     Calibrate_Count = 0U;
     Calibrated = false;
+    Calib_Window_Count = 0U;
+    Calib_Have_Best = 0U;
+    Calib_Best_Std = 0.0f;
+    Calib_Best_Gyro_X = Calib_Best_Gyro_Y = Calib_Best_Gyro_Z = 0.0f;
+    Calib_Best_Accel_X = Calib_Best_Accel_Y = Calib_Best_Accel_Z = 0.0f;
     Zero_Rate_Update_Request = false;
     Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
     Zero_Rate_Elapsed = 0.0f;
@@ -446,28 +463,77 @@ void Class_AHRS_BMI088::Sample_Task()
             const float mean_x = Gyro_Bias_X * inv_count;
             const float mean_y = Gyro_Bias_Y * inv_count;
             const float mean_z = Gyro_Bias_Z * inv_count;
+            const float mean_ax = Calib_Accel_Sum_X * inv_count;
+            const float mean_ay = Calib_Accel_Sum_Y * inv_count;
+            const float mean_az = Calib_Accel_Sum_Z * inv_count;
             const float var_x = fmaxf(Gyro_Bias_Sq_X * inv_count - mean_x * mean_x, 0.0f);
             const float var_y = fmaxf(Gyro_Bias_Sq_Y * inv_count - mean_y * mean_y, 0.0f);
             const float var_z = fmaxf(Gyro_Bias_Sq_Z * inv_count - mean_z * mean_z, 0.0f);
             const float max_std = fmaxf(sqrtf(var_x), fmaxf(sqrtf(var_y), sqrtf(var_z)));
+
+            bool calib_accept = false;
+            float use_gx = mean_x, use_gy = mean_y, use_gz = mean_z;
+            float use_ax = mean_ax, use_ay = mean_ay, use_az = mean_az;
+
             if (max_std <= CALIBRATE_MAX_STD_DPS)
             {
-                Gyro_Bias_X = mean_x;
-                Gyro_Bias_Y = mean_y;
-                Gyro_Bias_Z = mean_z;
-                Reset_Attitude_From_Accel(Calib_Accel_Sum_X * inv_count,
-                                          Calib_Accel_Sum_Y * inv_count,
-                                          Calib_Accel_Sum_Z * inv_count);
-                Calibrated = true;
-                Last_Time = now;
+                calib_accept = true;
             }
             else
             {
-                // 设备在动：这组样本不能用于零偏，整窗清零后继续等静止。
-                Gyro_Bias_X = Gyro_Bias_Y = Gyro_Bias_Z = 0.0f;
-                Gyro_Bias_Sq_X = Gyro_Bias_Sq_Y = Gyro_Bias_Sq_Z = 0.0f;
-                Calib_Accel_Sum_X = Calib_Accel_Sum_Y = Calib_Accel_Sum_Z = 0.0f;
-                Calibrate_Count = 0U;
+                // 记录标准差最小的一窗，作为重试耗尽时的兜底结果。
+                if ((Calib_Have_Best == 0U) || (max_std < Calib_Best_Std))
+                {
+                    Calib_Have_Best = 1U;
+                    Calib_Best_Std = max_std;
+                    Calib_Best_Gyro_X = mean_x;
+                    Calib_Best_Gyro_Y = mean_y;
+                    Calib_Best_Gyro_Z = mean_z;
+                    Calib_Best_Accel_X = mean_ax;
+                    Calib_Best_Accel_Y = mean_ay;
+                    Calib_Best_Accel_Z = mean_az;
+                }
+                ++Calib_Window_Count;
+                if (Calib_Window_Count >= CALIBRATE_MAX_WINDOWS)
+                {
+                    // 已经等满最大窗口数：用最平稳的一窗收尾，避免永远卡在 DISABLE。
+                    calib_accept = true;
+                    use_gx = Calib_Best_Gyro_X;
+                    use_gy = Calib_Best_Gyro_Y;
+                    use_gz = Calib_Best_Gyro_Z;
+                    use_ax = Calib_Best_Accel_X;
+                    use_ay = Calib_Best_Accel_Y;
+                    use_az = Calib_Best_Accel_Z;
+                }
+                else
+                {
+                    // 设备在动：整窗清零后重采。
+                    Gyro_Bias_X = Gyro_Bias_Y = Gyro_Bias_Z = 0.0f;
+                    Gyro_Bias_Sq_X = Gyro_Bias_Sq_Y = Gyro_Bias_Sq_Z = 0.0f;
+                    Calib_Accel_Sum_X = Calib_Accel_Sum_Y = Calib_Accel_Sum_Z = 0.0f;
+                    Calibrate_Count = 0U;
+                }
+            }
+
+            if (calib_accept)
+            {
+                // 零偏做硬限幅，防止运动中的均值把零偏带到离谱的值。
+                if (use_gx >  CALIBRATE_BIAS_LIMIT_DPS) use_gx =  CALIBRATE_BIAS_LIMIT_DPS;
+                if (use_gx < -CALIBRATE_BIAS_LIMIT_DPS) use_gx = -CALIBRATE_BIAS_LIMIT_DPS;
+                if (use_gy >  CALIBRATE_BIAS_LIMIT_DPS) use_gy =  CALIBRATE_BIAS_LIMIT_DPS;
+                if (use_gy < -CALIBRATE_BIAS_LIMIT_DPS) use_gy = -CALIBRATE_BIAS_LIMIT_DPS;
+                if (use_gz >  CALIBRATE_BIAS_LIMIT_DPS) use_gz =  CALIBRATE_BIAS_LIMIT_DPS;
+                if (use_gz < -CALIBRATE_BIAS_LIMIT_DPS) use_gz = -CALIBRATE_BIAS_LIMIT_DPS;
+                Gyro_Bias_X = use_gx;
+                Gyro_Bias_Y = use_gy;
+                Gyro_Bias_Z = use_gz;
+                Reset_Attitude_From_Accel(use_ax, use_ay, use_az);
+                Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
+                Zero_Rate_Elapsed = 0.0f;
+                Calibrated = true;
+                Last_Time = now;
+                // 完成当拍就置 ENABLE，避免下游再等一拍。
+                BMI088_AHRS_Status = AHRS_BMI088_Status_ENABLE;
             }
         }
         Omega_X = Omega_Y = Omega_Z = World_Omega_Z = 0.0f;
@@ -492,27 +558,19 @@ void Class_AHRS_BMI088::Sample_Task()
         Zero_Rate_Update_Request && max_abs_residual_dps <= ZERO_RATE_HOLD_RELEASE_DPS;
     if (zero_rate_hold)
     {
-        // 姿态无条件保持；只有落在零偏量级内的干净样本进入均值，噪声尖峰既
-        // 不推动姿态积分，也不污染 Gyro_Bias。
-        if (max_abs_residual_dps <= ZERO_RATE_RESIDUAL_MAX_DPS)
+        // 停车由底盘四轮编码器 + 零指令确认 0.5 s；此时残余读数无论大小都应
+        // 收敛到零偏（也用于修正上电标定留下的残余误差），连续累计 0.5 s 后
+        // 把残差均值并入 Gyro_Bias。姿态无条件保持，不把残余噪声积分进去。
+        Zero_Rate_Residual_X += gx_dps * dt;
+        Zero_Rate_Residual_Y += gy_dps * dt;
+        Zero_Rate_Residual_Z += gz_dps * dt;
+        Zero_Rate_Elapsed += dt;
+        if (Zero_Rate_Elapsed >= ZERO_RATE_WINDOW_S)
         {
-            Zero_Rate_Residual_X += gx_dps * dt;
-            Zero_Rate_Residual_Y += gy_dps * dt;
-            Zero_Rate_Residual_Z += gz_dps * dt;
-            Zero_Rate_Elapsed += dt;
-            if (Zero_Rate_Elapsed >= ZERO_RATE_WINDOW_S)
-            {
-                const float inv_elapsed = 1.0f / Zero_Rate_Elapsed;
-                Gyro_Bias_X += Zero_Rate_Residual_X * inv_elapsed;
-                Gyro_Bias_Y += Zero_Rate_Residual_Y * inv_elapsed;
-                Gyro_Bias_Z += Zero_Rate_Residual_Z * inv_elapsed;
-                Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
-                Zero_Rate_Elapsed = 0.0f;
-            }
-        }
-        else
-        {
-            // 尖峰不参与均值，半窗作废重采；姿态仍然保持，不受尖峰影响。
+            const float inv_elapsed = 1.0f / Zero_Rate_Elapsed;
+            Gyro_Bias_X += Zero_Rate_Residual_X * inv_elapsed;
+            Gyro_Bias_Y += Zero_Rate_Residual_Y * inv_elapsed;
+            Gyro_Bias_Z += Zero_Rate_Residual_Z * inv_elapsed;
             Zero_Rate_Residual_X = Zero_Rate_Residual_Y = Zero_Rate_Residual_Z = 0.0f;
             Zero_Rate_Elapsed = 0.0f;
         }

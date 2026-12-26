@@ -72,7 +72,7 @@ float Pitch_Angle_Ki(bool &boost, float target, float now)
     {
         boost = false;
     }
-    return (boost ? GIMBAL_TEST_ANGLE_KI_BOOST : GIMBAL_TEST_ANGLE_KI);
+    return (boost ? GIMBAL_TEST_ANGLE_KI_BOOST : GIMBAL_TEST_PITCH_ANGLE_KI);
 }
 
 // pitch 归位斜坡：把目标角以给定速率推向水平角。
@@ -193,6 +193,21 @@ void Class_Robot::Gimbal_Control()
     // 速率前馈最多再顶这么久，超时就交给位置环。
     static uint16_t s_pitch_home_ff_ticks = 0U;
 
+    // 开机时序：BMI088 零偏标定要求底盘静止，而云台回正只依赖编码器基准，
+    // 会在标定窗口内就开始转，反作用力矩/振动会把 IMU 静止窗口抖废，导致
+    // AHRS 长期 DISABLE（反向补偿=0）。这里先等 IMU 标定完成再放行上电回正；
+    // 最多等 2 s，IMU 真坏时也不能把回正永远堵住。
+    static uint32_t s_gimbal_boot_tick = 0U;
+    static bool s_gimbal_boot_tick_valid = false;
+    if (!s_gimbal_boot_tick_valid)
+    {
+        s_gimbal_boot_tick_valid = true;
+        s_gimbal_boot_tick = HAL_GetTick();
+    }
+    const bool imu_boot_ok =
+        (BMI088_Chassis.Get_Status() == AHRS_BMI088_Status_ENABLE) ||
+        ((HAL_GetTick() - s_gimbal_boot_tick) >= 2000U);
+
     // pitch 水平零位没校准前，俯仰角没有物理意义：
     // 持久目标角不初始化、归位斜坡不启动、目标角锁在当前角。
     // 这样基准锁上的那一拍俯仰角怎么跳，位置误差都是 0。
@@ -213,10 +228,10 @@ void Class_Robot::Gimbal_Control()
     {
         s_yaw_home_ramp = false;
     }
-    else if (!s_yaw_home_started)
+    else if ((!s_yaw_home_started) && imu_boot_ok)
     {
-        // 基准刚建立：上电把 yaw 拉回车头。目标取离当前最近的等价角，
-        // 免得绕远路（枪口可能已经转过好几圈）。
+        // 基准建立且 IMU 标定完成：上电把 yaw 拉回车头。目标取离当前最近的
+        // 等价角，免得绕远路（枪口可能已经转过好几圈）。
         s_yaw_home_started = true;
         s_yaw_home_goal = Unwrap_Near_Reference(Gimbal.Get_Now_Yaw_Angle(),
                                                 Gimbal.Get_Yaw_Heading_Position());
@@ -294,11 +309,19 @@ void Class_Robot::Gimbal_Control()
         // pitch 归位斜坡
         if (pitch_level_ready && (!s_pitch_target_abs_init))
         {
-            s_pitch_target_abs = Gimbal.Get_Now_Pitch_Angle();
-            s_pitch_target_abs_init = true;
-            s_pitch_home_ramp = true;
-            s_pitch_home_ff_ticks = 0U;
-            s_pitch_home_by_key = false;
+            if (imu_boot_ok)
+            {
+                s_pitch_target_abs = Gimbal.Get_Now_Pitch_Angle();
+                s_pitch_target_abs_init = true;
+                s_pitch_home_ramp = true;
+                s_pitch_home_ff_ticks = 0U;
+                s_pitch_home_by_key = false;
+            }
+            else
+            {
+                // IMU 标定窗口期间目标跟随当前角，等 IMU 就绪再回正。
+                s_pitch_target_abs = Gimbal.Get_Now_Pitch_Angle();
+            }
         }
         float pitch_home_ff = 0.0f;
         if (s_pitch_home_ramp)
@@ -342,7 +365,7 @@ void Class_Robot::Gimbal_Control()
                            Gimbal.Get_Now_Pitch_Angle()));
         // 上电归位期间同样用高增益，并关掉零目标反向制动。
         Gimbal.Motor_Pitch.PID_Angle.Set_K_P(
-            s_pitch_home_ramp ? GIMBAL_TEST_PITCH_HOME_ANGLE_KP : GIMBAL_TEST_ANGLE_KP);
+            s_pitch_home_ramp ? GIMBAL_TEST_PITCH_HOME_ANGLE_KP : GIMBAL_TEST_PITCH_ANGLE_KP);
         Gimbal.Set_Target_Yaw_Omega(0.0f);
         Gimbal.Set_Target_Pitch_Omega(0.0f);
         Gimbal.Set_Target_Yaw_Angle(s_yaw_target_abs);
@@ -375,10 +398,12 @@ void Class_Robot::Gimbal_Control()
     // 反向补偿交给 Posture 算：它拿底盘 Z 角速度与世界系误差积分，
     // 输出一个和底盘自转对抗的 yaw 角速度增量。默认常开，没有操作开关。
     Posture.Set_Enabled(1U);
+    // 世界系误差积分用速度环同一路反馈（LSQ + 两级低通），
+    // 不用 CAN 原始角速度：42~90 Hz 极限环会把它冲成假误差，积分一直泄放/打满。
     Posture.TIM_1ms_Calculate_PeriodElapsedCallback(ramped_yaw_omega,
                                                      s_yaw_home_ff_rate,
                                                      has_target,
-                                                     Gimbal.Motor_Yaw.Get_Now_Omega());
+                                                     Gimbal.Motor_Yaw.Get_Speed_Feedback());
     gyro_comp_omega = Posture.Get_Compensation_Omega();
     Gimbal_Gyro_Compensation_Armed = Posture.Get_Armed_State();
     Gimbal_Gyro_Compensation_Value = gyro_comp_omega;
@@ -449,7 +474,9 @@ void Class_Robot::Gimbal_Control()
         s_pitch_home_seq_ticks = 0U;
         // 底盘去对准云台：云台反向补偿常开，保持世界系朝向，
         // 底盘在 Chassis_Control 里按最近的转向把车头转到枪口方向。
-        if (yaw_heading_ready)
+        // IMU 未就绪时反向补偿不工作，yaw 会跟着底盘一起转、heading 永远
+        // 不收敛，底盘只会烧着原地转，必须等反向补偿已武装才允许对准。
+        if (yaw_heading_ready && (Gimbal_Gyro_Compensation_Armed == 1U))
         {
             Chassis_Align_Mode_Status = true;
         }
@@ -491,16 +518,24 @@ void Class_Robot::Gimbal_Control()
         float pitch_home_ff = 0.0f;
         if (pitch_level_ready && (!s_pitch_target_abs_init))
         {
-            // 再以 HOME_RAMP_RATE 慢速斜坡走向水平。
-            s_pitch_target_abs      = Gimbal.Get_Now_Pitch_Angle();
-            s_pitch_target_abs_init = true;
-            s_pitch_home_ramp       = true;
-            s_pitch_home_ff_ticks = 0U;
-            // 上电归位走慢速那条。
-            s_pitch_home_by_key     = false;
-            // 上电归位整段同样用高增益。
-            s_pitch_home_seq        = true;
-            s_pitch_home_seq_ticks  = 0U;
+            if (imu_boot_ok)
+            {
+                // 再以 HOME_RAMP_RATE 慢速斜坡走向水平。
+                s_pitch_target_abs      = Gimbal.Get_Now_Pitch_Angle();
+                s_pitch_target_abs_init = true;
+                s_pitch_home_ramp       = true;
+                s_pitch_home_ff_ticks = 0U;
+                // 上电归位走慢速那条。
+                s_pitch_home_by_key     = false;
+                // 上电归位整段同样用高增益。
+                s_pitch_home_seq        = true;
+                s_pitch_home_seq_ticks  = 0U;
+            }
+            else
+            {
+                // IMU 标定窗口期间目标跟随当前角，等 IMU 就绪再回正。
+                s_pitch_target_abs = Gimbal.Get_Now_Pitch_Angle();
+            }
         }
         // (1) 摇杆这一拍的增量（两种模式完全一样）
         const float pitch_target_step = ramped_pitch_omega * kControlDt;
@@ -600,7 +635,7 @@ void Class_Robot::Gimbal_Control()
             }
         }
         Gimbal.Motor_Pitch.PID_Angle.Set_K_P(
-            s_pitch_home_seq ? GIMBAL_TEST_PITCH_HOME_ANGLE_KP : GIMBAL_TEST_ANGLE_KP);
+            s_pitch_home_seq ? GIMBAL_TEST_PITCH_HOME_ANGLE_KP : GIMBAL_TEST_PITCH_ANGLE_KP);
         // 归位斜坡走完就恢复反向制动：斜坡期间目标在动，制动项跟目标对打；
         // 把"归位斜坡进行中"告诉云台层（那里也要豁免窗口钳位）。
         Gimbal.Set_Pitch_Home_Ramp_Active(s_pitch_home_ramp ? 1U : 0U);
@@ -707,6 +742,9 @@ void Class_Robot::Gimbal_Control()
         // 松手这一拍：转子还在飞，先刹停。
         s_yaw_braking = true;
         s_yaw_brake_ticks = 0U;
+        // 刹停期间位置环目标跟着实际角走：位置积分没有意义，先清掉，
+        // 免得刹车尾段攒出的残留积分在锁角瞬间把目标顶偏。
+        Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
         // 位控下速度环的积分还顶着转子，刹停前清掉。
         if (Gimbal_Yaw_Speed_Mode == 0U)
         {
@@ -735,13 +773,16 @@ void Class_Robot::Gimbal_Control()
             s_yaw_braking = false;
             // 速度环积分在刹停期间攒的是反向制动量，带进位控会顶一下。
             Gimbal.Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
-            // 回车头斜坡有自己的目标角，别拿松手位置把它盖掉。
+            // 位置环积分从锁定时刻重新开始，不继承刹车期间的状态。
+            Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+            // 回车头斜坡有自己的目标角，别拿当前位置把它盖掉。
             if (!yaw_ramp_ran)
             {
-                // 回到松手瞬间的位置：刹车滑行掉的那段由位置环拉回来。
-                s_yaw_target_abs = s_yaw_release_valid
-                                   ? s_yaw_release_target
-                                   : Gimbal.Get_Now_Yaw_Angle();
+                // 2026-12-25 第四轮：锁在停稳位置，不再回到松手瞬间的位置。
+                // 实车 042020 trace：松手位置 0.221 rad，刹停后实际 0.130 rad；
+                // 旧逻辑把目标跳回 0.221，位置环瞬间给 +1.37 rad/s / +1.42 A 把云台拉回去，
+                // 手感就是“松杆刹不住、过冲后回弹”。现在停哪锁哪，不回拉。
+                s_yaw_target_abs = Gimbal.Get_Now_Yaw_Angle();
                 s_target_yaw_angle = s_yaw_target_abs;
                 s_yaw_release_valid = false;
             }
@@ -784,6 +825,8 @@ void Class_Robot::Gimbal_Control()
             s_yaw_target_abs = Unwrap_Near_Reference(
                 Gimbal.Get_Now_Yaw_Angle(), Manifold.Get_Vision_Yaw_Command() * kDegToRad);
             s_target_yaw_angle = s_yaw_target_abs;
+            // 视觉目标接管：清掉手动锁角期间攒的位置积分，从视觉目标重新开始。
+            Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
         }
         else
         {

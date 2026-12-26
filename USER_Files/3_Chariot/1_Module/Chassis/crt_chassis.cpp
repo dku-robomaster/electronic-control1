@@ -348,10 +348,14 @@ void Class_Chassis::Yaw_Angle_Loop_Update()
 
     // 防参考角累积失控: 高速旋转实际跟不上时, 目标最多领先实际 max_lead;
     // 松杆后目标不会留在几百弧度之外, 不会一直追旧目标。
+    // 2026-12-26 修复：原先无条件从两侧钳位，纯平移(omega_ff=0)时目标角被
+    // 实测航向拖着走（实际偏多少目标就跟多少），位置误差永远 ≤ max_lead，
+    // 角度环修正被死死钉在 kp*max_lead≈0.3 rad/s，压不住平移诱发的自转。
+    // 现在只在“沿指令方向领先”时钳位，纯平移/反向超调时目标保持不动。
     const float max_lead = Params::chassis_yaw_angle_max_lead;
-    if (Target_Gyro_Yaw_Angle > Gyro_Yaw_Angle + max_lead)
+    if ((omega_ff > 0.05f) && (Target_Gyro_Yaw_Angle > Gyro_Yaw_Angle + max_lead))
         Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle + max_lead;
-    else if (Target_Gyro_Yaw_Angle < Gyro_Yaw_Angle - max_lead)
+    else if ((omega_ff < -0.05f) && (Target_Gyro_Yaw_Angle < Gyro_Yaw_Angle - max_lead))
         Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle - max_lead;
 
     PID_YawAngle.Set_Target(Target_Gyro_Yaw_Angle);

@@ -141,6 +141,16 @@ protected:
     float Calib_Accel_Sum_Z = 0.0f;
     uint16_t Calibrate_Count = 0;
     bool Calibrated = false;
+    // 开机短窗校准失败重试：记录已失败的窗口数与当前标准差最小的窗口样本。
+    uint8_t Calib_Window_Count = 0U;
+    uint8_t Calib_Have_Best = 0U;
+    float Calib_Best_Std = 0.0f;
+    float Calib_Best_Gyro_X = 0.0f;
+    float Calib_Best_Gyro_Y = 0.0f;
+    float Calib_Best_Gyro_Z = 0.0f;
+    float Calib_Best_Accel_X = 0.0f;
+    float Calib_Best_Accel_Y = 0.0f;
+    float Calib_Best_Accel_Z = 0.0f;
     // 停车在线零偏更新：只累计残余角速度，不直接把停车读数当成新一轮完整校准。
     // 三轴一起更新；板子倾斜时只修 Z 会漏掉 X/Y 零偏向世界竖直轴的投影。
     volatile bool Zero_Rate_Update_Request = false;

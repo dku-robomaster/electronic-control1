@@ -37,9 +37,12 @@ void Class_Gimbal::Init()
     // yaw轴电机初始化
 
     // PID初始化
-    // yaw 位置环只用比例。
-    Motor_Yaw.PID_Angle.Init(GIMBAL_TEST_ANGLE_KP, 0.0f, 0.0f, 0.0f,
-                              GIMBAL_TEST_ANGLE_OMEGA_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX);
+    // yaw 位置环：P + 带积分分离的小积分（消除松杆锁角在持续外力/线缆扭矩下的静差；
+    // 积分分离 + 条件抗饱和保证松手/受碰大误差和归位斜坡时不攒饱和积分）。
+    Motor_Yaw.PID_Angle.Init(GIMBAL_TEST_YAW_ANGLE_KP, GIMBAL_TEST_YAW_ANGLE_KI, 0.0f, 0.0f,
+                              GIMBAL_TEST_ANGLE_I_OUT_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX, 0.001f,
+                              0.0f, 0.0f, 0.0f, GIMBAL_TEST_YAW_ANGLE_I_SEPARATE);
+    Motor_Yaw.PID_Angle.Set_Integral_Anti_Windup(true);
     // 速度环 = P 修正 + I。
     Motor_Yaw.PID_Omega.Init(GIMBAL_TEST_YAW_SPEED_KP, GIMBAL_TEST_SPEED_KI, 0.0f, 0.0f,
                              GIMBAL_TEST_SPEED_I_OUT_MAX, GIMBAL_TEST_YAW_SPEED_PID_OUT_MAX, 0.001f,
@@ -52,8 +55,11 @@ void Class_Gimbal::Init()
     // pitch轴电机初始化
 
     // PID初始化
-    Motor_Pitch.PID_Angle.Init(GIMBAL_TEST_ANGLE_KP, GIMBAL_TEST_ANGLE_KI, 0.0f, 0.0f,
-                               GIMBAL_TEST_ANGLE_I_OUT_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX);
+    // 角度环积分分离：大阶跃/归位/受碰大偏差时误差 >= 分离阈值就不攒角度积分
+    // （Ti≈8.7 s 太慢，条件抗饱和只在输出饱和时拦截，大阶跃后会剩静差）。
+    Motor_Pitch.PID_Angle.Init(GIMBAL_TEST_PITCH_ANGLE_KP, GIMBAL_TEST_PITCH_ANGLE_KI, 0.0f, 0.0f,
+                               GIMBAL_TEST_ANGLE_I_OUT_MAX, GIMBAL_TEST_ANGLE_OMEGA_MAX, 0.001f,
+                               0.0f, 0.0f, 0.0f, GIMBAL_TEST_PITCH_ANGLE_I_SEPARATE);
     // 位置环输出饱和时不再攒积分，避免归位结束后把云台甩出去。
     Motor_Pitch.PID_Angle.Set_Integral_Anti_Windup(true);
     // 同 Yaw, 速度环 = P 修正 + I。

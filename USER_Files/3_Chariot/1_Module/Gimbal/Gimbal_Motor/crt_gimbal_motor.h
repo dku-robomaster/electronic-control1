@@ -96,12 +96,23 @@ protected:
     float Speed_Fb_Fast_Angle_Ref = 0.0f;
     int32_t Speed_Fb_Fast_Window_Count = 0;
     uint8_t Speed_Fb_Fast_Valid = 0U;
-    // 最小二乘滑窗速度估计：速度环反馈、松杆制动、振荡检测都用这一路。
+    // 最小二乘滑窗速度估计：振荡检测与诊断用原始量。
     float Speed_Lsq_Ring[GIMBAL_TEST_SPEED_LSQ_MAX_TICKS] = {0.0f};
     uint8_t Speed_Lsq_Head = 0U;
     uint8_t Speed_Lsq_Count = 0U;
     uint8_t Speed_Lsq_Valid = 0U;
     float Speed_Lsq = 0.0f;
+    // yaw 速度环实际反馈 = Speed_Lsq 再经两级串联一阶低通（时间常数见
+    // yaw_speed_fb_lpf_tau / yaw_speed_fb_lpf2_tau）。电机转子与云台头/线缆在
+    // 40~90 Hz 存在多个弹性耦合模态时，直接用 LSQ 反馈会把模态自激；
+    // 两级低通把 32~110 Hz 的环路增益压下来，同时保留几 Hz 以内的锁角带宽。
+    float Speed_Fb_Control = 0.0f;
+    float Speed_Fb_Control2 = 0.0f;
+    // yaw 位置环输出（纠偏速度）两级串联一阶低通状态。
+    // 27 Hz 结构模态在位置→电流路径上环路增益 ≈ 1.0，低通把该频段指令衰减并移相。
+    float Pos_Out_Filter1 = 0.0f;
+    float Pos_Out_Filter2 = 0.0f;
+    uint8_t Pos_Out_Filter_Valid = 0U;
     // 交付失配判据的计数器与故障位掩码。
     uint16_t Delivery_Mismatch_Ticks = 0U;
     // 交付失效的快速判据状态与计数器（每轴独立）。
@@ -339,11 +350,11 @@ inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Breakaway_Encoder_Omega()
 
 /**
  * @brief 获取速度环真正用的反馈, rad/s
- * @return float 8 拍最小二乘滑窗估计, rad/s
+ * @return float 最小二乘滑窗估计再经控制低通后的角速度, rad/s
  */
 inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Speed_Feedback()
 {
-    return (Speed_Lsq);
+    return (Speed_Fb_Control2);
 }
 
 /**

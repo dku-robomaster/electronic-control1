@@ -468,6 +468,14 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         relay_ticks = 0U;
         relay_init = 0U;
         relay_latched = 0U;
+        // 速度估计与两级控制低通的状态一并清除，重新在线后从当前编码器重新建立。
+        Speed_Lsq = 0.0f;
+        Speed_Fb_Control = 0.0f;
+        Speed_Fb_Control2 = 0.0f;
+        Speed_Lsq_Valid = 0U;
+        Pos_Out_Filter1 = 0.0f;
+        Pos_Out_Filter2 = 0.0f;
+        Pos_Out_Filter_Valid = 0U;
         Out = 0;
         Output();
         return;
@@ -487,10 +495,21 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
                                      Speed_Fb_Fast, Speed_Fb_Fast_Window_Count,
                                      Speed_Fb_Fast_Valid,
                                      (int32_t)GIMBAL_TEST_SPEED_FB_FAST_WINDOW_TICKS);
-    // 最小二乘滑窗速度估计：速度环反馈用这一路。
+    // 最小二乘滑窗速度估计：振荡检测与诊断保留原始量。
     Gimbal_Encoder_Omega_LSQ(Rx_Data.Now_Angle, Speed_Lsq_Ring, Speed_Lsq_Head,
                              Speed_Lsq_Count, Speed_Lsq, Speed_Lsq_Valid,
                              (int32_t)GIMBAL_TEST_SPEED_LSQ_WINDOW_TICKS);
+    // yaw 速度环控制反馈：LSQ 之后再加两级串联一阶低通，压掉转子侧弹性耦合
+    // 42~90 Hz 的多个极限环（见 yaw_speed_fb_lpf_tau / yaw_speed_fb_lpf2_tau）。
+    // 原始 Speed_Lsq 仍进振荡检测和 trace，便于继续定位机械问题。
+    {
+        const float lpf_tau1 = GIMBAL_TEST_YAW_SPEED_FB_LPF_TAU;
+        const float lpf_alpha1 = (lpf_tau1 > 0.0f) ? (0.001f / (lpf_tau1 + 0.001f)) : 1.0f;
+        Speed_Fb_Control += (Speed_Lsq - Speed_Fb_Control) * lpf_alpha1;
+        const float lpf_tau2 = GIMBAL_TEST_YAW_SPEED_FB_LPF2_TAU;
+        const float lpf_alpha2 = (lpf_tau2 > 0.0f) ? (0.001f / (lpf_tau2 + 0.001f)) : 1.0f;
+        Speed_Fb_Control2 += (Speed_Fb_Control - Speed_Fb_Control2) * lpf_alpha2;
+    }
     // 振荡检测：1 kHz 统计转子速度的完整半周期数与速度峰值。
     // 遥测是 150 ms 采样，对几十赫兹的振荡是严重混叠，
     // 串口波特率也撑不起提速 —— 所以在这里算成标量再上报。
@@ -502,7 +521,9 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         static float s_ang_min = 0.0f;
         static float s_ang_max = 0.0f;
 
-        const float w = Speed_Lsq;
+        // 振荡检测用 3 拍原始差分：LSQ16 对 88 Hz 已衰减到接近 0，
+        // 用 LSQ 会漏报高频振荡，导致 yawOsc* 遥测和自动 trace 不触发。
+        const float w = Speed_Fb_Fast;
         // 迟滞过零：必须越过【另一侧】门限才算一次完整半周期，
         // 速度在零附近抖动不会被反复计数。
         if ((s_dir >= 0) && (w < -GIMBAL_TEST_OSC_MIN_OMEGA))
@@ -786,8 +807,10 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
 
 #if GIMBAL_TRACE_ENABLE
     // 诊断缓冲：1 kHz 记一拍，检测到振荡后由主循环分片导出。
+    // 第 5 路 omega_fb 记速度环实际反馈（LSQ + 两级低通），
+    // 原始 LSQ 仍在 omega_lsq，便于对照低通前后的高频分量。
     Gimbal_Trace_Push((float)Rx_Data.Pre_Encoder, Speed_Fb_Fast, Breakaway_Enc_Omega,
-                      Speed_Lsq, Speed_Fb_Filtered, Target_Angle, Rx_Data.Now_Angle,
+                      Speed_Lsq, Speed_Fb_Control2, Target_Angle, Rx_Data.Now_Angle,
                       (Target_Angle - Rx_Data.Now_Angle), Speed_Target,
                       Target_Current, Rx_Data.Now_Current, Rx_Data.Now_Omega);
 #endif
@@ -798,8 +821,8 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
  */
 void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
 {
-    // 速度环反馈：最小二乘滑窗估计（窗口拍数见 yaw_speed_lsq_window_ticks）。
-    const float speed_feedback = Speed_Lsq;
+    // 速度环反馈：最小二乘滑窗估计 + 两级控制低通（见 yaw_speed_fb_lpf_tau / lpf2）。
+    const float speed_feedback = Speed_Fb_Control2;
 
     // 陀螺仪离线，则使用电机原本的编码器数据进行反馈
     switch (Motor_DJI_Control_Method)
@@ -912,9 +935,41 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
         {
             PID_Angle.Set_Target(Target_Angle);
             PID_Angle.Set_Now(Rx_Data.Now_Angle);
+            // 静止小静差：泄放位置环积分，避免积分长期顶静摩擦造成持续电流/堵转脉动。
+            {
+                const float angle_err = Target_Angle - Rx_Data.Now_Angle;
+                if ((Math_Abs(angle_err) < GIMBAL_TEST_ANGLE_I_REST_DEADBAND) &&
+                    (Math_Abs(speed_feedback) < GIMBAL_TEST_ANGLE_I_REST_SPEED))
+                {
+                    float decay = 1.0f - GIMBAL_TEST_ANGLE_I_REST_DECAY * 0.001f;
+                    if (decay < 0.0f) decay = 0.0f;
+                    PID_Angle.Set_Integral_Error(PID_Angle.Get_Integral_Error() * decay);
+                    // 2026-12-27 v8 回滚：不同时泄放 PID_Omega 积分（第二版改动，需单独验证）。
+                }
+            }
             PID_Angle.TIM_Calculate_PeriodElapsedCallback();
 
             Target_Omega = PID_Angle.Get_Out();
+            // 位置环纠偏速度两级低通：27 Hz 结构模态处位置环输出与速度前馈
+            // （softsign 零附近斜率 0.9 A/(rad/s)）共同形成 5.2 A/rad 的控制器增益，
+            // 与 i_cmd→θ = 0.193∠-132.5° rad/A 组成 1.0∠0° 的正反馈。
+            // 这里只滤纠偏速度，操作员/陀螺补偿前馈 Feedforward_Omega 原样通过。
+            {
+                const float angle_out_tau = GIMBAL_TEST_YAW_ANGLE_OUT_LPF_TAU;
+                if (Pos_Out_Filter_Valid == 0U)
+                {
+                    Pos_Out_Filter1 = Target_Omega;
+                    Pos_Out_Filter2 = Target_Omega;
+                    Pos_Out_Filter_Valid = 1U;
+                }
+                if (angle_out_tau > 0.0f)
+                {
+                    const float angle_out_alpha = 0.001f / (angle_out_tau + 0.001f);
+                    Pos_Out_Filter1 += (Target_Omega - Pos_Out_Filter1) * angle_out_alpha;
+                    Pos_Out_Filter2 += (Pos_Out_Filter1 - Pos_Out_Filter2) * angle_out_alpha;
+                    Target_Omega = Pos_Out_Filter2;
+                }
+            }
 
             // 总速度目标 = 角度环纠偏 + 摇杆角速度前馈。
             float speed_target = Target_Omega + Feedforward_Omega;
@@ -937,8 +992,10 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
                 const float i_out_now = PID_Omega.Get_Integral_Error() * k_i;
                 if ((k_i > 0.0f) && ((speed_target * i_out_now) < 0.0f))
                 {
-                    // 判据从总速度目标改成前馈：
-                    if (Math_Abs(ff_speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
+                    // 判据用总速度目标（位置环纠偏 + 摇杆前馈）：
+                    // 松杆回位/扰动恢复时前馈为 0，只有位置环纠偏给出反向速度目标，
+                    // 若只看前馈则反向积分永不泄放，尾部拖 11~29 mrad、恢复 1 s 以上。
+                    if (Math_Abs(speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
                     {
                         const float max_step =
                             GIMBAL_TEST_SPEED_I_REVERSE_DECAY_RATE * 0.001f;
@@ -1505,6 +1562,18 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
         {
             PID_Angle.Set_Target(Target_Angle);
             PID_Angle.Set_Now(Angle_Fb_Filtered_2nd);
+            // 静止小静差：泄放位置环积分，避免积分长期顶静摩擦（pitch 堵转脉动/堵转标志）。
+            {
+                const float angle_err = Target_Angle - Angle_Fb_Filtered_2nd;
+                if ((Math_Abs(angle_err) < GIMBAL_TEST_ANGLE_I_REST_DEADBAND) &&
+                    (Math_Abs(speed_feedback) < GIMBAL_TEST_ANGLE_I_REST_SPEED))
+                {
+                    float decay = 1.0f - GIMBAL_TEST_ANGLE_I_REST_DECAY * 0.001f;
+                    if (decay < 0.0f) decay = 0.0f;
+                    PID_Angle.Set_Integral_Error(PID_Angle.Get_Integral_Error() * decay);
+                    // 2026-12-27 v8 回滚：不同时泄放 PID_Omega 积分（第二版改动，需单独验证）。
+                }
+            }
             PID_Angle.TIM_Calculate_PeriodElapsedCallback();
 
             Target_Omega = PID_Angle.Get_Out();
@@ -1558,8 +1627,10 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
                 const float i_out_now = PID_Omega.Get_Integral_Error() * k_i;
                 if ((k_i > 0.0f) && ((speed_target * i_out_now) < 0.0f))
                 {
-                    // 判据从总速度目标改成前馈：
-                    if (Math_Abs(ff_speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
+                    // 判据用总速度目标（位置环纠偏 + 摇杆前馈）：
+                    // 松杆回位/扰动恢复时前馈为 0，只有位置环纠偏给出反向速度目标，
+                    // 若只看前馈则反向积分永不泄放，尾部拖 11~29 mrad、恢复 1 s 以上。
+                    if (Math_Abs(speed_target) >= GIMBAL_TEST_SPEED_I_REVERSE_FREEZE)
                     {
                         const float max_step =
                             GIMBAL_TEST_SPEED_I_REVERSE_DECAY_RATE * 0.001f;
