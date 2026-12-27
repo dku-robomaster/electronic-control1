@@ -344,11 +344,10 @@ void Class_Chassis::Outer_Loop_Torque_Update()
             Outer_Loop_Torque[i] = torque_yaw;
         }
     }
-    else if (mode == 2 || mode == 3)
+    else if (mode == 2)
     {
-        // 纯旋转：目标平动速度=0；小陀螺：目标为经枪口坐标换算后的平动目标。
-        // 反馈用四轮编码器正解 Now_Velocity_X/Y；旋转分量在正解里抵消，
-        // 两个 PID 输出整车广义力 Fx/Fy(N)，按轮推力方向投影成各轮力矩修正 N·m。
+        // 纯旋转：目标平动速度=0，车体系下直接闭环两个平动轴。
+        // 反馈用四轮编码器正解 Now_Velocity_X/Y；旋转分量在正解里抵消。
         PID_Translation_X.Set_Target(Target_Velocity_X_Smooth);
         PID_Translation_X.Set_Now(Now_Velocity_X);
         PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
@@ -365,6 +364,46 @@ void Class_Chassis::Outer_Loop_Torque_Update()
             const float force_wheel =
                 force_x * arm_cos_f32(Wheel_Azimuth[i]) +
                 force_y * arm_sin_f32(Wheel_Azimuth[i]);
+            // 四轮投影矩阵的伪逆尺度为 1/2；轮端力矩 = 轮推力 × 轮半径。
+            Outer_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
+        }
+    }
+    else if (mode == 3)
+    {
+        // 小陀螺平动方向控制：先把目标平动速度和四轮正解实际平动速度都用
+        // AHRS 连续航向转到固定世界系，比较世界系二维速度向量。旋转中的车体系
+        // 速度方向本来会随车体转动，这里把车体旋转除掉；目标方向固定，
+        // 所以世界系平动方向角速度目标为 0，车体怎么转都不会改变平移方向。
+        const float heading = AHRS_Chassis->Get_Continuous_Yaw_Angle();
+        const float c = arm_cos_f32(heading);
+        const float s = arm_sin_f32(heading);
+        // body -> world（heading 顺时针为正）
+        const float target_world_x =
+            c * Target_Velocity_X_Smooth + s * Target_Velocity_Y_Smooth;
+        const float target_world_y =
+            -s * Target_Velocity_X_Smooth + c * Target_Velocity_Y_Smooth;
+        const float actual_world_x = c * Now_Velocity_X + s * Now_Velocity_Y;
+        const float actual_world_y = -s * Now_Velocity_X + c * Now_Velocity_Y;
+
+        PID_Translation_X.Set_Target(target_world_x);
+        PID_Translation_X.Set_Now(actual_world_x);
+        PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
+        PID_Translation_Y.Set_Target(target_world_y);
+        PID_Translation_Y.Set_Now(actual_world_y);
+        PID_Translation_Y.TIM_Calculate_PeriodElapsedCallback();
+
+        float force_world_x = PID_Translation_X.Get_Out();
+        float force_world_y = PID_Translation_Y.Get_Out();
+        if (isnan(force_world_x)) force_world_x = 0.0f;
+        if (isnan(force_world_y)) force_world_y = 0.0f;
+        // world -> body，再把车体系修正力投影到四个轮子的推力方向。
+        const float force_body_x = c * force_world_x - s * force_world_y;
+        const float force_body_y = s * force_world_x + c * force_world_y;
+        for (int i = 0; i < 4; i++)
+        {
+            const float force_wheel =
+                force_body_x * arm_cos_f32(Wheel_Azimuth[i]) +
+                force_body_y * arm_sin_f32(Wheel_Azimuth[i]);
             // 四轮投影矩阵的伪逆尺度为 1/2；轮端力矩 = 轮推力 × 轮半径。
             Outer_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
         }
