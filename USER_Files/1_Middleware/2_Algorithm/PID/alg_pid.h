@@ -42,6 +42,9 @@ public:
 
     inline float Get_Out();
 
+    // 限幅前的 PID 总输出，供多执行器统一比例限幅使用。
+    inline float Get_Unsaturated_Out();
+
     // 遥测需要把速度环拆成 P 项和 I 项，才能读出稳态平衡电流。
     // I 项输出 = K_I * Integral_Error。
     inline float Get_K_I();
@@ -100,6 +103,8 @@ protected:
 
     // 输出值
     float Out = 0.0f;
+    // 限幅前的输出值（P+I+D+F）
+    float Unsaturated_Out = 0.0f;
 
     // 写变量
 
@@ -159,6 +164,11 @@ inline float Class_PID::Get_Integral_Error()
 inline float Class_PID::Get_Out()
 {
     return (Out);
+}
+
+inline float Class_PID::Get_Unsaturated_Out()
+{
+    return (Unsaturated_Out);
 }
 
 /**

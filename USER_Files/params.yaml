@@ -59,8 +59,8 @@ chassis:
   wheel_pid_feedforward: [0.0, 0.0, 0.0, 0.0]        # 四轮轮速 PID 目标变化前馈增益; 顺序=右后/左后/左前/右前
   # 单轮 PID 积分项输出上限, N·m（对应 3 A）
   wheel_pid_i_out_max: [0.9, 0.9, 0.9, 0.9]          # 四轮轮速 PID 积分项输出上限, N·m; 顺序=右后/左后/左前/右前
-  # 单轮 PID 总输出上限, N·m（对应 20 A 电机电流上限）
-  wheel_pid_out_max: [8.0, 8.0, 8.0, 8.0]            # 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
+  # 单轮 PID 总输出上限, N·m（20 A × 0.3 N·m/A = 6 N·m）；四轮按最大超限比例统一缩放
+  wheel_pid_out_max: [6.0, 6.0, 6.0, 6.0]            # 四轮轮速 PID 总输出上限, N·m; 顺序=右后/左后/左前/右前
   # 单轮 PID 计算周期, s
   wheel_pid_d_t: [0.002, 0.002, 0.002, 0.002]        # 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
   # 单轮 PID 误差死区, rad/s（0 = 不设误差死区, 由外层零目标死区接管）
@@ -785,8 +785,8 @@ interaction:
   chassis_velocity_max_normal: 3.2
   chassis_velocity_max_boost: 4.4  # 超级电容加速模式最大平移速度, m/s
   # 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
-  # 2026-12-27：普通模式最大旋转目标角速度改为 8.0 rad/s。
-  chassis_omega_max_normal: 8.0
+  # 2026-12-27：普通模式最大旋转目标角速度改为 6.4 rad/s。
+  chassis_omega_max_normal: 6.4
   chassis_omega_max_boost: 5.0f * PI  # 超级电容加速模式最大自转角速度, rad/s
   # 手柄摇杆中点原始值
   dr16_rocker_offset: 1024.0

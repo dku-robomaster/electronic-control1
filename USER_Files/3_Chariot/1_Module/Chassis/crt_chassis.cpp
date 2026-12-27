@@ -545,14 +545,45 @@ void Class_Chassis::Output_To_Motor()
             }
         }
 
+        // 四个轮速 PID 的输出先一起检查饱和：只要任意一轮的限幅前力矩超过
+        // 该轮允许的输出上限，就按最大超限比例把四轮 PID 力矩同时缩小。
+        // 统一比例保证四轮力矩方向与相对比例不变；不能先让某一轮单独截顶，
+        // 否则会凭空改变整车的合力/合力矩。之后的功率模型仍做整机功率限制。
+        float wheel_pid_torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float wheel_pid_torque_scale = 1.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            float pid_torque = PID_Wheel[i].Get_Unsaturated_Out();
+            if (isnan(pid_torque)) pid_torque = 0.0f;
+            wheel_pid_torque[i] = pid_torque;
+
+            // N·m 上限同时受 PID Out_Max 和 C620 电流权限约束：
+            // 20 A × 0.3 N·m/A = 6 N·m，超过它在电机处会按轮单独截断。
+            float torque_limit = Params::chassis_wheel_pid_out_max[i];
+            const float current_torque_limit =
+                Motor_Wheel[i].Get_Current_Max() * Params::chassis_torque_constant;
+            if (current_torque_limit > 0.0f &&
+                (torque_limit <= 0.0f || current_torque_limit < torque_limit))
+            {
+                torque_limit = current_torque_limit;
+            }
+            if (torque_limit > 0.0f && fabsf(pid_torque) > torque_limit)
+            {
+                const float candidate_scale = torque_limit / fabsf(pid_torque);
+                if (candidate_scale < wheel_pid_torque_scale)
+                {
+                    wheel_pid_torque_scale = candidate_scale;
+                }
+            }
+        }
+
         for (int i = 0; i < 4; i++)
         {
             float omega_now = Motor_Wheel[i].Get_Now_Omega();
             if (isnan(omega_now)) omega_now = 0.0f;
 
-            // 四轮轮速 PID 输出的是轮端力矩指令 N·m。
-            float torque_cmd = PID_Wheel[i].Get_Out();
-            if (isnan(torque_cmd)) torque_cmd = 0.0f;
+            // 四轮轮速 PID 输出的是轮端力矩指令 N·m；这里使用统一比例缩放后的值。
+            float torque_cmd = wheel_pid_torque[i] * wheel_pid_torque_scale;
 
             // 备用斜坡重力前馈: 整车前馈力投影到该轮方向, 乘轮半径得力臂扭矩。
             const float gravity_force_wheel =

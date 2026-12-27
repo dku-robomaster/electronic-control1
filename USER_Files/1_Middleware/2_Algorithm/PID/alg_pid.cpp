@@ -186,7 +186,8 @@ void Class_PID::TIM_Calculate_PeriodElapsedCallback()
         i_out = K_I * Integral_Error;
     }
 
-    Out = p_out + i_out + d_out + f_out;
+    Unsaturated_Out = p_out + i_out + d_out + f_out;
+    Out = Unsaturated_Out;
     if (Out_Max != 0.0f)
     {
         Math_Constrain(&Out, -Out_Max, Out_Max);
