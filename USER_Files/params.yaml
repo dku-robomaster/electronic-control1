@@ -781,12 +781,12 @@ booster:
 interaction:
   # 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
   # 平移为云台/操作系下摇杆满杆对应的速度目标, m/s。
-  # 2026-12-27：按实车测试要求，从队友临时值 2.0 恢复为 3.2 m/s。
-  chassis_velocity_max_normal: 3.2
+  # 2026-12-27：普通模式限到 1.6 m/s，给旋转叠加留出轮速上限余量。
+  chassis_velocity_max_normal: 1.6
   chassis_velocity_max_boost: 4.4  # 超级电容加速模式最大平移速度, m/s
   # 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
-  # 2026-12-27：普通模式最大旋转目标角速度改为 6.4 rad/s。
-  chassis_omega_max_normal: 6.4
+  # 2026-12-27：普通模式最大旋转目标角速度改为 3.2 rad/s；与 1.6 m/s 平移累加后仍低于轮速上限。
+  chassis_omega_max_normal: 3.2
   chassis_omega_max_boost: 5.0f * PI  # 超级电容加速模式最大自转角速度, rad/s
   # 手柄摇杆中点原始值
   dr16_rocker_offset: 1024.0

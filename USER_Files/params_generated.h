@@ -290,9 +290,9 @@ namespace Params
     constexpr float booster_heat_limit_resume_threshold = 50.0f;  // 停火后的恢复线（迟滞）, 热量单位
 
     // ── interaction ──
-    constexpr float interaction_chassis_velocity_max_normal = 3.2f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
+    constexpr float interaction_chassis_velocity_max_normal = 1.6f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
     constexpr float interaction_chassis_velocity_max_boost = 4.4f;  // 超级电容加速模式最大平移速度, m/s
-    constexpr float interaction_chassis_omega_max_normal = 6.4f;  // 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
+    constexpr float interaction_chassis_omega_max_normal = 3.2f;  // 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
     constexpr float interaction_chassis_omega_max_boost = (5.0f * kPi);  // 超级电容加速模式最大自转角速度, rad/s
     constexpr float interaction_dr16_rocker_offset = 1024.0f;  // 手柄摇杆中点原始值
     constexpr float interaction_dr16_rocker_num = 660.0f;  // 手柄摇杆半行程刻度
