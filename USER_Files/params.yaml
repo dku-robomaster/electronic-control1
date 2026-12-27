@@ -74,7 +74,7 @@ chassis:
   yaw_rate_loop_ki: 0.08            # N·m / (rad/s·s)
   yaw_rate_loop_kd: 0.0             # 暂不使用 D
   yaw_rate_loop_i_out_max: 0.15     # 积分项输出上限, N·m/轮
-  yaw_rate_loop_out_max: 0.35       # 外环总输出上限, N·m/轮
+  yaw_rate_loop_out_max: 6.0        # 外环总输出上限, N·m/轮（与轮速环/平动环统一）
   # 纯旋转或小陀螺时使用两轴整车平动速度环：
   # 反馈为四轮编码器正解 Now_Velocity_X/Y（旋转分量在正解中天然抵消）；
   # PID 输出为整车广义力 N，按轮系投影为各轮力矩修正 N·m。
@@ -82,7 +82,7 @@ chassis:
   translation_loop_ki: 30.0         # 整车广义力 N / (m/s·s)
   translation_loop_kd: 0.0          # 暂不使用 D
   translation_loop_i_out_max: 2.0   # 每个平动轴积分输出上限, N
-  translation_loop_out_max: 8.0     # 每个平动轴总输出上限, N
+  translation_loop_out_max: 6.0     # 每个平动轴总输出上限, N（与轮速环/角速度环统一）
   # 两个外环共用的计算周期与条件积分抗饱和开关
   outer_loop_d_t: 0.002             # 外环计算周期, s
   outer_loop_anti_windup: true      # 外环条件积分抗饱和

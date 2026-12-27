@@ -138,6 +138,11 @@ public:
 
     inline void Set_Target_Omega(float __Target_Omega);
 
+    // 交互层本拍把操作系转到车体系所用的实际参考角（含角速度提前量）。
+    // 小陀螺平动外环必须用同一个角做逆变换，避免两边航向零位不同。
+    inline void Set_Reference_Yaw(float __Reference_Yaw);
+    inline float Get_Reference_Yaw();
+
     void TIM_100ms_Alive_PeriodElapsedCallback();
 
     void TIM_2ms_Resolution_PeriodElapsedCallback();
@@ -242,8 +247,10 @@ protected:
 
     // 斜坡后送逆解的旋转目标。
     float Effective_Target_Omega = 0.0f;
-    // 上层力矩修正环的输出（每轮 N·m）与当前模式缓存。
-    float Outer_Loop_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // 两个外环各自的四轮力矩修正（每轮 N·m），分别缩放后再叠加。
+    float Yaw_Loop_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float Translation_Loop_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float Reference_Yaw = 0.0f;
     int32_t Outer_Loop_Mode = 0;
     // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。
     uint16_t Stationary_Gyro_Ticks = 0U;
@@ -446,7 +453,17 @@ inline float Class_Chassis::Get_Outer_Loop_Torque(int index)
     {
         return 0.0f;
     }
-    return (Outer_Loop_Torque[index]);
+    return (Yaw_Loop_Torque[index] + Translation_Loop_Torque[index]);
+}
+
+inline void Class_Chassis::Set_Reference_Yaw(float __Reference_Yaw)
+{
+    Reference_Yaw = __Reference_Yaw;
+}
+
+inline float Class_Chassis::Get_Reference_Yaw()
+{
+    return (Reference_Yaw);
 }
 
 /**

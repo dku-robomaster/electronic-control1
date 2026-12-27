@@ -326,7 +326,8 @@ void Class_Chassis::Outer_Loop_Torque_Update()
 
     for (int i = 0; i < 4; i++)
     {
-        Outer_Loop_Torque[i] = 0.0f;
+        Yaw_Loop_Torque[i] = 0.0f;
+        Translation_Loop_Torque[i] = 0.0f;
     }
     Effective_Target_Omega = Target_Omega_Smooth;
 
@@ -341,7 +342,7 @@ void Class_Chassis::Outer_Loop_Torque_Update()
         if (isnan(torque_yaw)) torque_yaw = 0.0f;
         for (int i = 0; i < 4; i++)
         {
-            Outer_Loop_Torque[i] = torque_yaw;
+            Yaw_Loop_Torque[i] = torque_yaw;
         }
     }
     else if (mode == 2)
@@ -365,48 +366,47 @@ void Class_Chassis::Outer_Loop_Torque_Update()
                 force_x * arm_cos_f32(Wheel_Azimuth[i]) +
                 force_y * arm_sin_f32(Wheel_Azimuth[i]);
             // 四轮投影矩阵的伪逆尺度为 1/2；轮端力矩 = 轮推力 × 轮半径。
-            Outer_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
+            Translation_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
         }
     }
     else if (mode == 3)
     {
-        // 小陀螺平动方向控制：先把目标平动速度和四轮正解实际平动速度都用
-        // AHRS 连续航向转到固定世界系，比较世界系二维速度向量。旋转中的车体系
-        // 速度方向本来会随车体转动，这里把车体旋转除掉；目标方向固定，
-        // 所以世界系平动方向角速度目标为 0，车体怎么转都不会改变平移方向。
-        const float heading = AHRS_Chassis->Get_Continuous_Yaw_Angle();
+        // 与交互层共用同一个 yaw 参考角（含提前量），这里做它的严格逆变换：
+        // 交互层 Target=(-tmp_y,-tmp_x), tmp=R(+heading)*operator。
+        const float heading = Reference_Yaw;
         const float c = arm_cos_f32(heading);
         const float s = arm_sin_f32(heading);
-        // 内部坐标与物理“右/前”整体相差 180°，属于正常右手系，旋转方向不变。
-        // heading 顺时针为正时，body->world 为 [[c,s],[-s,c]]。
-        const float target_world_x =
-            c * Target_Velocity_X_Smooth + s * Target_Velocity_Y_Smooth;
-        const float target_world_y =
-            -s * Target_Velocity_X_Smooth + c * Target_Velocity_Y_Smooth;
-        const float actual_world_x = c * Now_Velocity_X + s * Now_Velocity_Y;
-        const float actual_world_y = -s * Now_Velocity_X + c * Now_Velocity_Y;
+        const float target_tmp_x = -Target_Velocity_Y_Smooth;
+        const float target_tmp_y = -Target_Velocity_X_Smooth;
+        const float target_ref_x = c * target_tmp_x + s * target_tmp_y;
+        const float target_ref_y = -s * target_tmp_x + c * target_tmp_y;
+        const float actual_tmp_x = -Now_Velocity_Y;
+        const float actual_tmp_y = -Now_Velocity_X;
+        const float actual_ref_x = c * actual_tmp_x + s * actual_tmp_y;
+        const float actual_ref_y = -s * actual_tmp_x + c * actual_tmp_y;
 
-        PID_Translation_X.Set_Target(target_world_x);
-        PID_Translation_X.Set_Now(actual_world_x);
+        PID_Translation_X.Set_Target(target_ref_x);
+        PID_Translation_X.Set_Now(actual_ref_x);
         PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
-        PID_Translation_Y.Set_Target(target_world_y);
-        PID_Translation_Y.Set_Now(actual_world_y);
+        PID_Translation_Y.Set_Target(target_ref_y);
+        PID_Translation_Y.Set_Now(actual_ref_y);
         PID_Translation_Y.TIM_Calculate_PeriodElapsedCallback();
 
-        float force_world_x = PID_Translation_X.Get_Out();
-        float force_world_y = PID_Translation_Y.Get_Out();
-        if (isnan(force_world_x)) force_world_x = 0.0f;
-        if (isnan(force_world_y)) force_world_y = 0.0f;
-        // world -> body 逆变换，再把车体系修正力投影到四个轮子的推力方向。
-        const float force_body_x = c * force_world_x - s * force_world_y;
-        const float force_body_y = s * force_world_x + c * force_world_y;
+        float force_ref_x = PID_Translation_X.Get_Out();
+        float force_ref_y = PID_Translation_Y.Get_Out();
+        if (isnan(force_ref_x)) force_ref_x = 0.0f;
+        if (isnan(force_ref_y)) force_ref_y = 0.0f;
+        // 反向变换回内部车体系，再投影到四个轮子的推力方向。
+        const float force_tmp_x = c * force_ref_x - s * force_ref_y;
+        const float force_tmp_y = s * force_ref_x + c * force_ref_y;
+        const float force_body_x = -force_tmp_y;
+        const float force_body_y = -force_tmp_x;
         for (int i = 0; i < 4; i++)
         {
             const float force_wheel =
                 force_body_x * arm_cos_f32(Wheel_Azimuth[i]) +
                 force_body_y * arm_sin_f32(Wheel_Azimuth[i]);
-            // 四轮投影矩阵的伪逆尺度为 1/2；轮端力矩 = 轮推力 × 轮半径。
-            Outer_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
+            Translation_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
         }
     }
 }
@@ -583,47 +583,53 @@ void Class_Chassis::Output_To_Motor()
             }
         }
 
-        // 四个轮速 PID 的输出先一起检查饱和：只要任意一轮的限幅前力矩超过
-        // 该轮允许的输出上限，就按最大超限比例把四轮 PID 力矩同时缩小。
-        // 统一比例保证四轮力矩方向与相对比例不变；不能先让某一轮单独截顶，
-        // 否则会凭空改变整车的合力/合力矩。之后的功率模型仍做整机功率限制。
+        // 每个控制环的四轮输出各自独立缩放，不把不同环的结果混在一起缩放。
+        // 轮速环、角速度外环、平动外环使用同一套四轮比例限幅规则和相同上限。
         float wheel_pid_torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        float wheel_pid_torque_scale = 1.0f;
+        float yaw_loop_torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float translation_loop_torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (int i = 0; i < 4; i++)
         {
-            // 内外环力矩合并：轮速 PID 力矩 + 本拍整车速度/角速度外环修正。
-            float pid_torque =
-                PID_Wheel[i].Get_Unsaturated_Out() + Outer_Loop_Torque[i];
-            if (isnan(pid_torque)) pid_torque = 0.0f;
-            wheel_pid_torque[i] = pid_torque;
-
-            // N·m 上限同时受 PID Out_Max 和 C620 电流权限约束：
-            // 20 A × 0.3 N·m/A = 6 N·m，超过它在电机处会按轮单独截断。
-            float torque_limit = Params::chassis_wheel_pid_out_max[i];
-            const float current_torque_limit =
-                Motor_Wheel[i].Get_Current_Max() * Params::chassis_torque_constant;
-            if (current_torque_limit > 0.0f &&
-                (torque_limit <= 0.0f || current_torque_limit < torque_limit))
+            wheel_pid_torque[i] = PID_Wheel[i].Get_Unsaturated_Out();
+            yaw_loop_torque[i] = Yaw_Loop_Torque[i];
+            translation_loop_torque[i] = Translation_Loop_Torque[i];
+            if (isnan(wheel_pid_torque[i])) wheel_pid_torque[i] = 0.0f;
+            if (isnan(yaw_loop_torque[i])) yaw_loop_torque[i] = 0.0f;
+            if (isnan(translation_loop_torque[i])) translation_loop_torque[i] = 0.0f;
+        }
+        auto scale_torque_group = [&](float values[4]) {
+            float scale = 1.0f;
+            for (int i = 0; i < 4; i++)
             {
-                torque_limit = current_torque_limit;
-            }
-            if (torque_limit > 0.0f && fabsf(pid_torque) > torque_limit)
-            {
-                const float candidate_scale = torque_limit / fabsf(pid_torque);
-                if (candidate_scale < wheel_pid_torque_scale)
+                float torque_limit = Params::chassis_wheel_pid_out_max[i];
+                const float current_torque_limit =
+                    Motor_Wheel[i].Get_Current_Max() * Params::chassis_torque_constant;
+                if (current_torque_limit > 0.0f &&
+                    (torque_limit <= 0.0f || current_torque_limit < torque_limit))
                 {
-                    wheel_pid_torque_scale = candidate_scale;
+                    torque_limit = current_torque_limit;
+                }
+                if (torque_limit > 0.0f && fabsf(values[i]) > torque_limit)
+                {
+                    const float candidate_scale = torque_limit / fabsf(values[i]);
+                    if (candidate_scale < scale) scale = candidate_scale;
                 }
             }
-        }
+            for (int i = 0; i < 4; i++) values[i] *= scale;
+        };
+        scale_torque_group(wheel_pid_torque);
+        scale_torque_group(yaw_loop_torque);
+        scale_torque_group(translation_loop_torque);
 
         for (int i = 0; i < 4; i++)
         {
             float omega_now = Motor_Wheel[i].Get_Now_Omega();
             if (isnan(omega_now)) omega_now = 0.0f;
 
-            // 四轮轮速 PID 输出的是轮端力矩指令 N·m；这里使用统一比例缩放后的值。
-            float torque_cmd = wheel_pid_torque[i] * wheel_pid_torque_scale;
+            // 三个环各自缩放后再叠加。
+            float torque_cmd = wheel_pid_torque[i]
+                             + yaw_loop_torque[i]
+                             + translation_loop_torque[i];
 
             // 备用斜坡重力前馈: 整车前馈力投影到该轮方向, 乘轮半径得力臂扭矩。
             const float gravity_force_wheel =

@@ -225,6 +225,9 @@ void Class_Robot::Chassis_Control()
     }
     const float yaw_feedforward =
         yaw_now + chassis_omega_now * AHRS_Chassis_Omega_Feedforward;
+    // 把本拍操作系→车体系实际使用的参考角交给底盘；
+    // 小陀螺平动外环用同一个角做逆变换，避免两边航向零位不一致。
+    Chassis.Set_Reference_Yaw(yaw_feedforward);
     const float cos_fwd = arm_cos_f32(yaw_feedforward);
     const float sin_fwd = arm_sin_f32(yaw_feedforward);
     const float tmp_chassis_velocity_x = target_vx_g * cos_fwd + target_vy_g * (-sin_fwd);

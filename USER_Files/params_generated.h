@@ -36,12 +36,12 @@ namespace Params
     constexpr float chassis_yaw_rate_loop_ki = 0.08f;  // N·m / (rad/s·s)
     constexpr float chassis_yaw_rate_loop_kd = 0.0f;  // 暂不使用 D
     constexpr float chassis_yaw_rate_loop_i_out_max = 0.15f;  // 积分项输出上限, N·m/轮
-    constexpr float chassis_yaw_rate_loop_out_max = 0.35f;  // 外环总输出上限, N·m/轮
+    constexpr float chassis_yaw_rate_loop_out_max = 6.0f;  // 外环总输出上限, N·m/轮（与轮速环/平动环统一）
     constexpr float chassis_translation_loop_kp = 50.0f;  // 整车广义力 N / (m/s)
     constexpr float chassis_translation_loop_ki = 30.0f;  // 整车广义力 N / (m/s·s)
     constexpr float chassis_translation_loop_kd = 0.0f;  // 暂不使用 D
     constexpr float chassis_translation_loop_i_out_max = 2.0f;  // 每个平动轴积分输出上限, N
-    constexpr float chassis_translation_loop_out_max = 8.0f;  // 每个平动轴总输出上限, N
+    constexpr float chassis_translation_loop_out_max = 6.0f;  // 每个平动轴总输出上限, N（与轮速环/角速度环统一）
     constexpr float chassis_outer_loop_d_t = 0.002f;  // 外环计算周期, s
     constexpr bool chassis_outer_loop_anti_windup = true;  // 外环条件积分抗饱和
     constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);  // 轮向电机减速比
