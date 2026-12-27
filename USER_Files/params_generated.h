@@ -32,14 +32,18 @@ namespace Params
     constexpr float chassis_wheel_pid_d_t[4] = {0.002f, 0.002f, 0.002f, 0.002f};  // 四轮轮速 PID 计算周期, s; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_dead_zone[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
     constexpr bool chassis_wheel_pid_anti_windup[4] = {true, true, true, true};  // 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
-    constexpr float chassis_yaw_angle_kp = 4.0f;  // 偏航控制: 有旋转指令时只输出手柄要求的角速度, 不累加航向目标;
-    constexpr float chassis_yaw_angle_ki = 0.4f;  // 积分增益, (rad/s)/(rad·s) = 1/s²
-    constexpr float chassis_yaw_angle_kd = 0.0f;  // 微分增益, s; 陀螺融合角有噪声, 先不用
-    constexpr float chassis_yaw_angle_feedforward = 0.0f;  // 前馈增益, 先不用（期望角速度已直接作为前馈）
-    constexpr float chassis_yaw_angle_i_out_max = 0.35f;  // 直行保持时积分项输出的最大纠偏角速度, rad/s
-    constexpr float chassis_yaw_angle_out_max = 1.6f;  // 直行保持时角度环总速度修正上限, rad/s
-    constexpr float chassis_yaw_angle_d_t = 0.002f;  // 角度环计算周期, s
-    constexpr bool chassis_yaw_angle_anti_windup = true;  // 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
+    constexpr float chassis_yaw_rate_loop_kp = 0.12f;  // 轮端力矩修正 N·m / (rad/s)
+    constexpr float chassis_yaw_rate_loop_ki = 0.08f;  // N·m / (rad/s·s)
+    constexpr float chassis_yaw_rate_loop_kd = 0.0f;  // 暂不使用 D
+    constexpr float chassis_yaw_rate_loop_i_out_max = 0.15f;  // 积分项输出上限, N·m/轮
+    constexpr float chassis_yaw_rate_loop_out_max = 0.35f;  // 外环总输出上限, N·m/轮
+    constexpr float chassis_translation_loop_kp = 50.0f;  // 整车广义力 N / (m/s)
+    constexpr float chassis_translation_loop_ki = 30.0f;  // 整车广义力 N / (m/s·s)
+    constexpr float chassis_translation_loop_kd = 0.0f;  // 暂不使用 D
+    constexpr float chassis_translation_loop_i_out_max = 2.0f;  // 每个平动轴积分输出上限, N
+    constexpr float chassis_translation_loop_out_max = 8.0f;  // 每个平动轴总输出上限, N
+    constexpr float chassis_outer_loop_d_t = 0.002f;  // 外环计算周期, s
+    constexpr bool chassis_outer_loop_anti_windup = true;  // 外环条件积分抗饱和
     constexpr float chassis_gearbox_rate = (3591.0f / 187.0f);  // 轮向电机减速比
     constexpr float chassis_wheel_radius = 0.076f;  // 轮组半径, m
     constexpr float chassis_wheel_to_core_distance[4] = {0.35f, 0.35f, 0.35f, 0.35f};  // 四轮轮心到底盘中心的距离列表, m; 顺序 wheel[0..3]=右后/左后/左前/右前

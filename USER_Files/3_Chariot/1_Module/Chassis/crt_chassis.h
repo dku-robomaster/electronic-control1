@@ -71,9 +71,10 @@ public:
     // 输出为该轮轮端力矩指令 N·m, Dynamics 再除以力矩常数得到电流。
     Class_PID PID_Wheel[4];
 
-    // 偏航角外环: 目标为期望航向连续角, 反馈为 BMI088 融合偏航角连续展开值;
-    // 输出 rad/s 角速度修正, 与手柄角速度前馈相加后交给逆解与四轮内环。
-    Class_PID PID_YawAngle;
+    // 整车上层力矩修正环：轮速 PID 始终作为最内层速度环运行。
+    Class_PID PID_YawRate;
+    Class_PID PID_Translation_X;
+    Class_PID PID_Translation_Y;
 
     // 底盘陀螺仪
     Class_AHRS_BMI088 *AHRS_Chassis;
@@ -121,8 +122,11 @@ public:
     // 逆解算后的各轮目标角速度, rad/s（index 同 Motor_Wheel：0右后 1左后 2左前 3右前）
     inline float Get_Target_Wheel_Omega(int index);
 
-    // 斜坡与航向角外环修正后真正进逆解的自转角速度目标, rad/s（正 = 逆时针）
+    // 斜坡后真正进逆解的自转角速度目标, rad/s。
     inline float Get_Effective_Target_Omega();
+
+    // 本拍上层速度环叠加到第 index 个轮速 PID 上的力矩修正, N·m。
+    inline float Get_Outer_Loop_Torque(int index);
 
     inline void Set_Power_Limit_Max(float __Power_Limit_Max);
 
@@ -236,18 +240,11 @@ protected:
     float Target_Velocity_Y_Smooth = 0.0f;
     float Target_Omega_Smooth = 0.0f;
 
-    // 陀螺偏航角连续展开值, rad。Angle_Yaw 每圈在 ±π 跳变, 这里按每拍增量展开。
-    float Gyro_Yaw_Angle = 0.0f;
-    float Gyro_Yaw_Raw_Prev = 0.0f;
-    bool Gyro_Yaw_Angle_Valid = false;
-    // 直行保持目标：锁角那拍的陀螺航向角，之后保持不动供偏航角 PID 纠偏。
-    // 手柄主动旋转期间不更新、不累加这个目标。
-    float Target_Gyro_Yaw_Angle = 0.0f;
-    bool Yaw_Angle_Hold_Ready = false;
-    // 旋转指令消失后，等待车体停稳再锁定新航向的连续 2 ms 拍数。
-    uint16_t Yaw_Lock_Settle_Ticks = 0U;
-    // 角速度前馈 + 偏航角外环修正后的最终期望角速度, rad/s; 逆解使用它。
+    // 斜坡后送逆解的旋转目标。
     float Effective_Target_Omega = 0.0f;
+    // 上层力矩修正环的输出（每轮 N·m）与当前模式缓存。
+    float Outer_Loop_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    int32_t Outer_Loop_Mode = 0;
     // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。
     uint16_t Stationary_Gyro_Ticks = 0U;
 
@@ -263,7 +260,7 @@ protected:
     
     void Velocity_Ramp_Update();
 
-    void Yaw_Angle_Loop_Update();
+    void Outer_Loop_Torque_Update();
 
     void _Power_Limit_Control();
 
@@ -326,17 +323,17 @@ inline float Class_Chassis::Get_Now_AHRS_Omega()
     {
         return 0.0f;   // 陀螺仪未就绪: 没有可信角速度, 不给旧值/伪造值
     }
-    return (-AHRS_Chassis->Get_World_Omega_Z());
+    return (AHRS_Chassis->Get_Yaw_Omega_Clockwise());
 }
 
 inline float Class_Chassis::Get_Gyro_Yaw_Angle()
 {
-    return (Gyro_Yaw_Angle);
+    return ((AHRS_Chassis != nullptr) ? AHRS_Chassis->Get_Continuous_Yaw_Angle() : 0.0f);
 }
 
 inline bool Class_Chassis::Is_Gyro_Yaw_Angle_Valid()
 {
-    return Gyro_Yaw_Angle_Valid;
+    return ((AHRS_Chassis != nullptr) && AHRS_Chassis->Is_Continuous_Yaw_Valid());
 }
 
 /**
@@ -441,6 +438,15 @@ inline float Class_Chassis::Get_Target_Wheel_Omega(int index)
 inline float Class_Chassis::Get_Effective_Target_Omega()
 {
     return (Effective_Target_Omega);
+}
+
+inline float Class_Chassis::Get_Outer_Loop_Torque(int index)
+{
+    if (index < 0 || index > 3)
+    {
+        return 0.0f;
+    }
+    return (Outer_Loop_Torque[index]);
 }
 
 /**

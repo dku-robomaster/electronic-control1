@@ -262,6 +262,9 @@ bool Class_AHRS_BMI088::BMI088_Init_Sensor()
     Q_0 = 1.0f; Q_1 = Q_2 = Q_3 = 0.0f;
     Angle_Roll = Angle_Pitch = Angle_Yaw = 0.0f;
     Omega_X = Omega_Y = Omega_Z = World_Omega_Z = 0.0f;
+    Continuous_Yaw_Angle = 0.0f;
+    Continuous_Yaw_Raw_Prev = 0.0f;
+    Continuous_Yaw_Valid = false;
     Accelerate_X = Accelerate_Y = Accelerate_Z = 0.0f;
     Last_Time = HAL_GetTick();
     Last_Sample_Tick = Last_Time;
@@ -395,6 +398,7 @@ void Class_AHRS_BMI088::Sample_Task()
     if (!Init_Done)
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
+        Continuous_Yaw_Valid = false;
         return;
     }
 
@@ -402,6 +406,7 @@ void Class_AHRS_BMI088::Sample_Task()
     if (!Sensor_Ready)
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
+        Continuous_Yaw_Valid = false;
         Omega_X = Omega_Y = Omega_Z = 0.0f;
         Accelerate_X = Accelerate_Y = Accelerate_Z = 0.0f;
         // 在主循环上下文中重试上电/SPI 初始化失败的情况。
@@ -421,6 +426,7 @@ void Class_AHRS_BMI088::Sample_Task()
     if (!BMI088_Read_Multi(CS_Gyro_Port, CS_Gyro_Pin, BMI088_GYRO_RATE_X_LSB, buf, 6U, false))
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
+        Continuous_Yaw_Valid = false;
         return;
     }
     Raw_Gyro_X = (int16_t)((uint16_t)buf[0] | ((uint16_t)buf[1] << 8));
@@ -430,6 +436,7 @@ void Class_AHRS_BMI088::Sample_Task()
     if (!BMI088_Read_Multi(CS_Accel_Port, CS_Accel_Pin, BMI088_ACC_X_LSB, buf, 6U, true))
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
+        Continuous_Yaw_Valid = false;
         return;
     }
     Raw_Accel_X = (int16_t)((uint16_t)buf[0] | ((uint16_t)buf[1] << 8));
@@ -537,6 +544,7 @@ void Class_AHRS_BMI088::Sample_Task()
             }
         }
         Omega_X = Omega_Y = Omega_Z = World_Omega_Z = 0.0f;
+        Continuous_Yaw_Valid = false;
         Accelerate_X = ax_ms2; Accelerate_Y = ay_ms2; Accelerate_Z = az_ms2;
         ++Flag;
         return;
@@ -596,6 +604,24 @@ void Class_AHRS_BMI088::Sample_Task()
     const float r32 = 2.0f * (Q_2 * Q_3 + Q_0 * Q_1);
     const float r33 = 1.0f - 2.0f * (Q_1 * Q_1 + Q_2 * Q_2);
     World_Omega_Z = r31 * gx_rad + r32 * gy_rad + r33 * gz_rad;
+
+    // 融合后的 Angle_Yaw 顺时针为负且限在 ±pi；这里统一展开成顺时针为正的连续航向。
+    // 底盘和云台都从这里取，不再各自维护一份展开状态。
+    const float raw_yaw_clockwise = -Angle_Yaw;
+    if (!Continuous_Yaw_Valid)
+    {
+        Continuous_Yaw_Raw_Prev = raw_yaw_clockwise;
+        Continuous_Yaw_Angle = raw_yaw_clockwise;
+        Continuous_Yaw_Valid = true;
+    }
+    else
+    {
+        float delta = raw_yaw_clockwise - Continuous_Yaw_Raw_Prev;
+        while (delta > PI)  delta -= 2.0f * PI;
+        while (delta < -PI) delta += 2.0f * PI;
+        Continuous_Yaw_Angle += delta;
+        Continuous_Yaw_Raw_Prev = raw_yaw_clockwise;
+    }
 
     Omega_X = gx_rad; Omega_Y = gy_rad; Omega_Z = gz_rad;
     Accelerate_X = ax_ms2; Accelerate_Y = ay_ms2; Accelerate_Z = az_ms2;

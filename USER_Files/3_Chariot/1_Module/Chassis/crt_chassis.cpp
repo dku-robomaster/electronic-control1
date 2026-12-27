@@ -62,17 +62,37 @@ void Class_Chassis::Init()
                           Params::chassis_wheel_pid_anti_windup[i]);
     }
 
-    // 偏航角外环: 角度误差 rad -> 角速度修正 rad/s。
-    PID_YawAngle.Init(Params::chassis_yaw_angle_kp,
-                      Params::chassis_yaw_angle_ki,
-                      Params::chassis_yaw_angle_kd,
-                      Params::chassis_yaw_angle_feedforward,
-                      Params::chassis_yaw_angle_i_out_max,
-                      Params::chassis_yaw_angle_out_max,
-                      Params::chassis_yaw_angle_d_t,
-                      0.0f, 0.0f, 0.0f, 0.0f,
-                      PID_D_First_DISABLE,
-                      Params::chassis_yaw_angle_anti_windup);
+    // 整车上层力矩修正环：纯平移时用陀螺角速度，纯旋转/小陀螺时用编码器平动速度。
+    PID_YawRate.Init(Params::chassis_yaw_rate_loop_kp,
+                     Params::chassis_yaw_rate_loop_ki,
+                     Params::chassis_yaw_rate_loop_kd,
+                     0.0f,
+                     Params::chassis_yaw_rate_loop_i_out_max,
+                     Params::chassis_yaw_rate_loop_out_max,
+                     Params::chassis_outer_loop_d_t,
+                     0.0f, 0.0f, 0.0f, 0.0f,
+                     PID_D_First_DISABLE,
+                     Params::chassis_outer_loop_anti_windup);
+    PID_Translation_X.Init(Params::chassis_translation_loop_kp,
+                           Params::chassis_translation_loop_ki,
+                           Params::chassis_translation_loop_kd,
+                           0.0f,
+                           Params::chassis_translation_loop_i_out_max,
+                           Params::chassis_translation_loop_out_max,
+                           Params::chassis_outer_loop_d_t,
+                           0.0f, 0.0f, 0.0f, 0.0f,
+                           PID_D_First_DISABLE,
+                           Params::chassis_outer_loop_anti_windup);
+    PID_Translation_Y.Init(Params::chassis_translation_loop_kp,
+                           Params::chassis_translation_loop_ki,
+                           Params::chassis_translation_loop_kd,
+                           0.0f,
+                           Params::chassis_translation_loop_i_out_max,
+                           Params::chassis_translation_loop_out_max,
+                           Params::chassis_outer_loop_d_t,
+                           0.0f, 0.0f, 0.0f, 0.0f,
+                           PID_D_First_DISABLE,
+                           Params::chassis_outer_loop_anti_windup);
 
     // 轮向电机初始化 (C620 × 4, 麦轮无需舵向电机)
     // 减速比在 params.yaml 的 chassis.gearbox_rate —— 换减速箱只改那里
@@ -128,7 +148,7 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
     }
     Velocity_Ramp_Update();
 
-    Yaw_Angle_Loop_Update();
+    Outer_Loop_Torque_Update();
 
     Kinematics_Inverse_Resolution();
 
@@ -267,110 +287,88 @@ void Class_Chassis::Self_Resolution()
 /**
  * @brief 偏航控制：有旋转指令时只跟踪速度；无旋转指令时把停稳处锁为新航向并保持直行。
  */
-void Class_Chassis::Yaw_Angle_Loop_Update()
+void Class_Chassis::Outer_Loop_Torque_Update()
 {
-    constexpr float kRotationRequestEpsilon = 0.001f;
-    constexpr float kOmegaFeedforwardEpsilon = 0.01f;
-    constexpr float kYawLockOmegaMax = 0.15f;        // rad/s，低于它认为旋转已停稳
-    constexpr uint16_t kYawLockWaitMaxTicks = 200U;  // 2 ms × 200 = 0.4 s 最长等待
-
+    constexpr float kCommandEpsilon = 0.001f;
+    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
+    const bool commanded_translation =
+        fabsf(Target_Velocity_X) >= kCommandEpsilon ||
+        fabsf(Target_Velocity_Y) >= kCommandEpsilon;
+    const bool commanded_rotation = fabsf(Target_Omega) >= kCommandEpsilon;
     const bool gyro_ok = (AHRS_Chassis != nullptr) &&
                          (AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE);
-    if (!gyro_ok)
+
+    // 模式：0=无外环，1=纯平移(角速度环)，2=纯旋转(平动速度环)，
+    // 3=小陀螺(平动速度环；旋转本身保持开环)。旋转时四轮正解里旋转分量天然抵消，
+    // 所以平动反馈只剩整车真正想修的两个平动轴。
+    int32_t mode = 0;
+    if (!disabled && gyro_ok)
     {
-        Gyro_Yaw_Angle_Valid = false;
-        Yaw_Angle_Hold_Ready = false;
-        Yaw_Lock_Settle_Ticks = 0U;
-        Effective_Target_Omega = Target_Omega_Smooth;  // 没陀螺角度时退化为原来的速度模式
-        PID_YawAngle.Set_Target(0.0f);
-        PID_YawAngle.Set_Now(0.0f);
-        PID_YawAngle.Set_Integral_Error(0.0f);
-        PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
-        return;
+        if (commanded_translation && !commanded_rotation) mode = 1;
+        else if (commanded_rotation && !commanded_translation) mode = 2;
+        else if (commanded_translation && commanded_rotation) mode = 3;
     }
 
-    // BMI088 的 Angle_Yaw 是 ±π 的融合角, 且其正方向与执行器正角速度相反。
-    // 先取反到执行器同向, 再按相邻拍增量展开成连续角, 跨 ±π 时不会跳成几千度误差。
-    const float raw_yaw = -AHRS_Chassis->Get_Angle_Yaw();
-    if (!Gyro_Yaw_Angle_Valid)
+    auto reset_pid = [](Class_PID &pid) {
+        pid.Set_Target(0.0f);
+        pid.Set_Now(0.0f);
+        pid.Set_Integral_Error(0.0f);
+        pid.TIM_Calculate_PeriodElapsedCallback();
+    };
+
+    if (mode != Outer_Loop_Mode)
     {
-        Gyro_Yaw_Raw_Prev = raw_yaw;
-        Gyro_Yaw_Angle = raw_yaw;
-        Gyro_Yaw_Angle_Valid = true;
-    }
-    else
-    {
-        float delta = raw_yaw - Gyro_Yaw_Raw_Prev;
-        while (delta > PI)  delta -= 2.0f * PI;
-        while (delta < -PI) delta += 2.0f * PI;
-        Gyro_Yaw_Angle += delta;
-        Gyro_Yaw_Raw_Prev = raw_yaw;
+        reset_pid(PID_YawRate);
+        reset_pid(PID_Translation_X);
+        reset_pid(PID_Translation_Y);
+        Outer_Loop_Mode = mode;
     }
 
-    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
-    const bool dead_zone = !disabled &&
-        fabsf(Target_Velocity_X_Smooth) < 0.01f &&
-        fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
-        fabsf(Target_Omega_Smooth)    < 0.01f;
-    if (disabled || dead_zone)
+    for (int i = 0; i < 4; i++)
     {
-        Yaw_Angle_Hold_Ready = false;
-        Yaw_Lock_Settle_Ticks = 0U;
-        Effective_Target_Omega = 0.0f;
-        PID_YawAngle.Set_Target(0.0f);
-        PID_YawAngle.Set_Now(0.0f);
-        PID_YawAngle.Set_Integral_Error(0.0f);
-        PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
-        return;
+        Outer_Loop_Torque[i] = 0.0f;
     }
+    Effective_Target_Omega = Target_Omega_Smooth;
 
-    const float omega_ff = Target_Omega_Smooth;
-    const bool operator_requests_rotation = fabsf(Target_Omega) >= kRotationRequestEpsilon;
-    const bool omega_feedforward_active = fabsf(omega_ff) >= kOmegaFeedforwardEpsilon;
-
-    // 旋转指令存在：只把斜坡后的手柄角速度送给轮速逆解，不累加角度、不运行位置环。
-    // 实际追不上时，下一拍仍然只追当时的手柄速度，不会留下以后再补的角度。
-    if (operator_requests_rotation || omega_feedforward_active)
+    if (mode == 1)
     {
-        Yaw_Angle_Hold_Ready = false;
-        Yaw_Lock_Settle_Ticks = 0U;
-        PID_YawAngle.Set_Target(0.0f);
-        PID_YawAngle.Set_Now(0.0f);
-        PID_YawAngle.Set_Integral_Error(0.0f);
-        PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
-        Effective_Target_Omega = omega_ff;
-        return;
-    }
-
-    // 手柄已松开、旋转前馈也降到 0，但惯性和制动可能还在转。只等很短一段时间，
-    // 等车体基本停稳再把“当前实际航向”锁成新的直行保持目标，避免刚松手就回拉。
-    if (!Yaw_Angle_Hold_Ready)
-    {
-        const float yaw_rate = Get_Now_AHRS_Omega();
-        if ((fabsf(yaw_rate) > kYawLockOmegaMax) &&
-            (Yaw_Lock_Settle_Ticks < kYawLockWaitMaxTicks))
+        // 纯平移：整车角速度目标 0，用 AHRS 的世界竖直轴实际角速度做闭环。
+        // 输出为每轮同号的力矩修正 N·m，和轮速 PID 力矩一起统一缩放。
+        PID_YawRate.Set_Target(0.0f);
+        PID_YawRate.Set_Now(Get_Now_AHRS_Omega());
+        PID_YawRate.TIM_Calculate_PeriodElapsedCallback();
+        float torque_yaw = PID_YawRate.Get_Out();
+        if (isnan(torque_yaw)) torque_yaw = 0.0f;
+        for (int i = 0; i < 4; i++)
         {
-            ++Yaw_Lock_Settle_Ticks;
-            PID_YawAngle.Set_Target(0.0f);
-            PID_YawAngle.Set_Now(0.0f);
-            PID_YawAngle.Set_Integral_Error(0.0f);
-            PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
-            Effective_Target_Omega = omega_ff;
-            return;
+            Outer_Loop_Torque[i] = torque_yaw;
         }
-        Target_Gyro_Yaw_Angle = Gyro_Yaw_Angle;
-        Yaw_Angle_Hold_Ready = true;
-        Yaw_Lock_Settle_Ticks = 0U;
-        PID_YawAngle.Set_Integral_Error(0.0f);
     }
+    else if (mode == 2 || mode == 3)
+    {
+        // 纯旋转：目标平动速度=0；小陀螺：目标为经枪口坐标换算后的平动目标。
+        // 反馈用四轮编码器正解 Now_Velocity_X/Y；旋转分量在正解里抵消，
+        // 两个 PID 输出整车广义力 Fx/Fy(N)，按轮推力方向投影成各轮力矩修正 N·m。
+        PID_Translation_X.Set_Target(Target_Velocity_X_Smooth);
+        PID_Translation_X.Set_Now(Now_Velocity_X);
+        PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
+        PID_Translation_Y.Set_Target(Target_Velocity_Y_Smooth);
+        PID_Translation_Y.Set_Now(Now_Velocity_Y);
+        PID_Translation_Y.TIM_Calculate_PeriodElapsedCallback();
 
-    // 直行保持：目标固定为锁角时的航向；车实际偏多少，角度 PID 的输出就是多少修正。
-    PID_YawAngle.Set_Target(Target_Gyro_Yaw_Angle);
-    PID_YawAngle.Set_Now(Gyro_Yaw_Angle);
-    PID_YawAngle.TIM_Calculate_PeriodElapsedCallback();
-    float omega_trim = PID_YawAngle.Get_Out();
-    if (isnan(omega_trim)) omega_trim = 0.0f;
-    Effective_Target_Omega = omega_trim;
+        float force_x = PID_Translation_X.Get_Out();
+        float force_y = PID_Translation_Y.Get_Out();
+        if (isnan(force_x)) force_x = 0.0f;
+        if (isnan(force_y)) force_y = 0.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            const float force_wheel =
+                force_x * arm_cos_f32(Wheel_Azimuth[i]) +
+                force_y * arm_sin_f32(Wheel_Azimuth[i]);
+            // 四轮投影矩阵的伪逆尺度为 1/2；轮端力矩 = 轮推力 × 轮半径。
+            Outer_Loop_Torque[i] = 0.5f * Wheel_Radius * force_wheel;
+        }
+    }
 }
 
 /**
@@ -553,7 +551,9 @@ void Class_Chassis::Output_To_Motor()
         float wheel_pid_torque_scale = 1.0f;
         for (int i = 0; i < 4; i++)
         {
-            float pid_torque = PID_Wheel[i].Get_Unsaturated_Out();
+            // 内外环力矩合并：轮速 PID 力矩 + 本拍整车速度/角速度外环修正。
+            float pid_torque =
+                PID_Wheel[i].Get_Unsaturated_Out() + Outer_Loop_Torque[i];
             if (isnan(pid_torque)) pid_torque = 0.0f;
             wheel_pid_torque[i] = pid_torque;
 

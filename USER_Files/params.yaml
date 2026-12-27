@@ -67,30 +67,25 @@ chassis:
   wheel_pid_dead_zone: [0.0, 0.0, 0.0, 0.0]          # 四轮轮速 PID 误差死区, rad/s; 顺序=右后/左后/左前/右前
   # 单轮 PID 是否启用条件积分抗饱和（只防 PID 自己 6 N·m 输出饱和）
   wheel_pid_anti_windup: [true, true, true, true]     # 四轮轮速 PID 条件积分抗饱和开关; 顺序=右后/左后/左前/右前
-  # 偏航控制: 有旋转指令时只输出手柄要求的角速度, 不累加航向目标;
-  # 无旋转指令时等车体停稳, 把停稳处的实测航向锁为直行保持目标, 由下面 PID 输出纠偏角速度。
-  # 比例增益, (rad/s)/rad = 1/s
-  # 2026-12-27 v12：1.5 -> 4.0。v11 满杆平移时 wheelFactor 打到 1.0 但车头被轮间打滑
-  # 带偏约 0.9 rad，主机角速度冲到 1.3 rad/s 且航向环输出顶到 0.80 饱和：kp=1.5 在 0.3 rad
-  # 误差下只给 0.45 rad/s 纠正量，压不住起步偏航。提到 4.0 后 0.1 rad 误差即给 0.4 rad/s。
-  yaw_angle_kp: 4.0
-  # 积分增益, (rad/s)/(rad·s) = 1/s²
-  # 2026-12-27 v12：0.15 -> 0.4，配合 kp 提高消除持续偏置（轮间摩擦/重心偏）。
-  yaw_angle_ki: 0.4
-  # 微分增益, s; 陀螺融合角有噪声, 先不用
-  yaw_angle_kd: 0.0
-  # 前馈增益, 先不用（期望角速度已直接作为前馈）
-  yaw_angle_feedforward: 0.0
-  # 直行保持时积分项输出的最大纠偏角速度, rad/s
-  # 2026-12-27 v12：0.20 -> 0.35，给积分更多航向偏置补偿权限。
-  yaw_angle_i_out_max: 0.35
-  # 直行保持时角度环总速度修正上限, rad/s
-  # 2026-12-27 v12：0.80 -> 1.6，避免起步/受扰后航向修正被 0.80 截顶（v11 已饱和）。
-  yaw_angle_out_max: 1.6
-  # 角度环计算周期, s
-  yaw_angle_d_t: 0.002
-  # 角度环条件积分抗饱和开关（只防角度环自己输出饱和）
-  yaw_angle_anti_windup: true
+  # ── 整车外环：轮速 PID 之上的力矩修正，不再使用航向角外环 ──
+  # 纯平移时使用整车角速度环：目标 0 rad/s，反馈 AHRS 世界竖直轴角速度；
+  # 输出为每个轮子同号的力矩修正 N·m，随后与轮速 PID 力矩一起统一比例限幅。
+  yaw_rate_loop_kp: 0.12            # 轮端力矩修正 N·m / (rad/s)
+  yaw_rate_loop_ki: 0.08            # N·m / (rad/s·s)
+  yaw_rate_loop_kd: 0.0             # 暂不使用 D
+  yaw_rate_loop_i_out_max: 0.15     # 积分项输出上限, N·m/轮
+  yaw_rate_loop_out_max: 0.35       # 外环总输出上限, N·m/轮
+  # 纯旋转或小陀螺时使用两轴整车平动速度环：
+  # 反馈为四轮编码器正解 Now_Velocity_X/Y（旋转分量在正解中天然抵消）；
+  # PID 输出为整车广义力 N，按轮系投影为各轮力矩修正 N·m。
+  translation_loop_kp: 50.0         # 整车广义力 N / (m/s)
+  translation_loop_ki: 30.0         # 整车广义力 N / (m/s·s)
+  translation_loop_kd: 0.0          # 暂不使用 D
+  translation_loop_i_out_max: 2.0   # 每个平动轴积分输出上限, N
+  translation_loop_out_max: 8.0     # 每个平动轴总输出上限, N
+  # 两个外环共用的计算周期与条件积分抗饱和开关
+  outer_loop_d_t: 0.002             # 外环计算周期, s
+  outer_loop_anti_windup: true      # 外环条件积分抗饱和
   # 轮向电机减速比
   gearbox_rate: 3591.0f / 187.0f
   # 轮组半径, m

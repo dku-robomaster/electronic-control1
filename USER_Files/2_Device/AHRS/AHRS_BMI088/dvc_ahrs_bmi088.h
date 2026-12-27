@@ -69,6 +69,11 @@ public:
     inline float Get_Omega_Z();
     // 用当前四元数把机体三轴角速度投影到世界竖直轴，单位 rad/s（向上为正）。
     inline float Get_World_Omega_Z();
+    // 统一给底盘/云台使用：顺时针为正的世界竖直轴角速度, rad/s。
+    inline float Get_Yaw_Omega_Clockwise();
+    // 连续展开的顺时针为正航向角, rad；跨 ±pi 不跳变。
+    inline float Get_Continuous_Yaw_Angle();
+    inline bool Is_Continuous_Yaw_Valid();
     inline int16_t Get_Raw_Gyro_Z();
     inline uint16_t Get_Calibrate_Count();
     inline bool Get_Sensor_Ready();
@@ -173,6 +178,10 @@ protected:
     float Omega_Y = 0.0f;
     float Omega_Z = 0.0f;
     float World_Omega_Z = 0.0f;
+    // 航向的连续展开状态；正方向为顺时针。
+    float Continuous_Yaw_Angle = 0.0f;
+    float Continuous_Yaw_Raw_Prev = 0.0f;
+    bool Continuous_Yaw_Valid = false;
     // 加速度 m/s^2
     float Accelerate_X = 0.0f;
     float Accelerate_Y = 0.0f;
@@ -210,6 +219,9 @@ inline float Class_AHRS_BMI088::Get_Omega_X() { return Omega_X; }
 inline float Class_AHRS_BMI088::Get_Omega_Y() { return Omega_Y; }
 inline float Class_AHRS_BMI088::Get_Omega_Z() { return Omega_Z; }
 inline float Class_AHRS_BMI088::Get_World_Omega_Z() { return World_Omega_Z; }
+inline float Class_AHRS_BMI088::Get_Yaw_Omega_Clockwise() { return -World_Omega_Z; }
+inline float Class_AHRS_BMI088::Get_Continuous_Yaw_Angle() { return Continuous_Yaw_Angle; }
+inline bool Class_AHRS_BMI088::Is_Continuous_Yaw_Valid() { return Continuous_Yaw_Valid; }
 inline void Class_AHRS_BMI088::Set_Zero_Rate_Update(bool __Enable) { Zero_Rate_Update_Request = __Enable; }
 inline int16_t Class_AHRS_BMI088::Get_Raw_Gyro_Z() { return Raw_Gyro_Z; }
 inline uint16_t Class_AHRS_BMI088::Get_Calibrate_Count() { return Calibrate_Count; }
