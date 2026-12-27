@@ -83,6 +83,60 @@ void Class_Chassis::Init()
     Motor_Wheel[3].Init(&hcan2, Motor_DJI_ID_0x202, Motor_DJI_Control_Method_CURRENT, Params::chassis_gearbox_rate, Motor_DJI_Power_Limit_Status_ENABLE, Params::motor_c620_current_max);
 }
 
+
+/**
+ * @brief TIM定时器中断解算回调函数
+ *
+ */
+void Class_Chassis::TIM_2ms_Resolution_PeriodElapsedCallback()
+{
+    /* [2026-09-15 修复] 陀螺仪未就绪时跳过自身解算
+     * 原因: 上电后 BMI088 需要 1000ms 零偏校准, 期间 Get_Angle_Pitch/Roll 是初值 0,
+     *       Get_Omega_Z 也是初值 0 (Status==DISABLE 时), 此时 PID 反馈全为 0 但 PID 内部
+     *       状态未定义, 容易产生残量输出, 表现就是"上电后慢慢开始转".
+     * 改为: AHRS 未 ENABLE 时直接 return, 不更新 Now_Velocity/X/Y/Omega 也不更新 Angle_*,
+     *       保留上一周期 (或初值 0) 的状态, 直到 AHRS 就绪再开始真实解算.
+     */
+    if (AHRS_Chassis == nullptr ||
+        AHRS_Chassis->Get_Status() != AHRS_BMI088_Status_ENABLE)
+    {
+        return;
+    }
+
+    Self_Resolution();
+}
+
+/**
+ * @brief TIM定时器中断控制回调函数
+ *
+ */
+void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
+{
+    // 从静止保持切回运动要快：控制周期一看到非零原始指令，立即撤销零速许可，
+    // 不等 100 ms 存活节拍，避免起步头几拍的真实转动被静止保持吞掉。
+    if (Stationary_Gyro_Ticks != 0U && AHRS_Chassis != nullptr)
+    {
+        const bool command_active =
+            fabsf(Target_Velocity_X) >= 0.001f ||
+            fabsf(Target_Velocity_Y) >= 0.001f ||
+            fabsf(Target_Omega)      >= 0.001f;
+        if (command_active)
+        {
+            Stationary_Gyro_Ticks = 0U;
+            AHRS_Chassis->Set_Zero_Rate_Update(false);
+        }
+    }
+    Velocity_Ramp_Update();
+
+    Yaw_Angle_Loop_Update();
+
+    Kinematics_Inverse_Resolution();
+
+    Output_To_Dynamics();
+
+    // 轮端力矩换算电流、前馈、刹停、输出与功率限制都在这里一次完成。
+    Output_To_Motor();
+}
 /**
  * @brief TIM定时器中断定期检测电机是否存活
  *
@@ -152,60 +206,6 @@ void Class_Chassis::_Stationary_Gyro_Bias_Update()
 }
 
 /**
- * @brief TIM定时器中断解算回调函数
- *
- */
-void Class_Chassis::TIM_2ms_Resolution_PeriodElapsedCallback()
-{
-    /* [2026-09-15 修复] 陀螺仪未就绪时跳过自身解算
-     * 原因: 上电后 BMI088 需要 1000ms 零偏校准, 期间 Get_Angle_Pitch/Roll 是初值 0,
-     *       Get_Omega_Z 也是初值 0 (Status==DISABLE 时), 此时 PID 反馈全为 0 但 PID 内部
-     *       状态未定义, 容易产生残量输出, 表现就是"上电后慢慢开始转".
-     * 改为: AHRS 未 ENABLE 时直接 return, 不更新 Now_Velocity/X/Y/Omega 也不更新 Angle_*,
-     *       保留上一周期 (或初值 0) 的状态, 直到 AHRS 就绪再开始真实解算.
-     */
-    if (AHRS_Chassis == nullptr ||
-        AHRS_Chassis->Get_Status() != AHRS_BMI088_Status_ENABLE)
-    {
-        return;
-    }
-
-    Self_Resolution();
-}
-
-/**
- * @brief TIM定时器中断控制回调函数
- *
- */
-void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
-{  
-    // 从静止保持切回运动要快：控制周期一看到非零原始指令，立即撤销零速许可，
-    // 不等 100 ms 存活节拍，避免起步头几拍的真实转动被静止保持吞掉。
-    if (Stationary_Gyro_Ticks != 0U && AHRS_Chassis != nullptr)
-    {
-        const bool command_active =
-            fabsf(Target_Velocity_X) >= 0.001f ||
-            fabsf(Target_Velocity_Y) >= 0.001f ||
-            fabsf(Target_Omega)      >= 0.001f;
-        if (command_active)
-        {
-            Stationary_Gyro_Ticks = 0U;
-            AHRS_Chassis->Set_Zero_Rate_Update(false);
-        }
-    }
-    Velocity_Ramp_Update();
-
-    Yaw_Angle_Loop_Update();
-
-    Kinematics_Inverse_Resolution();
-
-    Output_To_Dynamics();
-
-    // 轮端力矩换算电流、前馈、刹停、输出与功率限制都在这里一次完成。
-    Output_To_Motor();
-}
-
-/**
  * @brief 自身解算 (麦轮平动正解算 + AHRS 姿态反馈)
  *
  * 自转角速度不从轮速反推(麦轮编码器只能直接给平动的最小二乘反馈), 用陀螺仪:
@@ -214,8 +214,9 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
  */
 void Class_Chassis::Self_Resolution()
 {
-    // 根据轮向电机编码器计算底盘速度 (麦轮下舵向固定为 Wheel_Azimuth[i])
-
+    // 标准 X 型麦轮正解。四轮按实际接线原始方向读取：0 右后、1 左后、2 左前、3 右前。
+    // 左后和左前原始反馈与物理前进方向相反，所以符号为 [+, -, -, +]。
+    // 前进为 +Y、向右为 +X（与逆解、交互层使用同一底盘坐标）。
     Now_Velocity_X = 0.0f;
     Now_Velocity_Y = 0.0f;
 
@@ -228,35 +229,16 @@ void Class_Chassis::Self_Resolution()
     }
     bool chassis_is_still = (max_wheel_omega_abs < Params::chassis_stop_omega_deadband);
 
-    // 麦轮正解（最小二乘）：ω_i*R = vx*cos(az_i) + vy*sin(az_i)（自转项因 Σcos=Σsin=0 抵消）。
-    // 法方程对角为 Σcos²、Σsin²；±45° 布局下两者都等于 2，不是 4。
-    // 2026-12-27 v12 修复：原代码直接除以 4，把真实速度算成一半（影响遥测/视觉/trim 反馈）。
-    float sum_cos2 = 0.0f;
-    float sum_sin2 = 0.0f;
-    for (int i = 0; i < 4; i++)
+    if (!chassis_is_still)
     {
-        const float c = arm_cos_f32(Wheel_Azimuth[i]);
-        const float s = arm_sin_f32(Wheel_Azimuth[i]);
-        sum_cos2 += c * c;
-        sum_sin2 += s * s;
+        const float w_rb = Motor_Wheel[0].Get_Now_Omega();
+        const float w_lb = Motor_Wheel[1].Get_Now_Omega();
+        const float w_lf = Motor_Wheel[2].Get_Now_Omega();
+        const float w_rf = Motor_Wheel[3].Get_Now_Omega();
+        const float r_over_4 = Wheel_Radius * 0.25f;
+        Now_Velocity_X = r_over_4 * ( w_rb + w_lb - w_lf - w_rf);
+        Now_Velocity_Y = r_over_4 * ( w_rb - w_lb - w_lf + w_rf);
     }
-    if (sum_cos2 < 1e-3f) sum_cos2 = 1.0f;
-    if (sum_sin2 < 1e-3f) sum_sin2 = 1.0f;
-
-    for (int i = 0; i < 4; i++)
-    {
-        // 麦轮: 推力方向固定为 Wheel_Azimuth[i]; 已无 Wheel_Direction, 编码器原始正转即本模型正转
-        float steer_angle = Wheel_Azimuth[i];
-        float wheel_omega = Motor_Wheel[i].Get_Now_Omega();
-
-        if (!chassis_is_still)
-        {
-            Now_Velocity_X += wheel_omega * arm_cos_f32(steer_angle) * Wheel_Radius;
-            Now_Velocity_Y += wheel_omega * arm_sin_f32(steer_angle) * Wheel_Radius;
-        }
-    }
-    Now_Velocity_X /= sum_cos2;
-    Now_Velocity_Y /= sum_sin2;
 
     // 姿态解算 (来自陀螺仪, 带 NaN 保护)
     float pitch = -AHRS_Chassis->Get_Angle_Pitch();
@@ -392,21 +374,23 @@ void Class_Chassis::Yaw_Angle_Loop_Update()
 }
 
 /**
- * @brief 运动学逆解算 (麦轮: 反解到每个轮子的"沿推力方向"的线速度)
+ * @brief 标准 X 型麦轮逆解算：底盘速度 → 四轮原始角速度。
  *
  */
 void Class_Chassis::Kinematics_Inverse_Resolution()
 {
+    constexpr float kProjectionToMecanum = 1.41421356237f;
+    const float vx = Target_Velocity_X_Smooth;
+    const float vy = Target_Velocity_Y_Smooth;
     for (int i = 0; i < 4; i++)
     {
-        // 轮心速度（由平动+转动合成）
-        float vx_c = Target_Velocity_X_Smooth - Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_sin_f32(Wheel_Position_Angle[i]);
-        float vy_c = Target_Velocity_Y_Smooth + Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_cos_f32(Wheel_Position_Angle[i]);
-        
-        // 沿推力方向投影
-        float v_linear = vx_c * arm_cos_f32(Wheel_Azimuth[i]) + vy_c * arm_sin_f32(Wheel_Azimuth[i]);
-        
-        // 转换为轮子角速度（带符号）
+        const float translation_projection =
+            vx * arm_cos_f32(Wheel_Azimuth[i]) + vy * arm_sin_f32(Wheel_Azimuth[i]);
+        const float rotation_projection =
+            Effective_Target_Omega * Wheel_To_Core_Distance[i] *
+            arm_sin_f32(Wheel_Azimuth[i] - Wheel_Position_Angle[i]);
+        const float v_linear =
+            kProjectionToMecanum * (translation_projection + rotation_projection);
         Target_Wheel_Omega[i] = v_linear / Wheel_Radius;
     }
 }
