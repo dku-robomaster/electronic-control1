@@ -784,9 +784,9 @@ interaction:
   # 2026-12-27：按实车测试要求，从队友临时值 2.0 恢复为 3.2 m/s。
   chassis_velocity_max_normal: 3.2
   chassis_velocity_max_boost: 4.4  # 超级电容加速模式最大平移速度, m/s
-  # 旋转按钮按下时的目标角速度幅值, rad/s。4π≈12.566, 5π≈15.708。
-  # 2026-12-27：按实车测试要求，从队友临时值 6.0 恢复为 4π rad/s。
-  chassis_omega_max_normal: 4.0f * PI
+  # 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
+  # 2026-12-27：普通模式最大旋转目标角速度改为 8.0 rad/s。
+  chassis_omega_max_normal: 8.0
   chassis_omega_max_boost: 5.0f * PI  # 超级电容加速模式最大自转角速度, rad/s
   # 手柄摇杆中点原始值
   dr16_rocker_offset: 1024.0
