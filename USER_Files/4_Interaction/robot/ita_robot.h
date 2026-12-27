@@ -110,6 +110,17 @@ public:
                (Bootloader_Shutdown_Ticks >= Bootloader_Zero_Output_Ticks);
     }
 
+    bool Is_Application_Reset_Active() const
+    {
+        return (Application_Reset_Active != false);
+    }
+
+    bool Is_Application_Reset_Ready() const
+    {
+        return (Application_Reset_Active != false) &&
+               (Application_Reset_Ticks >= Bootloader_Zero_Output_Ticks);
+    }
+
 protected:
     // 初始化相关常量
 
@@ -167,6 +178,10 @@ protected:
     volatile bool Bootloader_Start_Armed = false;
     volatile bool Bootloader_Shutdown_Active = false;
     volatile uint32_t Bootloader_Shutdown_Ticks = 0U;
+    // Home 字段（手柄减号 / 软件复位键）：先安全清零，再重新启动 Application，
+    // 不进 Bootloader。与 START 回烧录的模式互斥。
+    volatile bool Application_Reset_Active = false;
+    volatile uint32_t Application_Reset_Ticks = 0U;
     static constexpr uint32_t Bootloader_Zero_Output_Ticks = 30U;
 
     // 读变量

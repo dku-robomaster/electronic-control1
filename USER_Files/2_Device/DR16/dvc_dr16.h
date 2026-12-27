@@ -305,6 +305,11 @@ public:
      */
     void Send_Telemetry(const float *values, uint8_t num);
 
+    /**
+     * @brief 给上位机发送控制通知行（#RESET / #BOOTLOADER），不进入数值绘制。
+     */
+    void Send_Control_Notice(const char *notice);
+
     void TIM_100ms_Alive_PeriodElapsedCallback();
 
     void TIM_1ms_Calculate_PeriodElapsedCallback();

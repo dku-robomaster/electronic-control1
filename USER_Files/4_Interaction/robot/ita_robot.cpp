@@ -16,6 +16,25 @@
 
 #include <cstring>
 
+namespace {
+
+void Zero_All_Can_Tx_Buffers()
+{
+    std::memset(CAN1_0x1ff_Tx_Data, 0, 8U);
+    std::memset(CAN1_0x200_Tx_Data, 0, 8U);
+    std::memset(CAN1_0x2ff_Tx_Data, 0, 8U);
+    std::memset(CAN1_0x2fe_Tx_Data, 0, 8U);
+    std::memset(CAN1_0x1fe_Tx_Data, 0, 8U);
+    std::memset(CAN2_0x1ff_Tx_Data, 0, 8U);
+    std::memset(CAN2_0x200_Tx_Data, 0, 8U);
+    std::memset(CAN2_0x2ff_Tx_Data, 0, 8U);
+    std::memset(CAN2_0x2fe_Tx_Data, 0, 8U);
+    std::memset(CAN2_0x1fe_Tx_Data, 0, 8U);
+    std::memset(CAN_Supercap_Tx_Data, 0, 8U);
+}
+
+}  // namespace
+
 /**
  * @brief 控制交互端初始化
  *
@@ -25,6 +44,8 @@ void Class_Robot::Init()
     Bootloader_Start_Armed = false;
     Bootloader_Shutdown_Active = false;
     Bootloader_Shutdown_Ticks = 0U;
+    Application_Reset_Active = false;
+    Application_Reset_Ticks = 0U;
 
 #if LAUNCHER_BENCH
     // 台架版：只初始化发射机构；键鼠上位机帧走 USART1（COM5，DR16 链路）。
@@ -87,7 +108,7 @@ void Class_Robot::Init()
  */
 void Class_Robot::Loop()
 {
-    if (Bootloader_Shutdown_Active)
+    if (Bootloader_Shutdown_Active || Application_Reset_Active)
     {
         return;
     }
@@ -172,6 +193,16 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
 #if LAUNCHER_BENCH
     // 台架版：键鼠上位机帧（DR16 兼容）→ 发射机构交互状态机 → 电机控制环。
     DR16.TIM_1ms_Calculate_PeriodElapsedCallback();
+    if (DR16.Get_Status() == DR16_Status_ENABLE)
+    {
+        if (DR16.Get_Home() == 1.0f && !Bootloader_Shutdown_Active &&
+            !Application_Reset_Active)
+        {
+            Application_Reset_Active = true;
+            Application_Reset_Ticks = 0U;
+            Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
+        }
+    }
     const Enum_DR16_Key_Status start_key = DR16.Get_Pad_Button_Start();
     if (DR16.Get_Status() == DR16_Status_ENABLE)
     {
@@ -181,7 +212,7 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
             Bootloader_Start_Armed = true;
         }
         if (Bootloader_Start_Armed && start_key != DR16_Key_Status_FREE &&
-            !Bootloader_Shutdown_Active)
+            !Bootloader_Shutdown_Active && !Application_Reset_Active)
         {
             Bootloader_Shutdown_Active = true;
             Bootloader_Shutdown_Ticks = 0U;
@@ -192,22 +223,19 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
     }
     if (Bootloader_Shutdown_Active)
     {
-        // 每个控制拍都把原始 CAN 发送缓冲清成 0 A；由调度器紧接的 CAN
-        // 发送任务连续发出，保证所有电调先收到零电流，再拆除外设。
-        std::memset(CAN1_0x1ff_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x200_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x2ff_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x2fe_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x1fe_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x1ff_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x200_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x2ff_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x2fe_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x1fe_Tx_Data, 0, 8U);
-        std::memset(CAN_Supercap_Tx_Data, 0, 8U);
+        Zero_All_Can_Tx_Buffers();
         if (Bootloader_Shutdown_Ticks < Bootloader_Zero_Output_Ticks)
         {
             ++Bootloader_Shutdown_Ticks;
+        }
+        return;
+    }
+    if (Application_Reset_Active)
+    {
+        Zero_All_Can_Tx_Buffers();
+        if (Application_Reset_Ticks < Bootloader_Zero_Output_Ticks)
+        {
+            ++Application_Reset_Ticks;
         }
         return;
     }
@@ -217,6 +245,21 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
 #else
     // 遥控器处理上升沿下降沿
     DR16.TIM_1ms_Calculate_PeriodElapsedCallback();
+
+    // Home 字段（减号 / 复位键）：不直接硬件复位，先进入 30 ms 全零电流的
+    // Application 内重启流程；重新进应用时不会经过 Bootloader。
+    if (DR16.Get_Status() == DR16_Status_ENABLE)
+    {
+        if (DR16.Get_Home() == 1.0f && !Bootloader_Shutdown_Active &&
+            !Application_Reset_Active)
+        {
+            Application_Reset_Active = true;
+            Application_Reset_Ticks = 0U;
+            Chassis.Set_Chassis_Control_Type(Chassis_Control_Type_DISABLE);
+            Gimbal.Set_Gimbal_Control_Type(Gimbal_Control_Type_DISABLE);
+            Booster.Set_Booster_Control_Type(Booster_Control_Type_DISABLE);
+        }
+    }
 
     // START：先松开过一次才武装；按下后锁存，持续按住也只进入一次。
     const Enum_DR16_Key_Status start_key = DR16.Get_Pad_Button_Start();
@@ -228,7 +271,7 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
             Bootloader_Start_Armed = true;
         }
         if (Bootloader_Start_Armed && start_key != DR16_Key_Status_FREE &&
-            !Bootloader_Shutdown_Active)
+            !Bootloader_Shutdown_Active && !Application_Reset_Active)
         {
             Bootloader_Shutdown_Active = true;
             Bootloader_Shutdown_Ticks = 0U;
@@ -241,22 +284,19 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
     }
     if (Bootloader_Shutdown_Active)
     {
-        // 高层的“失能”仍可能做位置保持或刹车。这里直接清空原始 CAN 发送缓冲，
-        // 每个控制拍由调度器的 TIM_CAN 发送真实 0 A 指令，共保持 30 ms。
-        std::memset(CAN1_0x1ff_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x200_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x2ff_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x2fe_Tx_Data, 0, 8U);
-        std::memset(CAN1_0x1fe_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x1ff_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x200_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x2ff_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x2fe_Tx_Data, 0, 8U);
-        std::memset(CAN2_0x1fe_Tx_Data, 0, 8U);
-        std::memset(CAN_Supercap_Tx_Data, 0, 8U);
+        Zero_All_Can_Tx_Buffers();
         if (Bootloader_Shutdown_Ticks < Bootloader_Zero_Output_Ticks)
         {
             ++Bootloader_Shutdown_Ticks;
+        }
+        return;
+    }
+    if (Application_Reset_Active)
+    {
+        Zero_All_Can_Tx_Buffers();
+        if (Application_Reset_Ticks < Bootloader_Zero_Output_Ticks)
+        {
+            ++Application_Reset_Ticks;
         }
         return;
     }
@@ -283,11 +323,6 @@ void Class_Robot::TIM_1ms_Calculate_Callback()
 // Status_Control 在 1 ms 周期更新小陀螺状态；Chassis_Control 同样处于启用状态。
 void Class_Robot::Status_Control()
 {
-    if (DR16.Get_Home() == 1)
-    {
-        HAL_NVIC_SystemReset();
-    }
-
     // 判断遥控器状态是否正常，不在线或急停直接断控
     if (DR16.Get_Status() == DR16_Status_DISABLE)
     {

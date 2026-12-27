@@ -536,4 +536,22 @@ void Class_DR16::Send_Telemetry(const float *values, uint8_t num)
     DR16_Send_Raw(txbuf, length);
 }
 
+void Class_DR16::Send_Control_Notice(const char *notice)
+{
+    if (notice == nullptr)
+    {
+        return;
+    }
+    uint8_t txbuf[32];
+    uint16_t length = 0U;
+    while ((notice[length] != '\0') && (length + 2U < sizeof(txbuf)))
+    {
+        txbuf[length] = (uint8_t)notice[length];
+        ++length;
+    }
+    txbuf[length++] = '\r';
+    txbuf[length++] = '\n';
+    DR16_Send_Raw(txbuf, length);
+}
+
 /************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

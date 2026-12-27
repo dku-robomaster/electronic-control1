@@ -78,35 +78,39 @@ Class_Robot robot;
 // Application 位于 0x08020000（sector 5 起），sector 0 起为 Bootloader。
 constexpr uint32_t kBootloaderBaseAddress = 0x08000000UL;
 constexpr uint32_t kApplicationBaseAddress = 0x08020000UL;
+constexpr uint32_t kApplicationEndAddress = 0x08100000UL;  // 896 KiB 应用区上界（不含）
 constexpr uint32_t kSramStartAddress = 0x20000000UL;
 constexpr uint32_t kSramEndAddress = 0x20020000UL;
 
 /**
- * @brief START 安全关机完成后，停止应用外设并跳回 Bootloader 复位入口。
+ * @brief 安全关机完成后，停止应用外设并跳转到指定固件的复位入口。
  *
  * 调用前 TIM2 调度器已连续 30 ms 发送四轮/云台/发射机构全 0 A。
- * 这里不再触发普通软复位，而是恢复 Bootloader 所需的时钟/外设状态、
- * 切回 Bootloader 向量表与栈，再把控制权交给其 Reset_Handler。
+ * 这里恢复默认时钟/外设状态，切换向量表与栈，再把控制权交给目标 Reset_Handler。
+ * 目标为 Application 时用于软件复位整车控制；目标为 Bootloader 时用于重新无线烧录。
  */
-[[noreturn]] __attribute__((noinline)) static void Jump_To_System_Bootloader(void)
+[[noreturn]] __attribute__((noinline)) static void Jump_To_Firmware_Image(
+    uint32_t image_base, uint32_t image_limit, bool enter_bootloader)
 {
-    const uint32_t boot_stack =
-        *reinterpret_cast<volatile uint32_t *>(kBootloaderBaseAddress);
-    const uint32_t boot_reset =
-        *reinterpret_cast<volatile uint32_t *>(kBootloaderBaseAddress + 4UL);
-    const uint32_t boot_entry = boot_reset & ~1UL;
+    const uint32_t image_stack =
+        *reinterpret_cast<volatile uint32_t *>(image_base);
+    const uint32_t image_reset =
+        *reinterpret_cast<volatile uint32_t *>(image_base + 4UL);
+    const uint32_t image_entry = image_reset & ~1UL;
 
     // 向量表异常时不允许把 MSP/PC 跳到非法地址；硬件复位仍由 Bootloader 接管。
-    if ((boot_stack < kSramStartAddress) || (boot_stack > kSramEndAddress) ||
-        ((boot_stack & 0x7UL) != 0UL) || ((boot_reset & 1UL) == 0UL) ||
-        (boot_entry < kBootloaderBaseAddress) || (boot_entry >= kApplicationBaseAddress))
+    if ((image_stack < kSramStartAddress) || (image_stack > kSramEndAddress) ||
+        ((image_stack & 0x7UL) != 0UL) || ((image_reset & 1UL) == 0UL) ||
+        (image_entry < image_base) || (image_entry >= image_limit))
     {
-        HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9, GPIO_PIN_RESET);
+        HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9,
+                          enter_bootloader ? GPIO_PIN_RESET : GPIO_PIN_SET);
         NVIC_SystemReset();
         __builtin_unreachable();
     }
 
-    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9, GPIO_PIN_RESET);
+    HAL_GPIO_WritePin(GPIOE, GPIO_PIN_9,
+                      enter_bootloader ? GPIO_PIN_RESET : GPIO_PIN_SET);
     __disable_irq();
 
     HAL_TIM_Base_Stop_IT(&htim2);
@@ -132,7 +136,7 @@ constexpr uint32_t kSramEndAddress = 0x20020000UL;
         NVIC->ICER[i] = 0xFFFFFFFFUL;
         NVIC->ICPR[i] = 0xFFFFFFFFUL;
     }
-    SCB->VTOR = kBootloaderBaseAddress;
+    SCB->VTOR = image_base;
     __DSB();
     __ISB();
 
@@ -144,7 +148,7 @@ constexpr uint32_t kSramEndAddress = 0x20020000UL;
         "cpsie i\n\t"
         "bx %1\n\t"
         :
-        : "r"(boot_stack), "r"(boot_reset)
+        : "r"(image_stack), "r"(image_reset)
         : "memory");
     __builtin_unreachable();
 }
@@ -401,9 +405,15 @@ int main(void)
       // Chassis, gimbal, launcher and CAN are all dispatched by the TIM2 scheduler.
       robot.Loop();  // BMI088 SPI sampling runs here, outside the 1 ms ISR.
       // 视觉链路（接收 / 回填 / 发送 / 1 秒存活）都在 Class_Robot::Loop() 里。
+      if (robot.Is_Application_Reset_Ready())
+      {
+        robot.DR16.Send_Control_Notice("#RESET");
+        Jump_To_Firmware_Image(kApplicationBaseAddress, kApplicationEndAddress, false);
+      }
       if (robot.Is_Bootloader_Jump_Ready())
       {
-        Jump_To_System_Bootloader();
+        robot.DR16.Send_Control_Notice("#BOOTLOADER");
+        Jump_To_Firmware_Image(kBootloaderBaseAddress, kApplicationBaseAddress, true);
       }
 
 #if LAUNCHER_BENCH

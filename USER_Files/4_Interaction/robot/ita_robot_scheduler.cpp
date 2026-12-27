@@ -24,7 +24,7 @@ void Robot_TIM2_PeriodElapsedCallback(void)
     robot.TIM_1ms_Calculate_Callback();
 
     // START 停机关断：只继续发零电流帧，不再跑底盘/云台/发射控制与存活检查。
-    if (robot.Is_Bootloader_Shutdown_Active())
+    if (robot.Is_Bootloader_Shutdown_Active() || robot.Is_Application_Reset_Active())
     {
         TIM_CAN_PeriodElapsedCallback();
         return;
