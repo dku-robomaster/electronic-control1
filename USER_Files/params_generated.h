@@ -24,7 +24,7 @@ namespace Params
     constexpr float chassis_wheel_resistance_omega_threshold = 1.0f;  // 摩擦阻力连续化的角速度阈值, rad/s
     constexpr float chassis_torque_constant = 0.3f;  // M3508 输出力矩常数, N·m/A: 输出力矩 = 电流 × 0.3, 所以电流 = 力矩 / 0.3。
     constexpr float chassis_wheel_pid_kp[4] = {0.15f, 0.15f, 0.15f, 0.15f};  // 四轮轮速 PID 比例增益, N·m/(rad/s); 顺序=右后/左后/左前/右前
-    constexpr float chassis_wheel_pid_ki[4] = {0.12f, 0.12f, 0.12f, 0.12f};  // 四轮轮速 PID 积分增益, N·m/(rad/s·s); 顺序=右后/左后/左前/右前
+    constexpr float chassis_wheel_pid_ki[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 积分增益, N·m/(rad/s·s); 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_kd[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 微分增益, N·m/(rad/s²); 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_feedforward[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // 四轮轮速 PID 目标变化前馈增益; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_pid_i_out_max[4] = {0.9f, 0.9f, 0.9f, 0.9f};  // 四轮轮速 PID 积分项输出上限, N·m; 顺序=右后/左后/左前/右前
