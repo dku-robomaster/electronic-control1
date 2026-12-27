@@ -306,7 +306,7 @@ namespace Params
     constexpr float interaction_dr16_mouse_yaw_angle_resolution = 1.0f;  // 鼠标 X 轴到 yaw 角的系数, rad per 计数
     constexpr float interaction_dr16_mouse_pitch_angle_resolution = 0.6f;  // 鼠标 Y 轴到 pitch 角的系数, rad per 计数
     constexpr float interaction_dr16_mouse_friction_omega_resolution = 500.0f;  // 滚轮到摩擦轮转速的系数, rad/s per 计数
-    constexpr float interaction_ahrs_chassis_omega_feedforward = 0.07f;  // 底盘 yaw 角速度前馈增益（来自陀螺）
+    constexpr float interaction_ahrs_chassis_omega_feedforward = 0.0f;  // 底盘 yaw 角速度前馈增益（来自陀螺）
     constexpr float interaction_chassis_omega_feedforward = 0.1f;  // 云台跟随底盘的前馈系数
     constexpr int interaction_restrict_enable_buffer_energy = 20;  // 缓冲能量低于它才允许重新开超容, J
     constexpr int interaction_restrict_disable_buffer_energy = 55;  // 缓冲能量高于它就断开超容, J

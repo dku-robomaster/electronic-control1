@@ -800,7 +800,7 @@ interaction:
   # 滚轮到摩擦轮转速的系数, rad/s per 计数
   dr16_mouse_friction_omega_resolution: 500.0
   # 底盘 yaw 角速度前馈增益（来自陀螺）
-  ahrs_chassis_omega_feedforward: 0.07
+  ahrs_chassis_omega_feedforward: 0.0
   # 云台跟随底盘的前馈系数
   chassis_omega_feedforward: 0.1
   # 缓冲能量低于它才允许重新开超容, J

@@ -321,6 +321,15 @@ void Class_Chassis::Outer_Loop_Torque_Update()
         reset_pid(PID_YawRate);
         reset_pid(PID_Translation_X);
         reset_pid(PID_Translation_Y);
+        Translation_Fb_Filt_X = 0.0f;
+        Translation_Fb_Filt_Y = 0.0f;
+        // 纯旋转时平动反馈含自解算残余，外环降增益到正常的 1/3；
+        // 小陀螺要追实际平动目标，恢复原增益。
+        const float gain_scale = (mode == 2) ? (1.0f / 3.0f) : 1.0f;
+        PID_Translation_X.Set_K_P(Params::chassis_translation_loop_kp * gain_scale);
+        PID_Translation_X.Set_K_I(Params::chassis_translation_loop_ki * gain_scale);
+        PID_Translation_Y.Set_K_P(Params::chassis_translation_loop_kp * gain_scale);
+        PID_Translation_Y.Set_K_I(Params::chassis_translation_loop_ki * gain_scale);
         Outer_Loop_Mode = mode;
     }
 
@@ -347,13 +356,21 @@ void Class_Chassis::Outer_Loop_Torque_Update()
     }
     else if (mode == 2)
     {
-        // 纯旋转：目标平动速度=0，车体系下直接闭环两个平动轴。
-        // 反馈用四轮编码器正解 Now_Velocity_X/Y；旋转分量在正解里抵消。
-        PID_Translation_X.Set_Target(Target_Velocity_X_Smooth);
-        PID_Translation_X.Set_Now(Now_Velocity_X);
+        // 纯旋转：目标平动速度=0；反馈先扣 0.03 m/s 死区再一阶低通，
+        // 避免正解残余/噪声被 50/30 的高增益放大成随车体旋转的修正力。
+        constexpr float kTransFbDeadband = 0.03f;
+        constexpr float kTransFbLpfAlpha = 0.15f;
+        float raw_x = Now_Velocity_X;
+        float raw_y = Now_Velocity_Y;
+        if (fabsf(raw_x) < kTransFbDeadband) raw_x = 0.0f;
+        if (fabsf(raw_y) < kTransFbDeadband) raw_y = 0.0f;
+        Translation_Fb_Filt_X += kTransFbLpfAlpha * (raw_x - Translation_Fb_Filt_X);
+        Translation_Fb_Filt_Y += kTransFbLpfAlpha * (raw_y - Translation_Fb_Filt_Y);
+        PID_Translation_X.Set_Target(0.0f);
+        PID_Translation_X.Set_Now(Translation_Fb_Filt_X);
         PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
-        PID_Translation_Y.Set_Target(Target_Velocity_Y_Smooth);
-        PID_Translation_Y.Set_Now(Now_Velocity_Y);
+        PID_Translation_Y.Set_Target(0.0f);
+        PID_Translation_Y.Set_Now(Translation_Fb_Filt_Y);
         PID_Translation_Y.TIM_Calculate_PeriodElapsedCallback();
 
         float force_x = PID_Translation_X.Get_Out();

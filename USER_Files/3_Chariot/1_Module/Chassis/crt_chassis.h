@@ -250,6 +250,9 @@ protected:
     // 两个外环各自的四轮力矩修正（每轮 N·m），分别缩放后再叠加。
     float Yaw_Loop_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float Translation_Loop_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    // 纯旋转时平动反馈死区后的低通状态。
+    float Translation_Fb_Filt_X = 0.0f;
+    float Translation_Fb_Filt_Y = 0.0f;
     float Reference_Yaw = 0.0f;
     int32_t Outer_Loop_Mode = 0;
     // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。
