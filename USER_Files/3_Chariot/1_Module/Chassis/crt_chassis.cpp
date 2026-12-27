@@ -377,13 +377,16 @@ void Class_Chassis::Outer_Loop_Torque_Update()
         const float heading = AHRS_Chassis->Get_Continuous_Yaw_Angle();
         const float c = arm_cos_f32(heading);
         const float s = arm_sin_f32(heading);
-        // body -> world（heading 顺时针为正）
+        // 内部运动学的 +Y 对应实车物理向后（交互层已按实车方向取反），
+        // 所以内部坐标相对物理“右/前”是 Y 镜像的。heading 顺时针为正时，
+        // 在内部坐标系里 body->world 应为 [[c,-s],[s,c]]；
+        // 之前误用了普通右手系的 [[c,s],[-s,c]]，旋转方向相反。
         const float target_world_x =
-            c * Target_Velocity_X_Smooth + s * Target_Velocity_Y_Smooth;
+            c * Target_Velocity_X_Smooth - s * Target_Velocity_Y_Smooth;
         const float target_world_y =
-            -s * Target_Velocity_X_Smooth + c * Target_Velocity_Y_Smooth;
-        const float actual_world_x = c * Now_Velocity_X + s * Now_Velocity_Y;
-        const float actual_world_y = -s * Now_Velocity_X + c * Now_Velocity_Y;
+            s * Target_Velocity_X_Smooth + c * Target_Velocity_Y_Smooth;
+        const float actual_world_x = c * Now_Velocity_X - s * Now_Velocity_Y;
+        const float actual_world_y = s * Now_Velocity_X + c * Now_Velocity_Y;
 
         PID_Translation_X.Set_Target(target_world_x);
         PID_Translation_X.Set_Now(actual_world_x);
@@ -396,9 +399,9 @@ void Class_Chassis::Outer_Loop_Torque_Update()
         float force_world_y = PID_Translation_Y.Get_Out();
         if (isnan(force_world_x)) force_world_x = 0.0f;
         if (isnan(force_world_y)) force_world_y = 0.0f;
-        // world -> body，再把车体系修正力投影到四个轮子的推力方向。
-        const float force_body_x = c * force_world_x - s * force_world_y;
-        const float force_body_y = s * force_world_x + c * force_world_y;
+        // 镜像内部坐标的逆变换，再把车体系修正力投影到四个轮子的推力方向。
+        const float force_body_x = c * force_world_x + s * force_world_y;
+        const float force_body_y = -s * force_world_x + c * force_world_y;
         for (int i = 0; i < 4; i++)
         {
             const float force_wheel =
