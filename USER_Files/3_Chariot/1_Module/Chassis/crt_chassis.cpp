@@ -195,8 +195,6 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
     }
     Velocity_Ramp_Update();
 
-    Velocity_Trim_Update();
-
     Yaw_Angle_Loop_Update();
 
     Kinematics_Inverse_Resolution();
@@ -394,75 +392,16 @@ void Class_Chassis::Yaw_Angle_Loop_Update()
 }
 
 /**
- * @brief 平动速度闭环修正（PI）
- *
- * 误差 = 斜坡后的目标速度 - 编码器正解速度（Now_Velocity_X/Y，v12 已修正为真实值）。
- * 输出 Velocity_Trim_X/Y 叠加进逆解，补偿开环轮速跟踪差、轮间差异与小陀螺时的平移漂移。
- * 失能 / 零指令死区 / 松杆刹停时清零，避免残留修正量在下次起步时产生冲击。
- */
-void Class_Chassis::Velocity_Trim_Update()
-{
-    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
-    const bool dead_zone = !disabled &&
-        fabsf(Target_Velocity_X_Smooth) < 0.01f &&
-        fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
-        fabsf(Target_Omega_Smooth)    < 0.01f;
-    // 松杆后 Output_To_Motor 立即切反向刹停，不经过轮速 PID；此时清掉 trim，
-    // 避免下次起步带上一轮残留的修正量。
-    const bool operator_released =
-        fabsf(Target_Velocity_X) < 0.001f &&
-        fabsf(Target_Velocity_Y) < 0.001f &&
-        fabsf(Target_Omega)      < 0.001f;
-    if (disabled || dead_zone || operator_released)
-    {
-        Velocity_Trim_X = 0.0f;
-        Velocity_Trim_Y = 0.0f;
-        Velocity_Trim_Int_X = 0.0f;
-        Velocity_Trim_Int_Y = 0.0f;
-        return;
-    }
-
-    constexpr float kDt = 0.002f;
-    const float kp = Params::chassis_velocity_trim_kp;
-    const float ki = Params::chassis_velocity_trim_ki;
-    const float out_max = Params::chassis_velocity_trim_max;
-    const float i_max = Params::chassis_velocity_trim_i_max;
-
-    // 误差 = 斜坡后的目标速度 - 编码器正解速度（v12 已修正为真实值）
-    const float ex = Target_Velocity_X_Smooth - Now_Velocity_X;
-    const float ey = Target_Velocity_Y_Smooth - Now_Velocity_Y;
-
-    Velocity_Trim_Int_X += ki * ex * kDt;
-    Velocity_Trim_Int_Y += ki * ey * kDt;
-    if (Velocity_Trim_Int_X >  i_max) Velocity_Trim_Int_X =  i_max;
-    if (Velocity_Trim_Int_X < -i_max) Velocity_Trim_Int_X = -i_max;
-    if (Velocity_Trim_Int_Y >  i_max) Velocity_Trim_Int_Y =  i_max;
-    if (Velocity_Trim_Int_Y < -i_max) Velocity_Trim_Int_Y = -i_max;
-
-    float trim_x = kp * ex + Velocity_Trim_Int_X;
-    float trim_y = kp * ey + Velocity_Trim_Int_Y;
-    if (trim_x >  out_max) trim_x =  out_max;
-    if (trim_x < -out_max) trim_x = -out_max;
-    if (trim_y >  out_max) trim_y =  out_max;
-    if (trim_y < -out_max) trim_y = -out_max;
-    Velocity_Trim_X = trim_x;
-    Velocity_Trim_Y = trim_y;
-}
-
-/**
  * @brief 运动学逆解算 (麦轮: 反解到每个轮子的"沿推力方向"的线速度)
  *
  */
 void Class_Chassis::Kinematics_Inverse_Resolution()
 {
-    // 逆解使用「斜坡目标 + 速度闭环修正」：trim 直接叠加在轮速目标上，闭环补跟踪差/打滑。
-    const float vx_cmd = Target_Velocity_X_Smooth + Velocity_Trim_X;
-    const float vy_cmd = Target_Velocity_Y_Smooth + Velocity_Trim_Y;
     for (int i = 0; i < 4; i++)
     {
         // 轮心速度（由平动+转动合成）
-        float vx_c = vx_cmd - Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_sin_f32(Wheel_Position_Angle[i]);
-        float vy_c = vy_cmd + Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_cos_f32(Wheel_Position_Angle[i]);
+        float vx_c = Target_Velocity_X_Smooth - Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_sin_f32(Wheel_Position_Angle[i]);
+        float vy_c = Target_Velocity_Y_Smooth + Effective_Target_Omega * Wheel_To_Core_Distance[i] * arm_cos_f32(Wheel_Position_Angle[i]);
         
         // 沿推力方向投影
         float v_linear = vx_c * arm_cos_f32(Wheel_Azimuth[i]) + vy_c * arm_sin_f32(Wheel_Azimuth[i]);
