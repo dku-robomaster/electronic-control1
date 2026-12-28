@@ -57,11 +57,11 @@ namespace Params
     constexpr float chassis_wheel_position_angle[4] = {((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f), (kPi / 4.0f)};  // 四轮位置角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_stop_omega_deadband = 0.3f;  // 四轮都低于它就判定车没动, rad/s（正解速度强制为 0）
-    constexpr float chassis_stop_brake_gain = 10.0f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
-    constexpr float chassis_stop_brake_current_max = 5.0f;  // 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面同值上限）
-    constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 四轮最大轮速低于它才完全释放刹车；在 2 倍门限内统一线性渐退，rad/s
-    constexpr float chassis_stop_brake_translation_gain = 10.0f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
-    constexpr float chassis_stop_brake_translation_current_max = 5.0f;  // 纯平移刹停电流上限, A
+    constexpr float chassis_stop_brake_gain = 3.0f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
+    constexpr float chassis_stop_brake_current_max = 3.0f;  // 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面同值上限）
+    constexpr float chassis_stop_brake_omega_deadband = 0.25f;  // 四轮最大轮速低于它才完全释放刹车；在 2 倍门限内统一线性渐退，rad/s
+    constexpr float chassis_stop_brake_translation_gain = 3.0f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
+    constexpr float chassis_stop_brake_translation_current_max = 4.0f;  // 纯平移刹停电流上限, A
     constexpr float chassis_ramp_step_lin_accel = 0.025f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.025/0.002=12.5 m/s²。
     constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
     constexpr float chassis_ramp_step_ang_accel = 0.06f;  // 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。
@@ -306,7 +306,7 @@ namespace Params
     constexpr float interaction_dr16_mouse_yaw_angle_resolution = 1.0f;  // 鼠标 X 轴到 yaw 角的系数, rad per 计数
     constexpr float interaction_dr16_mouse_pitch_angle_resolution = 0.6f;  // 鼠标 Y 轴到 pitch 角的系数, rad per 计数
     constexpr float interaction_dr16_mouse_friction_omega_resolution = 500.0f;  // 滚轮到摩擦轮转速的系数, rad/s per 计数
-    constexpr float interaction_ahrs_chassis_omega_feedforward = 0.0f;  // 底盘 yaw 角速度前馈增益（来自陀螺）
+    constexpr float interaction_ahrs_chassis_omega_feedforward = 0.07f;  // 底盘 yaw 角速度前馈增益（来自陀螺）
     constexpr float interaction_chassis_omega_feedforward = 0.1f;  // 云台跟随底盘的前馈系数
     constexpr int interaction_restrict_enable_buffer_energy = 20;  // 缓冲能量低于它才允许重新开超容, J
     constexpr int interaction_restrict_disable_buffer_energy = 55;  // 缓冲能量高于它就断开超容, J
