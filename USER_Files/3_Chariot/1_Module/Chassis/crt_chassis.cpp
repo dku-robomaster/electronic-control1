@@ -444,8 +444,10 @@ void Class_Chassis::Kinematics_Inverse_Resolution()
         const float rotation_projection =
             Effective_Target_Omega * Wheel_To_Core_Distance[i] *
             arm_sin_f32(Wheel_Azimuth[i] - Wheel_Position_Angle[i]);
+        // 平移投影在 45° 推力方向上要乘 √2 还原；纯旋转的轮心切向速度
+        // 已与 Wheel_Azimuth 重合(sin=1)，不得再乘 √2。
         const float v_linear =
-            kProjectionToMecanum * (translation_projection + rotation_projection);
+            kProjectionToMecanum * translation_projection + rotation_projection;
         Target_Wheel_Omega[i] = v_linear / Wheel_Radius;
     }
 }
