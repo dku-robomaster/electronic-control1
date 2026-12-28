@@ -536,13 +536,32 @@ void Class_Chassis::Output_To_Motor()
                                              ? Params::chassis_stop_brake_translation_current_max
                                              : Params::chassis_stop_brake_current_max;
         const float STOP_BRAKE_OMEGA_DEADBAND = Params::chassis_stop_brake_omega_deadband;
+        // 四轮统一渐退：用最大轮速决定整体制动力比例，绝不按单轮硬切。
+        // 单轮先过 0.8 rad/s 就突然撤掉自己的制动力，其余轮子还在刹，
+        // 会在即将停住时产生一次不对称冲量，表现为车停住时突然扭一下。
+        float max_abs_raw_omega = 0.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            const float w = Motor_Wheel[i].Get_Now_Omega();
+            if (!isnan(w) && fabsf(w) > max_abs_raw_omega) max_abs_raw_omega = fabsf(w);
+        }
+        const float brake_fade_high = 2.0f * STOP_BRAKE_OMEGA_DEADBAND;
+        float brake_blend = 0.0f;
+        if (max_abs_raw_omega > STOP_BRAKE_OMEGA_DEADBAND)
+        {
+            brake_blend = (max_abs_raw_omega >= brake_fade_high)
+                              ? 1.0f
+                              : (max_abs_raw_omega - STOP_BRAKE_OMEGA_DEADBAND) /
+                                (brake_fade_high - STOP_BRAKE_OMEGA_DEADBAND);
+            if (brake_blend > 1.0f) brake_blend = 1.0f;
+        }
         for (int i = 0; i < 4; i++)
         {
             const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
             float brake_current = 0.0f;
-            if (fabsf(raw_omega) > STOP_BRAKE_OMEGA_DEADBAND)
+            if (!isnan(raw_omega) && brake_blend > 0.0f)
             {
-                brake_current = -STOP_BRAKE_GAIN * raw_omega;
+                brake_current = -STOP_BRAKE_GAIN * raw_omega * brake_blend;
                 if (brake_current >  STOP_BRAKE_CURRENT_MAX) brake_current =  STOP_BRAKE_CURRENT_MAX;
                 if (brake_current < -STOP_BRAKE_CURRENT_MAX) brake_current = -STOP_BRAKE_CURRENT_MAX;
             }
