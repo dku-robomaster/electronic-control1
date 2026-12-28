@@ -555,16 +555,31 @@ void Class_Chassis::Output_To_Motor()
                                 (brake_fade_high - STOP_BRAKE_OMEGA_DEADBAND);
             if (brake_blend > 1.0f) brake_blend = 1.0f;
         }
+        // 先算四轮未限幅反向电流，再按绝对值最大的轮子统一缩放到电流上限；
+        // 其余轮子同比例缩放，不能各轮各自钳到 ±5 A。
+        float brake_target[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float max_abs_brake_current = 0.0f;
         for (int i = 0; i < 4; i++)
         {
             const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
-            float brake_current = 0.0f;
             if (!isnan(raw_omega) && brake_blend > 0.0f)
             {
-                brake_current = -STOP_BRAKE_GAIN * raw_omega * brake_blend;
-                if (brake_current >  STOP_BRAKE_CURRENT_MAX) brake_current =  STOP_BRAKE_CURRENT_MAX;
-                if (brake_current < -STOP_BRAKE_CURRENT_MAX) brake_current = -STOP_BRAKE_CURRENT_MAX;
+                brake_target[i] = -STOP_BRAKE_GAIN * raw_omega * brake_blend;
+                if (fabsf(brake_target[i]) > max_abs_brake_current)
+                {
+                    max_abs_brake_current = fabsf(brake_target[i]);
+                }
             }
+        }
+        float brake_scale = 1.0f;
+        if (STOP_BRAKE_CURRENT_MAX > 0.0f &&
+            max_abs_brake_current > STOP_BRAKE_CURRENT_MAX)
+        {
+            brake_scale = STOP_BRAKE_CURRENT_MAX / max_abs_brake_current;
+        }
+        for (int i = 0; i < 4; i++)
+        {
+            float brake_current = brake_target[i] * brake_scale;
             // 起步基准取电机实测电流，不能拿功率限制前的请求电流。驱动时请求可能
             // 已到 ±20 A，而功率环实际只放行了几安；沿用请求值会让斜率限制先把
             // 反向制动"退"过零点，前几十毫秒仍在按原方向驱动，表现为平动溜车。
