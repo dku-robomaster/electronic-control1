@@ -253,6 +253,10 @@ protected:
     // 纯旋转时平动反馈死区后的低通状态。
     float Translation_Fb_Filt_X = 0.0f;
     float Translation_Fb_Filt_Y = 0.0f;
+    // 松杆统一减速斜坡制动状态。
+    bool Controlled_Brake_Active = false;
+    float Controlled_Brake_Initial[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float Controlled_Brake_Factor = 1.0f;
     float Reference_Yaw = 0.0f;
     int32_t Outer_Loop_Mode = 0;
     // 四轮编码器确认静止且无操作指令的连续 100 ms 计数，用于放行 IMU 三轴在线零偏更新。
@@ -271,6 +275,8 @@ protected:
     void Velocity_Ramp_Update();
 
     void Outer_Loop_Torque_Update();
+
+    void Controlled_Brake_Update();
 
     void _Power_Limit_Control();
 

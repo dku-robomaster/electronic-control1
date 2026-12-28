@@ -150,7 +150,12 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
 
     Outer_Loop_Torque_Update();
 
-    Kinematics_Inverse_Resolution();
+    Controlled_Brake_Update();
+
+    if (!Controlled_Brake_Active)
+    {
+        Kinematics_Inverse_Resolution();
+    }
 
     Output_To_Dynamics();
 
@@ -429,6 +434,76 @@ void Class_Chassis::Outer_Loop_Torque_Update()
 }
 
 /**
+ * @brief 松杆后的统一减速斜坡制动。
+ *
+ * 以松杆瞬间四轮实际转速的比例作为初始运动模态，所有轮速按同一比例因子
+ * 平滑降到 0，仍由四轮轮速 PID 跟踪目标。这样减速度受控，不会像直接反接
+ * 电流那样把轮子先刹死；四轮同时到 0，也不会因某一轮先停产生横摆或平移。
+ */
+void Class_Chassis::Controlled_Brake_Update()
+{
+    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
+    const bool command_zero =
+        fabsf(Target_Velocity_X) < 0.001f &&
+        fabsf(Target_Velocity_Y) < 0.001f &&
+        fabsf(Target_Omega)      < 0.001f;
+    if (disabled)
+    {
+        Controlled_Brake_Active = false;
+        Controlled_Brake_Factor = 1.0f;
+        return;
+    }
+    if (!command_zero)
+    {
+        Controlled_Brake_Active = false;
+        Controlled_Brake_Factor = 1.0f;
+        return;
+    }
+    if (!Controlled_Brake_Active)
+    {
+        float max_abs = 0.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            const float w = Motor_Wheel[i].Get_Now_Omega();
+            if (!isnan(w) && fabsf(w) > max_abs) max_abs = fabsf(w);
+        }
+        if (max_abs < Params::chassis_stop_brake_omega_deadband)
+        {
+            return;
+        }
+        Controlled_Brake_Active = true;
+        Controlled_Brake_Factor = 1.0f;
+        for (int i = 0; i < 4; i++)
+        {
+            float w = Motor_Wheel[i].Get_Now_Omega();
+            if (isnan(w)) w = 0.0f;
+            Controlled_Brake_Initial[i] = w;
+        }
+    }
+
+    float max_initial = 0.0f;
+    for (int i = 0; i < 4; i++)
+    {
+        max_initial = fmaxf(max_initial, fabsf(Controlled_Brake_Initial[i]));
+    }
+    if (max_initial < 1e-4f)
+    {
+        Controlled_Brake_Factor = 0.0f;
+    }
+    else
+    {
+        const float step = Params::chassis_stop_brake_decel_rad_s2 *
+                           Params::chassis_outer_loop_d_t / max_initial;
+        Controlled_Brake_Factor -= step;
+        if (Controlled_Brake_Factor < 0.0f) Controlled_Brake_Factor = 0.0f;
+    }
+    for (int i = 0; i < 4; i++)
+    {
+        Target_Wheel_Omega[i] = Controlled_Brake_Initial[i] * Controlled_Brake_Factor;
+    }
+}
+
+/**
  * @brief 标准 X 型麦轮逆解算：底盘速度 → 四轮原始角速度。
  *
  */
@@ -465,7 +540,7 @@ void Class_Chassis::Output_To_Dynamics()
         fabsf(Target_Omega_Smooth)    < 0.01f;
 
     // 失能或零指令死区: 四轮 PID 清零; 零指令随后由 Dynamics 反向电流刹停。
-    if (disabled || dead_zone)
+    if (disabled || (dead_zone && !Controlled_Brake_Active))
     {
         for (int i = 0; i < 4; i++)
         {
@@ -526,7 +601,7 @@ void Class_Chassis::Output_To_Motor()
             Last_Target_Wheel_Current[i] = 0.0f;
         }
     }
-    else if (dead_zone || operator_released)
+    else if ((dead_zone || operator_released) && !Controlled_Brake_Active)
     {
         // 松杆或平滑目标进入零死区后主动刹停: 不走轮速 PID, 按各轮实测转速给反向电流。
         const float STOP_BRAKE_GAIN = Stop_Brake_Use_Translation
