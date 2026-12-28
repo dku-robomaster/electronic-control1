@@ -163,7 +163,7 @@ chassis:
   # 2026-12-28 遥测复盘：轮速先归零、车身仍横摆滑转，主因是制动电流超过轮胎附着，
   # 四轮被刹到滑移/抱死；横摆环再按 20 A 叠加只会更早锁死。
   # 旋转/混合刹停仍用下面这组 3.5 A 预算（小陀螺路径不动）；纯平移的基座电流上限
-  # 单独在 stop_brake_translation_current_max 提到 8.0 A，让纯平移刹停更迅猛。
+  # 纯平移刹停电流上限在 stop_brake_translation_current_max 单独设置。
   stop_brake_gain: 4.0                     # 刹停增益, A/(rad/s)
   stop_brake_current_max: 3.5              # 旋转/混合轮速制动电流上限, A（不变）
   stop_brake_total_current_max: 3.5        # 旋转/混合刹停分支每轮总电流上限, A；0 = 不额外限制
@@ -175,7 +175,7 @@ chassis:
   # 会在零速附近符号翻转极限环；现在取 6 A/(rad/s)、6.5 A 上限（低于重车附着上限，
   # 也低于最保守 Jw 估计下的稳定边界 6.7），1.08 rad/s 以上满额，中低速比 5/6 再强约20%。
   stop_brake_translation_gain: 6.0         # 纯平移刹停增益, A/(rad/s)
-  stop_brake_translation_current_max: 6.5  # 纯平移轮速制动/单轮总电流基座上限, A
+  stop_brake_translation_current_max: 6.0  # 纯平移轮速制动/单轮总电流基座上限, A；完整抱死会滑得更远，不再盲目加高
   # 纯平移低速渐退起始轮速, rad/s；0.3 以上满增益，0.3→0.15 渐退（断流点更高，会先锁存）。
   stop_brake_translation_fade_omega: 0.3
   # 纯平移刹停到该轮速以下直接锁存断流，rad/s；此后不再施加反向电流或横摆电流。
@@ -189,12 +189,13 @@ chassis:
   # 按 |轮速|/最高轮速 给每轮做渐退：>= full_ratio 不干预，<= zero_ratio 撤掉该轮全部电流。
   # 注：当前轮速制动满额仍给到最高轮速轮 6.0 A(1.5 rad/s 以上)；ABS 只按比例削减
   # 落后轮的轮速制动，横摆修正在 ABS 缩放之后另加，不被落后轮清零。
-  # 轮速反向制动本身按各轮实测转速比例衰减，慢轮会自动让力；再做全局 ABS 降额会在轮速差
-  # 刚出现时把 6.5 A 削到 2 A 多，导致刹停尾段拖长。这里关闭额外 ABS 降额，保留横摆配平。
-  stop_brake_abs_enable: false             # 直线刹停防抱死开关
+  # 2026-12-28：完全关掉 ABS 会让 6.5 A 直接把四轮抱死，轮速先到零、车身还在滑，表现为
+  # “刹不住”。恢复四轮统一降额 ABS，但把介入门限放宽、最低保留 50% 制动力，避免旧版把
+  # 6.5 A 削到 2 A 多拖长尾段；横摆配平仍独立保留。
+  stop_brake_abs_enable: true              # 直线刹停防抱死开关
   stop_brake_abs_ref_min_omega: 2.0        # 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s
-  stop_brake_abs_full_ratio: 0.85          # 轮速 >= 最高轮速×此比例：该轮轮速制动不缩放
-  stop_brake_abs_zero_ratio: 0.45          # 轮速 <= 最高轮速×此比例：撤掉该轮轮速制动
+  stop_brake_abs_full_ratio: 0.75          # 最低轮速 >= 最高轮速×此比例：不降额
+  stop_brake_abs_zero_ratio: 0.35          # 最低轮速 <= 最高轮速×此比例：降到最低保留比例
   # 正常驱动分支的电流指令变化率上限, A/2ms。0.5 -> 1.5：从满正向电流换到满反向电流
   # 的时间由约 160 ms 缩到约 54 ms，换向不再先被电流斜率拖住（同步自 session-33ee7b57）。
   current_step_normal: 1.5

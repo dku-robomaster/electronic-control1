@@ -756,7 +756,8 @@ void Class_Chassis::Output_To_Motor()
             if (min_ratio < full_ratio && span > 1e-6f)
             {
                 global_scale = (min_ratio - zero_ratio) / span;
-                if (global_scale < 0.35f) global_scale = 0.35f;
+                // 最低仍保留一半制动力：轮子可以慢一点，但不能把制动几乎撤光只剩滑行。
+                if (global_scale < 0.50f) global_scale = 0.50f;
                 if (global_scale > 1.0f) global_scale = 1.0f;
             }
             for (int i = 0; i < 4; i++) straight_abs_scale[i] = global_scale;
