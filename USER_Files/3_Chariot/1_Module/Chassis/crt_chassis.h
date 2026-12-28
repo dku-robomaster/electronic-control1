@@ -198,6 +198,8 @@ protected:
     uint16_t Stop_Brake_Quiet_Ticks = 0U;
     // 已完成一次停稳并释放制动；轮速未重新超过 rearm 门限前不再重新施加高增益刹车。
     bool Stop_Brake_Latched = false;
+    // 本次纯平移刹停已到低速断流点；一旦锁存，轮速再弹过断流点也不重新施加反向电流。
+    bool Translation_Brake_Cutoff_Latched = false;
     // 纯平移直线航向保持：进入纯平移时锁存连续航向(顺时针为正), 刹停期间沿用同一参考。
     bool Straight_Heading_Valid = false;
     float Straight_Heading_Radian = 0.0f;

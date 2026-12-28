@@ -597,6 +597,7 @@ void Class_Chassis::Output_To_Motor()
         Stop_Brake_Use_Translation = false;
         Stop_Brake_Quiet_Ticks = 0U;
         Stop_Brake_Latched = false;
+        Translation_Brake_Cutoff_Latched = false;
         Stop_Brake_Longitudinal = false;
         Straight_Heading_Valid = false;
         Straight_Heading_Stop_Ticks = 0U;
@@ -640,9 +641,23 @@ void Class_Chassis::Output_To_Motor()
             (!gyro_ok || abs_yaw_rate < Params::chassis_stop_brake_yaw_rate_deadband);
         // 纯平移强刹到低速后只撤掉轮速反向制动，不让反接电流把轮子推过零来回抖；
         // 陀螺横摆环继续工作，把车身残余转动压掉后再由静默计数锁存释放。
+        if (!translation_brake)
+        {
+            Translation_Brake_Cutoff_Latched = false;
+        }
+        else if (!Translation_Brake_Cutoff_Latched &&
+                 max_abs_raw_omega <= Params::chassis_stop_brake_translation_cutoff_omega)
+        {
+            Translation_Brake_Cutoff_Latched = true;
+        }
+        else if (Translation_Brake_Cutoff_Latched &&
+                 max_abs_raw_omega > Params::chassis_stop_brake_rearm_omega)
+        {
+            // 被外力推到明显重新滚动才解除断流锁存；停稳回弹不解除。
+            Translation_Brake_Cutoff_Latched = false;
+        }
         const bool translation_brake_cutoff =
-            translation_brake &&
-            max_abs_raw_omega <= Params::chassis_stop_brake_translation_cutoff_omega;
+            translation_brake && Translation_Brake_Cutoff_Latched;
         if (STOP_BRAKE_HOLD_TICKS > 0 && Stop_Brake_Latched)
         {
             // 已经停稳过一次：只有轮速明显重新滚起来才重新开刹。
@@ -1013,6 +1028,7 @@ void Class_Chassis::Output_To_Motor()
         // 恢复驱动即退出刹停保持，下次松杆重新累计静默拍数。
         Stop_Brake_Quiet_Ticks = 0U;
         Stop_Brake_Latched = false;
+        Translation_Brake_Cutoff_Latched = false;
         Straight_Heading_Stop_Ticks = 0U;
         // 按操作手原始指令记住这次运动的类型；松手后原始目标变0时不改标志，
         // 让斜坡衰减到零进入刹停分支时仍使用这次运动对应的刹停强度。

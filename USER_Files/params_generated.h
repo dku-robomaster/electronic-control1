@@ -41,7 +41,7 @@ namespace Params
     constexpr float chassis_straight_heading_kp = 2.0f;  // 目标横摆角速度 / 航向误差, 1/s
     constexpr float chassis_straight_heading_rate_max = 0.4f;  // 航向保持生成的目标角速度限幅, rad/s
     constexpr int chassis_straight_heading_stop_hold_ticks = 1000;  // 停稳后保留航向参考的拍数(2ms/拍)；1000=2s，快速反向在此窗口内沿用原直线
-    constexpr float chassis_stop_brake_straight_heading_min_omega = 0.5f;  // 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
+    constexpr float chassis_stop_brake_straight_heading_min_omega = 4.0f;  // 直线刹停仍做航向回正的最低最高轮速, rad/s；低于它只做横摆阻尼，不硬拧车头回旧航向
     constexpr float chassis_straight_yaw_kp = 0.85f;  // 轮端力矩修正 N·m / (rad/s)
     constexpr float chassis_straight_yaw_ki = 0.3f;  // N·m / (rad/s·s)
     constexpr float chassis_stop_brake_straight_yaw_kp = 4.0f;  // 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮

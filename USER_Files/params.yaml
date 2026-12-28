@@ -89,7 +89,7 @@ chassis:
   straight_heading_kp: 2.0          # 目标横摆角速度 / 航向误差, 1/s
   straight_heading_rate_max: 0.40   # 航向保持生成的目标角速度限幅, rad/s
   straight_heading_stop_hold_ticks: 1000  # 停稳后保留航向参考的拍数(2ms/拍)；1000=2s，快速反向在此窗口内沿用原直线
-  stop_brake_straight_heading_min_omega: 0.5  # 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
+  stop_brake_straight_heading_min_omega: 4.0  # 直线刹停仍做航向回正的最低最高轮速, rad/s；低于它只做横摆阻尼，不硬拧车头回旧航向
   # 纯平移直行时的横摆力矩微调（主回正已经在轮速目标里）。
   straight_yaw_kp: 0.85             # 轮端力矩修正 N·m / (rad/s)
   straight_yaw_ki: 0.30             # N·m / (rad/s·s)
