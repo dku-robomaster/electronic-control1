@@ -196,8 +196,13 @@ protected:
     int32_t Stop_Brake_Mode = 0;
     // 刹停保持期间轮速与 AHRS 横摆角速度同时静默的连续拍数；达到门限才释放制动。
     uint16_t Stop_Brake_Quiet_Ticks = 0U;
-    // 已确认停稳并转入驻车保持：不再彻底断流，用低电流阻尼抵住回弹和溜车，直到驾驶指令回来。
-    bool Stop_Brake_Holding = false;
+    // 纯平移直线航向保持：进入纯平移时锁存连续航向(顺时针为正), 刹停期间沿用同一参考。
+    bool Straight_Heading_Valid = false;
+    float Straight_Heading_Radian = 0.0f;
+    // 完整停稳后保留航向参考的连续拍数(2 ms/拍)，供快速反向起步继续回正；超时才允许重锁。
+    uint16_t Straight_Heading_Stop_Ticks = 0U;
+    // 最近一次纯平移是否为纵向直行(前进或倒车)。直线刹停的防抱死分配和强横摆环只读它。
+    bool Stop_Brake_Longitudinal = false;
     float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance[0],
                                                  Params::chassis_dynamic_resistance[1],
                                                  Params::chassis_dynamic_resistance[2],

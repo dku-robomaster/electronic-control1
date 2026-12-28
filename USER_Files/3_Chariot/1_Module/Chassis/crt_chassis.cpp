@@ -331,6 +331,32 @@ void Class_Chassis::Outer_Loop_Torque_Update()
         reset_pid(PID_Translation_Y);
         Translation_Fb_Filt_X = 0.0f;
         Translation_Fb_Filt_Y = 0.0f;
+        // 纯平移时锁存进入瞬间的连续航向, 直线刹停继续沿用; 旋转/小陀螺路径清掉参考。
+        // 只有没有有效参考时才锁存：快速前后换向经过零指令的短刹停时 Outer_Loop_Mode
+        // 会短暂变成 0 再回 1，若每次回 1 都重锁会把这段漂移后的航向当成新基准。
+        // 完整停稳(quiet 释放)、失能或进入旋转/小陀螺时才清参考，下一次起步才重新锁存。
+        if (mode == 1)
+        {
+            if (!Straight_Heading_Valid && Is_Gyro_Yaw_Angle_Valid())
+            {
+                Straight_Heading_Radian = Get_Gyro_Yaw_Angle();
+                Straight_Heading_Valid = true;
+                Straight_Heading_Stop_Ticks = 0U;
+            }
+            else if (!Is_Gyro_Yaw_Angle_Valid())
+            {
+                Straight_Heading_Valid = false;
+            }
+        }
+        else
+        {
+            if (mode != 0)
+            {
+                Straight_Heading_Valid = false;
+            }
+            PID_YawRate.Set_K_P(Params::chassis_yaw_rate_loop_kp);
+            PID_YawRate.Set_K_I(Params::chassis_yaw_rate_loop_ki);
+        }
         // 纯旋转时平动反馈含自解算残余，外环降增益到正常的 1/3。
         // 小陀螺外环改为速度修正环，输出 m/s，单位与参数和内部轮速目标一致；
         // 它直接修正逆解目标，不再作为额外轮端力矩叠加（轮速 PI 稳态会抵消力矩）。
@@ -370,12 +396,34 @@ void Class_Chassis::Outer_Loop_Torque_Update()
 
     if (mode == 1)
     {
-        // 纯平移：整车角速度目标 0，用 AHRS 的世界竖直轴实际角速度做闭环。
+        // 进入纯平移的第一拍若连续航向还没就绪, 等它有效后立即补锁存, 不整段丢掉航向保持。
+        if (!Straight_Heading_Valid && Is_Gyro_Yaw_Angle_Valid())
+        {
+            Straight_Heading_Radian = Get_Gyro_Yaw_Angle();
+            Straight_Heading_Valid = true;
+            Straight_Heading_Stop_Ticks = 0U;
+        }
+        PID_YawRate.Set_K_P(Params::chassis_straight_yaw_kp);
+        PID_YawRate.Set_K_I(Params::chassis_straight_yaw_ki);
+        // 纯平移：用 AHRS 世界竖直轴实际角速度跟踪航向保持生成的目标角速度。
+        // 遥测 200553 里直行加速段本身就会偏 3~6°；只把角速度目标设 0 时,
+        // 反作用力矩需要先积累出角速度误差, 车头已经偏了。这里直接对航向误差做比例,
+        // 给角速度内环一个有方向的回正目标, 正常直行时目标仍在 0 附近。
+        float yaw_rate_target = 0.0f;
+        if (Straight_Heading_Valid && Is_Gyro_Yaw_Angle_Valid())
+        {
+            float heading_error = Straight_Heading_Radian - Get_Gyro_Yaw_Angle();
+            heading_error = atan2f(sinf(heading_error), cosf(heading_error));
+            yaw_rate_target = Params::chassis_straight_heading_kp * heading_error;
+            const float rate_max = Params::chassis_straight_heading_rate_max;
+            if (yaw_rate_target >  rate_max) yaw_rate_target =  rate_max;
+            if (yaw_rate_target < -rate_max) yaw_rate_target = -rate_max;
+        }
+        // 航向修正直接进逆解旋转分量：轮速环会按目标轮速执行，不会被四轮轮速 PI
+        // 当成外加力矩抵消。只改纯平移模式；旋转/小陀螺仍用 Target_Omega_Smooth。
+        Effective_Target_Omega = Target_Omega_Smooth + yaw_rate_target;
         // 输出为每轮同号的力矩修正 N·m，和轮速 PID 力矩一起统一缩放。
-        // 正常行驶恢复常规横摆增益（刹停分支会用更大的 stop_brake_yaw_rate 增益）。
-        PID_YawRate.Set_K_P(Params::chassis_yaw_rate_loop_kp);
-        PID_YawRate.Set_K_I(Params::chassis_yaw_rate_loop_ki);
-        PID_YawRate.Set_Target(0.0f);
+        PID_YawRate.Set_Target(yaw_rate_target);
         PID_YawRate.Set_Now(Get_Now_AHRS_Omega());
         PID_YawRate.TIM_Calculate_PeriodElapsedCallback();
         float torque_yaw = PID_YawRate.Get_Out();
@@ -543,32 +591,14 @@ void Class_Chassis::Output_To_Motor()
         fabsf(Target_Velocity_Y) < 0.001f &&
         fabsf(Target_Omega)      < 0.001f;
 
-    // 刹停/驻车分支共用的电流下发：从实测电流起步做变化率限制，避免指令跳变。
-    auto set_wheel_brake_current = [&](int wheel_index, float current_command) {
-        float current_now = Motor_Wheel[wheel_index].Get_Now_Current();
-        if (isnan(current_now)) current_now = 0.0f;
-        const float current_max = Motor_Wheel[wheel_index].Get_Current_Max();
-        if (current_now >  current_max) current_now =  current_max;
-        if (current_now < -current_max) current_now = -current_max;
-        float step = current_command - current_now;
-        const float current_step_limit = Params::chassis_stop_brake_current_step;
-        if (current_step_limit > 0.0f)
-        {
-            if (step >  current_step_limit) step =  current_step_limit;
-            if (step < -current_step_limit) step = -current_step_limit;
-        }
-        float next_current = current_now + step;
-        if (fabsf(next_current) < 0.005f) next_current = 0.0f;
-        Last_Target_Wheel_Current[wheel_index] = next_current;
-        Target_Wheel_Current[wheel_index] = next_current;
-    };
-
     if (disabled)
     {
         // 失能: 清掉电流和斜率状态, 下面发 0。
         Stop_Brake_Use_Translation = false;
         Stop_Brake_Quiet_Ticks = 0U;
-        Stop_Brake_Holding = false;
+        Stop_Brake_Longitudinal = false;
+        Straight_Heading_Valid = false;
+        Straight_Heading_Stop_Ticks = 0U;
         for (int i = 0; i < 4; i++)
         {
             Target_Wheel_Current[i] = 0.0f;
@@ -577,28 +607,6 @@ void Class_Chassis::Output_To_Motor()
     }
     else if (dead_zone || operator_released)
     {
-        if (Stop_Brake_Holding)
-        {
-            // 已确认停稳：不再把电流断到 0。断流会把轮子放开，轮子回弹后又被低速比例
-            // 制动推回反方向，形成停稳后的来回摆动/溜车。这里按轮速方向给恒定小电流阻尼：
-            // 只在轮子真的转动时出力，轮速进入死区就撤掉，不会静止自激；新的驾驶指令
-            // 一出现就由下面的驱动分支接管并清除本状态。
-            for (int i = 0; i < 4; i++)
-            {
-                const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
-                float hold_current = 0.0f;
-                if (!isnan(raw_omega) &&
-                    fabsf(raw_omega) > Params::chassis_stop_brake_hold_omega_deadband)
-                {
-                    hold_current = (raw_omega > 0.0f)
-                                       ? -Params::chassis_stop_brake_hold_current
-                                       :  Params::chassis_stop_brake_hold_current;
-                }
-                set_wheel_brake_current(i, hold_current);
-            }
-        }
-        else
-        {
         // 松杆/进零死区后留在刹停保持分支：轮速反向制动沿用改前已验证的比例分配与
         // 0.15~0.3 rad/s 渐退；低于 0.15 rad/s 后不再给轮速电流，绝不把编码器零速
         // 噪声放大成自激震颤。车体是否停稳改由 AHRS 横摆角速度和静默计数确认，
@@ -611,6 +619,7 @@ void Class_Chassis::Output_To_Motor()
                                              : Params::chassis_stop_brake_current_max;
         const float STOP_BRAKE_OMEGA_DEADBAND = Params::chassis_stop_brake_omega_deadband;
         const int STOP_BRAKE_HOLD_TICKS = Params::chassis_stop_brake_hold_ticks;
+        const float STOP_BRAKE_CURRENT_STEP = Params::chassis_stop_brake_current_step;
         const float STOP_BRAKE_TOTAL_CURRENT_MAX = Params::chassis_stop_brake_total_current_max;
         float max_abs_raw_omega = 0.0f;
         for (int i = 0; i < 4; i++)
@@ -622,10 +631,10 @@ void Class_Chassis::Output_To_Motor()
                              (AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE);
         const float abs_yaw_rate = gyro_ok ? fabsf(Get_Now_AHRS_Omega()) : 0.0f;
         // AHRS 在线时车体停稳要同时满足轮速和横摆角速度都低；陀螺不在线退回只看轮速。
-        // 停稳确认门限放宽到 1.0 rad/s：进入低速段后连续 0.1 s 横摆安静，就交给驻车阻尼
-        // 接管，避免低速比例制动在 0.3~0.8 rad/s 的极限环上拖很久才停稳。
+        // 轮速用整车静止门限 0.3 rad/s（chassis_stop_omega_deadband），不用 0.15 的渐退门限：
+        // 轮子在 0.15~0.3 渐退区里抖动时也要能累计静稳拍数，否则永远释放不了制动。
         const bool body_quiet =
-            (max_abs_raw_omega < Params::chassis_stop_brake_hold_entry_omega) &&
+            (max_abs_raw_omega < Params::chassis_stop_omega_deadband) &&
             (!gyro_ok || abs_yaw_rate < Params::chassis_stop_brake_yaw_rate_deadband);
         if (body_quiet)
         {
@@ -641,8 +650,8 @@ void Class_Chassis::Output_To_Motor()
         const bool stop_brake_released =
             (STOP_BRAKE_HOLD_TICKS > 0) && (Stop_Brake_Quiet_Ticks >= STOP_BRAKE_HOLD_TICKS);
 
-        // 四轮统一渐退：用最大轮速决定整体制动力比例，绝不按单轮硬切。
-        // 单轮先撤掉制动而其余轮子还在刹，会在即将停住时产生不对称横摆冲量。
+        // 低速渐退仍由最大轮速统一决定，不按单轮硬切，避免即将停住时产生
+        // 不对称横摆冲量；高速直线刹停的防抱死分配在下面单独按轮速占比处理。
         const float brake_fade_high = 2.0f * STOP_BRAKE_OMEGA_DEADBAND;
         float brake_blend = 0.0f;
         if (max_abs_raw_omega > STOP_BRAKE_OMEGA_DEADBAND)
@@ -677,6 +686,42 @@ void Class_Chassis::Output_To_Motor()
             max_abs_brake_current > STOP_BRAKE_CURRENT_MAX)
         {
             brake_scale = STOP_BRAKE_CURRENT_MAX / max_abs_brake_current;
+        }
+        // 直线刹停的防抱死分配只对纯平移纵向直行(前进/倒车)生效；原地旋转、小陀螺、
+        // 斜向横移的轮速本来就不等幅，不能拿最高轮速当参考去削轮速慢的轮子。
+        const bool translation_brake = (Stop_Brake_Mode == 1);
+        const bool straight_brake = translation_brake && Stop_Brake_Longitudinal;
+        float straight_abs_scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
+        const bool straight_abs_active =
+            !stop_brake_released && straight_brake && Params::chassis_stop_brake_abs_enable &&
+            max_abs_raw_omega >= Params::chassis_stop_brake_abs_ref_min_omega;
+        if (straight_abs_active)
+        {
+            // 四轮直行时正常轮速应相近；某轮掉到最高轮速的 0.8 以下，说明该轮先被地面
+            // 拖慢/将抱死(200553: 前进后轴掉到 0.34~0.43 倍, 倒车右前掉到 0.02 倍)。
+            // 按轮速比例线性撤掉这轮的制动，让它恢复滚动抓地；高于 0.8 不干预。
+            const float full_ratio = Params::chassis_stop_brake_abs_full_ratio;
+            const float zero_ratio = Params::chassis_stop_brake_abs_zero_ratio;
+            const float span = full_ratio - zero_ratio;
+            for (int i = 0; i < 4; i++)
+            {
+                float wheel_mag = 0.0f;
+                const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
+                if (!isnan(raw_omega)) wheel_mag = fabsf(raw_omega);
+                const float ratio = wheel_mag / max_abs_raw_omega;
+                if (ratio >= full_ratio || span <= 1e-6f)
+                {
+                    straight_abs_scale[i] = 1.0f;
+                }
+                else if (ratio <= zero_ratio)
+                {
+                    straight_abs_scale[i] = 0.0f;
+                }
+                else
+                {
+                    straight_abs_scale[i] = (ratio - zero_ratio) / span;
+                }
+            }
         }
         // 在反向电流刹停之上叠加运动状态对应的平动速度环，输出轮端力矩后
         // 换算成电流，抑制平动/小陀螺刹停过程中的横向和纵向跑偏。
@@ -755,21 +800,53 @@ void Class_Chassis::Output_To_Motor()
         // 从头几拍就给，不等到轮速归零才介入；角速度低于死区时不输出并清积分，
         // 避免停稳等待期间积分把静止的车重新驱动成震颤。
         float brake_yaw_loop_current = 0.0f;
+        // 纯平移直行使用较轻的横摆力矩微调（主回正由上面的轮速目标完成）；
+        // 纯平移刹停（直线/横移）没有轮速 PID 可跟踪，使用独立的高增益横摆环与限幅；
+        // 旋转/小陀螺仍走原来的 yaw_rate_loop 参数，路径和数值都不变。
+        if (translation_brake)
+        {
+            PID_YawRate.Set_K_P(Params::chassis_stop_brake_straight_yaw_kp);
+            PID_YawRate.Set_K_I(Params::chassis_stop_brake_straight_yaw_ki);
+        }
+        else
+        {
+            PID_YawRate.Set_K_P(Params::chassis_yaw_rate_loop_kp);
+            PID_YawRate.Set_K_I(Params::chassis_yaw_rate_loop_ki);
+        }
         if (!stop_brake_released && gyro_ok)
         {
-            // 刹停分支单独用更强的陀螺横摆阻尼：轮子快停时各轮轮速不再对称，
-            // 轮速制动电流天然带横摆力矩，需要更大的回正电流才压得住残余角速度。
-            PID_YawRate.Set_K_P(Params::chassis_stop_brake_yaw_rate_kp);
-            PID_YawRate.Set_K_I(Params::chassis_stop_brake_yaw_rate_ki);
             const float yaw_rate_now = Get_Now_AHRS_Omega();
-            if (fabsf(yaw_rate_now) >= Params::chassis_yaw_rate_loop_deadband)
+            float yaw_rate_target = 0.0f;
+            if (translation_brake && Straight_Heading_Valid && Is_Gyro_Yaw_Angle_Valid() &&
+                max_abs_raw_omega >= Params::chassis_stop_brake_straight_heading_min_omega)
             {
-                PID_YawRate.Set_Target(0.0f);
+                // 车轮还在滚动时把车头拉回进入纯平移时锁下的航向；航向误差换算出
+                // 允许的角速度目标并限幅，避免把制动误差放大成反向甩尾。轮速降到
+                // heading_min_omega 以下后目标回 0，只做角速度阻尼，绝不靠静止时转轮回正。
+                float heading_error = Straight_Heading_Radian - Get_Gyro_Yaw_Angle();
+                heading_error = atan2f(sinf(heading_error), cosf(heading_error));
+                yaw_rate_target = Params::chassis_straight_heading_kp * heading_error;
+                const float rate_max = Params::chassis_straight_heading_rate_max;
+                if (yaw_rate_target >  rate_max) yaw_rate_target =  rate_max;
+                if (yaw_rate_target < -rate_max) yaw_rate_target = -rate_max;
+            }
+            if (fabsf(yaw_rate_now) >= Params::chassis_yaw_rate_loop_deadband ||
+                fabsf(yaw_rate_target) >= Params::chassis_yaw_rate_loop_deadband)
+            {
+                PID_YawRate.Set_Target(yaw_rate_target);
                 PID_YawRate.Set_Now(yaw_rate_now);
                 PID_YawRate.TIM_Calculate_PeriodElapsedCallback();
                 float yaw_torque = PID_YawRate.Get_Out();
                 if (isnan(yaw_torque)) yaw_torque = 0.0f;
                 brake_yaw_loop_current = yaw_torque / Params::chassis_torque_constant;
+                if (translation_brake && Params::chassis_stop_brake_straight_yaw_current_max > 0.0f)
+                {
+                    const float yaw_current_max = Params::chassis_stop_brake_straight_yaw_current_max;
+                    if (brake_yaw_loop_current >  yaw_current_max)
+                        brake_yaw_loop_current =  yaw_current_max;
+                    if (brake_yaw_loop_current < -yaw_current_max)
+                        brake_yaw_loop_current = -yaw_current_max;
+                }
             }
             else
             {
@@ -784,38 +861,128 @@ void Class_Chassis::Output_To_Motor()
             PID_Translation_Y.Set_Integral_Error(0.0f);
             Translation_Fb_Filt_X = 0.0f;
             Translation_Fb_Filt_Y = 0.0f;
-            // 下一拍起转入低电流驻车阻尼；本拍先把电流收到 0。
-            Stop_Brake_Holding = true;
+            // 快速反向常先松杆停一下再反推；短停(< hold_ticks)保留原航向参考，
+            // 新方向起步继续把车头拉回原来的直线。静止够久(>2 s)才清参考，下次起步重锁。
+            if (Straight_Heading_Valid)
+            {
+                const int stop_hold_ticks = Params::chassis_straight_heading_stop_hold_ticks;
+                if (Straight_Heading_Stop_Ticks < stop_hold_ticks)
+                {
+                    ++Straight_Heading_Stop_Ticks;
+                }
+                if (Straight_Heading_Stop_Ticks >= stop_hold_ticks)
+                {
+                    Straight_Heading_Valid = false;
+                }
+            }
+        }
+        // 纯平移（含直线与横移）单轮总上限跟随纯平移制动上限，不再被通用 3.5 A 钳回；
+        // 纯平移刹停再额外给横摆环 headroom，让“加大一侧制动、减小另一侧”能同时发生。
+        // 旋转/小陀螺仍用原来的 stop_brake_total_current_max，行为和数值都不变。
+        const float base_brake_limit =
+            (Stop_Brake_Mode == 1) ? Params::chassis_stop_brake_translation_current_max
+                                   : STOP_BRAKE_TOTAL_CURRENT_MAX;
+        const float brake_total_limit =
+            (base_brake_limit > 0.0f)
+                ? base_brake_limit +
+                      ((translation_brake && Params::chassis_stop_brake_straight_yaw_headroom > 0.0f)
+                           ? Params::chassis_stop_brake_straight_yaw_headroom
+                           : 0.0f)
+                : 0.0f;
+        // 防抱死只缩放轮速制动/平动修正这一路；同时先算这四路电流的带符号和，
+        // 它就是纯平移制动产生的净横摆力矩电流。ABS 削掉落后轮后左右不再平衡，
+        // 用公共偏置 -和/4 先把轮速制动本身的横摆力矩配平，再叠加陀螺横摆环做动态回正。
+        float wheel_brake_cmd[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        float base_brake_current_sum = 0.0f;
+        if (!stop_brake_released)
+        {
+            for (int i = 0; i < 4; i++)
+            {
+                float wheel_brake_current =
+                    brake_target[i] * brake_scale + brake_translation_loop_current[i];
+                if (straight_abs_active)
+                {
+                    wheel_brake_current *= straight_abs_scale[i];
+                }
+                wheel_brake_cmd[i] = wheel_brake_current;
+                base_brake_current_sum += wheel_brake_current;
+            }
+        }
+        const float yaw_balance_current =
+            straight_abs_active ? (-0.25f * base_brake_current_sum) : 0.0f;
+        float yaw_current_request = brake_yaw_loop_current + yaw_balance_current;
+        if (translation_brake && Params::chassis_stop_brake_straight_yaw_current_max > 0.0f)
+        {
+            const float yaw_current_max = Params::chassis_stop_brake_straight_yaw_current_max;
+            if (yaw_current_request >  yaw_current_max) yaw_current_request =  yaw_current_max;
+            if (yaw_current_request < -yaw_current_max) yaw_current_request = -yaw_current_max;
         }
         for (int i = 0; i < 4; i++)
         {
             float brake_current = 0.0f;
             if (!stop_brake_released)
             {
-                brake_current = brake_target[i] * brake_scale
-                                + brake_translation_loop_current[i]
-                                + brake_yaw_loop_current;
+                // 横摆修正按轮分配：若某一轮已因 ABS 降额，横摆电流只允许它比自身
+                // ABS 预算再多 headroom×abs_scale 的制动；反方向（减小制动/主动驱动
+                // 该轮）不设这个上限。这样既保住回正力矩，也不会把已掉速的轮子重新
+                // 推回抱死，扭矩分配始终优先用仍有力矩余量的轮子。
+                float applied_yaw_current = yaw_current_request;
+                if (straight_abs_active && applied_yaw_current != 0.0f)
+                {
+                    const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
+                    if (!isnan(raw_omega) && fabsf(raw_omega) > 0.05f)
+                    {
+                        const float braking_dir = (raw_omega > 0.0f) ? -1.0f : 1.0f;
+                        if (applied_yaw_current * braking_dir > 0.0f)
+                        {
+                            float room = Params::chassis_stop_brake_straight_yaw_headroom *
+                                         straight_abs_scale[i];
+                            if (room < 0.0f) room = 0.0f;
+                            if (fabsf(applied_yaw_current) > room)
+                            {
+                                applied_yaw_current = braking_dir * room;
+                            }
+                        }
+                    }
+                }
+                brake_current = wheel_brake_cmd[i] + applied_yaw_current;
                 // 轮速制动、平动修正、陀螺横摆修正合起来才是轮胎实际承受的制动电流。
                 // 三路各自限幅后相加会远超附着：轮子被刹到滑移后摩擦反而更小，
                 // 编码器读数已经很低而车身还在横摆漂移。这里按轮统一钳住总电流，
                 // 给陀螺横摆环留出调整空间；轮速降下来后轮速制动自然让出预算。
-                if (STOP_BRAKE_TOTAL_CURRENT_MAX > 0.0f)
+                if (brake_total_limit > 0.0f)
                 {
-                    if (brake_current >  STOP_BRAKE_TOTAL_CURRENT_MAX)
-                        brake_current =  STOP_BRAKE_TOTAL_CURRENT_MAX;
-                    if (brake_current < -STOP_BRAKE_TOTAL_CURRENT_MAX)
-                        brake_current = -STOP_BRAKE_TOTAL_CURRENT_MAX;
+                    if (brake_current >  brake_total_limit)
+                        brake_current =  brake_total_limit;
+                    if (brake_current < -brake_total_limit)
+                        brake_current = -brake_total_limit;
                 }
             }
-            set_wheel_brake_current(i, brake_current);
-        }
+            // 起步基准取电机实测电流，不能拿功率限制前的请求电流。驱动时请求可能
+            // 已到 ±20 A，而功率环实际只放行了几安；沿用请求值会让斜率限制先把
+            // 反向制动"退"过零点，前几十毫秒仍在按原方向驱动，表现为平动溜车。
+            float current_now = Motor_Wheel[i].Get_Now_Current();
+            if (isnan(current_now)) current_now = 0.0f;
+            const float current_max = Motor_Wheel[i].Get_Current_Max();
+            if (current_now >  current_max) current_now =  current_max;
+            if (current_now < -current_max) current_now = -current_max;
+            float step = brake_current - current_now;
+            if (STOP_BRAKE_CURRENT_STEP > 0.0f)
+            {
+                if (step >  STOP_BRAKE_CURRENT_STEP) step =  STOP_BRAKE_CURRENT_STEP;
+                if (step < -STOP_BRAKE_CURRENT_STEP) step = -STOP_BRAKE_CURRENT_STEP;
+            }
+            float next_current = current_now + step;
+            if (fabsf(next_current) < 0.005f) next_current = 0.0f;
+            Last_Target_Wheel_Current[i] = next_current;
+            Target_Wheel_Current[i] = next_current;
         }
     }
     else
     {
         // 恢复驱动即退出刹停保持，下次松杆重新累计静默拍数。
         Stop_Brake_Quiet_Ticks = 0U;
-        Stop_Brake_Holding = false;
+        Straight_Heading_Stop_Ticks = 0U;
         // 按操作手原始指令记住这次运动的类型；松手后原始目标变0时不改标志，
         // 让斜坡衰减到零进入刹停分支时仍使用这次运动对应的刹停强度。
         const bool commanded_translation =
@@ -841,6 +1008,13 @@ void Class_Chassis::Output_To_Motor()
         {
             Stop_Brake_Mode = 2;  // 纯旋转
         }
+        // 只有实际运动方向沿车体纵轴(前进/倒车)的纯平移才启用直线刹停分配；
+        // Now_Velocity_Y 主导时四轮直行轮速应相近，侧移/斜移时轮速本来就不同幅。
+        const float longitudinal_speed = fabsf(Now_Velocity_Y);
+        const float lateral_speed = fabsf(Now_Velocity_X);
+        Stop_Brake_Longitudinal = (Stop_Brake_Mode == 1) &&
+            longitudinal_speed > 0.25f &&
+            longitudinal_speed > 2.0f * lateral_speed;
 
         // 底盘斜坡重力前馈（备用, 当前 gravity_comp_scale=0 不生效）。
         float gravity_force_x = 0.0f;

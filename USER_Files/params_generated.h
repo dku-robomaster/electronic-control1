@@ -38,6 +38,16 @@ namespace Params
     constexpr float chassis_yaw_rate_loop_i_out_max = 0.5f;  // 积分项输出上限, N·m/轮
     constexpr float chassis_yaw_rate_loop_out_max = 6.0f;  // 外环总输出上限, N·m/轮（与轮速环/平动环统一）
     constexpr float chassis_yaw_rate_loop_deadband = 0.03f;  // 刹停分支横摆环输出死区, rad/s；低于它不输出并清积分
+    constexpr float chassis_straight_heading_kp = 2.0f;  // 目标横摆角速度 / 航向误差, 1/s
+    constexpr float chassis_straight_heading_rate_max = 0.4f;  // 航向保持生成的目标角速度限幅, rad/s
+    constexpr int chassis_straight_heading_stop_hold_ticks = 1000;  // 停稳后保留航向参考的拍数(2ms/拍)；1000=2s，快速反向在此窗口内沿用原直线
+    constexpr float chassis_stop_brake_straight_heading_min_omega = 1.0f;  // 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
+    constexpr float chassis_straight_yaw_kp = 0.85f;  // 轮端力矩修正 N·m / (rad/s)
+    constexpr float chassis_straight_yaw_ki = 0.3f;  // N·m / (rad/s·s)
+    constexpr float chassis_stop_brake_straight_yaw_kp = 3.0f;  // 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
+    constexpr float chassis_stop_brake_straight_yaw_ki = 0.8f;  // 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
+    constexpr float chassis_stop_brake_straight_yaw_current_max = 4.5f;  // 纯平移刹停每轮横摆修正电流限幅, A
+    constexpr float chassis_stop_brake_straight_yaw_headroom = 1.0f;  // 纯平移刹停横摆修正额外电流余量, A/轮
     constexpr float chassis_translation_loop_kp = 50.0f;  // 整车广义力 N / (m/s)
     constexpr float chassis_translation_loop_ki = 30.0f;  // 整车广义力 N / (m/s·s)
     constexpr float chassis_translation_loop_kd = 0.0f;  // 暂不使用 D
@@ -63,19 +73,18 @@ namespace Params
     constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_stop_omega_deadband = 0.3f;  // 四轮都低于它就判定车没动, rad/s（正解速度强制为 0）
     constexpr float chassis_stop_brake_gain = 4.0f;  // 刹停增益, A/(rad/s)
-    constexpr float chassis_stop_brake_current_max = 3.5f;  // 旋转/混合轮速制动电流上限, A
-    constexpr float chassis_stop_brake_total_current_max = 3.5f;  // 刹停分支每轮总电流上限, A；0 = 不额外限制
-    constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 轮速制动渐退门限, rad/s；低于它完全撤掉轮速制动电流
+    constexpr float chassis_stop_brake_current_max = 3.5f;  // 旋转/混合轮速制动电流上限, A（不变）
+    constexpr float chassis_stop_brake_total_current_max = 3.5f;  // 旋转/混合刹停分支每轮总电流上限, A；0 = 不额外限制
+    constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 轮速制动渐退门限, rad/s；同时是停稳确认的轮速门限（四轮最大轮速低于它才计入静止）
     constexpr float chassis_stop_brake_yaw_rate_deadband = 0.05f;  // 停稳确认的 AHRS 横摆角速度门限, rad/s
-    constexpr int chassis_stop_brake_hold_ticks = 50;  // 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才转入驻车保持；0 = 不自动转入
-    constexpr float chassis_stop_brake_hold_entry_omega = 1.0f;  // 转入停稳保持的四轮最大轮速门限, rad/s（低于它且横摆低于 yaw_rate_deadband 连续 hold_ticks）
-    constexpr float chassis_stop_brake_hold_current = 2.0f;  // 驻车阻尼电流, A/轮；只在轮速超过 hold_omega_deadband 时按轮速方向施加
-    constexpr float chassis_stop_brake_hold_omega_deadband = 0.05f;  // 驻车阻尼轮速死区, rad/s；低于它不输出
-    constexpr float chassis_stop_brake_yaw_rate_kp = 1.5f;  // 刹停分支横摆角速度环比例增益, N·m/(rad/s)
-    constexpr float chassis_stop_brake_yaw_rate_ki = 1.2f;  // 刹停分支横摆角速度环积分增益, N·m/(rad/s·s)
+    constexpr int chassis_stop_brake_hold_ticks = 50;  // 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
     constexpr float chassis_stop_brake_current_step = 1.5f;  // 刹停分支的电流指令变化率上限, A/2ms
     constexpr float chassis_stop_brake_translation_gain = 4.0f;  // 纯平移刹停增益, A/(rad/s)
-    constexpr float chassis_stop_brake_translation_current_max = 3.5f;  // 纯平移轮速制动电流上限, A
+    constexpr float chassis_stop_brake_translation_current_max = 6.0f;  // 纯平移轮速制动/单轮总电流基座上限, A
+    constexpr bool chassis_stop_brake_abs_enable = true;  // 直线刹停防抱死开关
+    constexpr float chassis_stop_brake_abs_ref_min_omega = 2.0f;  // 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s
+    constexpr float chassis_stop_brake_abs_full_ratio = 0.85f;  // 轮速 >= 最高轮速×此比例：该轮轮速制动不缩放
+    constexpr float chassis_stop_brake_abs_zero_ratio = 0.45f;  // 轮速 <= 最高轮速×此比例：撤掉该轮轮速制动
     constexpr float chassis_current_step_normal = 1.5f;  // 正常驱动分支的电流指令变化率上限, A/2ms。0.5 -> 1.5：从满正向电流换到满反向电流
     constexpr float chassis_ramp_step_lin_accel = 0.025f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.025/0.002=12.5 m/s²。
     constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
