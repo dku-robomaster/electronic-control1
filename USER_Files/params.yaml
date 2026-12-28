@@ -170,12 +170,12 @@ chassis:
   stop_brake_omega_deadband: 0.15          # 轮速制动渐退门限, rad/s；同时是停稳确认的轮速门限（四轮最大轮速低于它才计入静止）
   stop_brake_yaw_rate_deadband: 0.05       # 停稳确认的 AHRS 横摆角速度门限, rad/s
   stop_brake_hold_ticks: 50                # 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
-  stop_brake_current_step: 1.5             # 刹停分支的电流指令变化率上限, A/2ms
+  stop_brake_current_step: 2.0             # 刹停分支的电流指令变化率上限, A/2ms；松杆咬合更快
   # 2026-12-28 团队复盘：12 A/(rad/s) 超过单轮抱死时的离散稳定边界(约10.8)，
-  # 会在零速附近符号翻转极限环；改用 5 A/(rad/s)、6 A 上限，1.2 rad/s 以上满额，
-  # 既低于两个轮毂电机/轮耦合下的失稳边界，又保留中段强制动力。
-  stop_brake_translation_gain: 5.0         # 纯平移刹停增益, A/(rad/s)
-  stop_brake_translation_current_max: 6.0  # 纯平移轮速制动/单轮总电流基座上限, A
+  # 会在零速附近符号翻转极限环；现在取 6 A/(rad/s)、6.5 A 上限（低于重车附着上限，
+  # 也低于最保守 Jw 估计下的稳定边界 6.7），1.08 rad/s 以上满额，中低速比 5/6 再强约20%。
+  stop_brake_translation_gain: 6.0         # 纯平移刹停增益, A/(rad/s)
+  stop_brake_translation_current_max: 6.5  # 纯平移轮速制动/单轮总电流基座上限, A
   # 纯平移低速渐退起始轮速, rad/s；0.3 以上满增益，0.3→0.15 渐退（断流点更高，会先锁存）。
   stop_brake_translation_fade_omega: 0.3
   # 纯平移刹停到该轮速以下直接锁存断流，rad/s；此后不再施加反向电流或横摆电流。

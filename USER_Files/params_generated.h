@@ -78,9 +78,9 @@ namespace Params
     constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 轮速制动渐退门限, rad/s；同时是停稳确认的轮速门限（四轮最大轮速低于它才计入静止）
     constexpr float chassis_stop_brake_yaw_rate_deadband = 0.05f;  // 停稳确认的 AHRS 横摆角速度门限, rad/s
     constexpr int chassis_stop_brake_hold_ticks = 50;  // 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
-    constexpr float chassis_stop_brake_current_step = 1.5f;  // 刹停分支的电流指令变化率上限, A/2ms
-    constexpr float chassis_stop_brake_translation_gain = 5.0f;  // 纯平移刹停增益, A/(rad/s)
-    constexpr float chassis_stop_brake_translation_current_max = 6.0f;  // 纯平移轮速制动/单轮总电流基座上限, A
+    constexpr float chassis_stop_brake_current_step = 2.0f;  // 刹停分支的电流指令变化率上限, A/2ms；松杆咬合更快
+    constexpr float chassis_stop_brake_translation_gain = 6.0f;  // 纯平移刹停增益, A/(rad/s)
+    constexpr float chassis_stop_brake_translation_current_max = 6.5f;  // 纯平移轮速制动/单轮总电流基座上限, A
     constexpr float chassis_stop_brake_translation_fade_omega = 0.3f;  // 纯平移低速渐退起始轮速, rad/s；0.3 以上满增益，0.3→0.15 渐退（断流点更高，会先锁存）。
     constexpr float chassis_stop_brake_translation_cutoff_omega = 0.25f;  // 纯平移刹停到该轮速以下直接锁存断流，rad/s；此后不再施加反向电流或横摆电流。
     constexpr float chassis_stop_brake_rearm_omega = 0.8f;  // 停稳锁存后的重新开刹轮速门限, rad/s；外力把车推到这个轮速以上才重新抓地。
