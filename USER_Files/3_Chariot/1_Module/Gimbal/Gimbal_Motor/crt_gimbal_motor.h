@@ -131,6 +131,8 @@ protected:
     float Pos_Out_Filter1 = 0.0f;
     float Pos_Out_Filter2 = 0.0f;
     uint8_t Pos_Out_Filter_Valid = 0U;
+    // 位置环低速阻尼增量（rad/s）的低通输出（v14 yaw 锁死用）。
+    float Angle_Damp_Filtered = 0.0f;
     // 交付失配判据的计数器与故障位掩码。
     uint16_t Delivery_Mismatch_Ticks = 0U;
     // 交付失效的快速判据状态与计数器（每轴独立）。
@@ -416,11 +418,11 @@ inline uint8_t Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Gimbal_Fault()
 
 /**
  * @brief 获取速度环真正用的反馈（快速速度估计）, rad/s
- * @return float 最小二乘滑窗估计, rad/s
+ * @return float 最小二乘滑窗估计再经陷波后的角速度, rad/s
  */
 inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Speed_Feedback()
 {
-    return (Speed_Lsq);
+    return (Speed_Feedback_Notched);
 }
 
 /**

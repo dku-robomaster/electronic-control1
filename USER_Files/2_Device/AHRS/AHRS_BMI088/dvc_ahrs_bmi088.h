@@ -74,6 +74,8 @@ public:
     // 连续展开的顺时针为正航向角, rad；跨 ±pi 不跳变。
     inline float Get_Continuous_Yaw_Angle();
     inline bool Is_Continuous_Yaw_Valid();
+    // 零速保持是否正在进行：静止期间姿态冻结、角速度清零，可供云台做重力再对齐。
+    inline bool Get_Zero_Rate_Hold_Active();
     inline int16_t Get_Raw_Gyro_Z();
     inline uint16_t Get_Calibrate_Count();
     inline bool Get_Sensor_Ready();
@@ -165,6 +167,8 @@ protected:
     float Zero_Rate_Elapsed = 0.0f;         // s
     bool Init_Done = false;
     bool Sensor_Ready = false;  // 芯片 ID 校验和寄存器配置成功后才允许采样
+    // 零速保持状态（由主循环写、1ms 中断读），用于姿态重力再对齐。
+    volatile bool Zero_Rate_Hold_Active = false;
     uint8_t Accel_Chip_ID = 0U;
     uint8_t Gyro_Chip_ID = 0U;
     // 0 表示正常；非零值指出初始化失败发生在哪一步。
@@ -222,6 +226,7 @@ inline float Class_AHRS_BMI088::Get_World_Omega_Z() { return World_Omega_Z; }
 inline float Class_AHRS_BMI088::Get_Yaw_Omega_Clockwise() { return -World_Omega_Z; }
 inline float Class_AHRS_BMI088::Get_Continuous_Yaw_Angle() { return Continuous_Yaw_Angle; }
 inline bool Class_AHRS_BMI088::Is_Continuous_Yaw_Valid() { return Continuous_Yaw_Valid; }
+inline bool Class_AHRS_BMI088::Get_Zero_Rate_Hold_Active() { return Zero_Rate_Hold_Active; }
 inline void Class_AHRS_BMI088::Set_Zero_Rate_Update(bool __Enable) { Zero_Rate_Update_Request = __Enable; }
 inline int16_t Class_AHRS_BMI088::Get_Raw_Gyro_Z() { return Raw_Gyro_Z; }
 inline uint16_t Class_AHRS_BMI088::Get_Calibrate_Count() { return Calibrate_Count; }

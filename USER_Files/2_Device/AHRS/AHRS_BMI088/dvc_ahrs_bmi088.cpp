@@ -399,6 +399,7 @@ void Class_AHRS_BMI088::Sample_Task()
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
         Continuous_Yaw_Valid = false;
+        Zero_Rate_Hold_Active = false;
         return;
     }
 
@@ -407,6 +408,7 @@ void Class_AHRS_BMI088::Sample_Task()
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
         Continuous_Yaw_Valid = false;
+        Zero_Rate_Hold_Active = false;
         Omega_X = Omega_Y = Omega_Z = 0.0f;
         Accelerate_X = Accelerate_Y = Accelerate_Z = 0.0f;
         // 在主循环上下文中重试上电/SPI 初始化失败的情况。
@@ -427,6 +429,7 @@ void Class_AHRS_BMI088::Sample_Task()
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
         Continuous_Yaw_Valid = false;
+        Zero_Rate_Hold_Active = false;
         return;
     }
     Raw_Gyro_X = (int16_t)((uint16_t)buf[0] | ((uint16_t)buf[1] << 8));
@@ -437,6 +440,7 @@ void Class_AHRS_BMI088::Sample_Task()
     {
         BMI088_AHRS_Status = AHRS_BMI088_Status_DISABLE;
         Continuous_Yaw_Valid = false;
+        Zero_Rate_Hold_Active = false;
         return;
     }
     Raw_Accel_X = (int16_t)((uint16_t)buf[0] | ((uint16_t)buf[1] << 8));
@@ -452,6 +456,7 @@ void Class_AHRS_BMI088::Sample_Task()
 
     if (!Calibrated)
     {
+        Zero_Rate_Hold_Active = false;
         // 上电后要求机器人保持静止，累积均值与平方和；窗口结束时用标准差判断
         // 这一窗口是否真的平稳，抖晃时的样本整窗丢弃并重采，不能把运动当成零偏。
         Gyro_Bias_X += gx_dps;
@@ -564,6 +569,7 @@ void Class_AHRS_BMI088::Sample_Task()
         fmaxf(fabsf(gx_dps), fmaxf(fabsf(gy_dps), fabsf(gz_dps)));
     const bool zero_rate_hold =
         Zero_Rate_Update_Request && max_abs_residual_dps <= ZERO_RATE_HOLD_RELEASE_DPS;
+    Zero_Rate_Hold_Active = zero_rate_hold;
     if (zero_rate_hold)
     {
         // 停车由底盘四轮编码器 + 零指令确认 0.5 s；此时残余读数无论大小都应

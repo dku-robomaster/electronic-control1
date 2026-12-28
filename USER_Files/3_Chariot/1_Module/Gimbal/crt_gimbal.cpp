@@ -83,7 +83,6 @@ void Class_Gimbal::Init()
     // 惯量前馈（参数在 params.yaml，gain=0 时关闭）
     Motor_Yaw.Init_Assist();
     Motor_Pitch.Init_Assist();
-
 }
 
 /**
@@ -146,6 +145,13 @@ void Class_Gimbal::Self_Resolution()
 {
     Now_Yaw_Angle = Motor_Yaw.Get_Now_Angle();
 
+    // 世界系姿态每 1 ms 更新（底盘偏航/俯仰角与角速度），必须在读取世界系
+    // 角度之前完成；不依赖操作链路状态。
+    if (Posture != nullptr)
+    {
+        Posture->Update_World_Frame();
+    }
+
     // ── yaw 车头基准 ─────────────────────────────────────────────
     // 车头基准由 Posture 锁定：它要编码器就绪才敢锁。
     if (Posture != nullptr)
@@ -199,115 +205,37 @@ void Class_Gimbal::Self_Resolution()
 }
 
 /**
- * @brief pitch 目标角管理：操作窗口 + 回正
+ * @brief pitch 目标角管理：只做操作窗口钳位
  *
- * 核心思想：限位要管住目标角，而不是硬改目标角
+ * v15 重写：删掉"实际角越出窗口+0.15 就把目标角改写成回水平/缓慢回正"的
+ * 状态机。v14 实车 213213 日志暴露了两个问题：
+ *  1) 目标停在 +30° 边界（0.5236 rad）时，世界系/相对系换算的微小偏移让
+ *     commanded_target 略大于 op_max，旧逻辑把回正目标设成 HOME_ANGLE(0.003)，
+ *     而不是窗口内最近的边界；
+ *  2) 回正结束后下一拍目标又跳回 0.52 rad，目标阶跃反复给云台注能，配合松机械
+ *     把 9 Hz 级振荡持续顶起来（遥测里 pitchTarget 在 0.528 / 0.857 之间跳）。
+ *
+ * 世界系锁角后位置环误差本身就是世界系角度误差，目标钳在操作窗口内后，
+ * 外力/扰动把实际角推出窗口时位置环直接产生回拉速度；不需要额外改写目标角。
+ * 归位斜坡（B 键/上电）仍由交互层斜坡负责，这里只保证目标不超出操作窗口。
  */
 static float Gimbal_Pitch_Target_Manager(float commanded_target, float sw_now,
                                          float stick_omega)
 {
 #if GIMBAL_TEST_PITCH_HOME_ENABLE
-    const float op_min  = GIMBAL_TEST_PITCH_OP_MIN_ANGLE;
-    const float op_max  = GIMBAL_TEST_PITCH_OP_MAX_ANGLE;
-    // 触发用回正迟滞带，不是限位余量：
-    const float rec_margin = GIMBAL_TEST_PITCH_RECOVER_MARGIN;
+    (void)sw_now;
+    (void)stick_omega;
+    // 旧状态机状态全部退出并清零，避免残留武装状态影响后续逻辑。
+    pitch_home_armed    = false;
+    pitch_home_just_end = false;
+    pitch_home_ticks    = 0U;
+    pitch_home_cooldown = 0U;
+    pitch_home_target   = commanded_target;
+    pitch_home_goal     = commanded_target;
 
-    // 操作者一旦在推摇杆，回正立刻让位
-    const bool user_driving = (Math_Abs(stick_omega) > GIMBAL_TEST_STOP_BAND);
-    if (pitch_home_armed && user_driving)
-    {
-        pitch_home_armed    = false;
-        pitch_home_just_end = false;
-        pitch_home_ticks    = 0U;
-    }
-
-    const bool outside = (sw_now < (op_min - rec_margin)) ||
-                         (sw_now > (op_max + rec_margin));
     float result = commanded_target;
-
-    // 归位斜坡期间：目标角归交互层斜坡管，回正状态机彻底退出。
-    // 带着上一拍的武装状态回来，会拿陈旧目标角把目标拽回去。
-    if (Gimbal_Pitch_Home_Ramp_Active != 0U)
-    {
-        pitch_home_armed    = false;
-        pitch_home_just_end = false;
-        pitch_home_ticks    = 0U;
-        pitch_home_target   = sw_now;
-        pitch_home_goal     = sw_now;
-        return commanded_target;
-    }
-
-    // 冷却期递减。
-    if (pitch_home_cooldown > 0U)
-    {
-        --pitch_home_cooldown;
-    }
-
-    if ((outside && !user_driving && (pitch_home_cooldown == 0U)) || pitch_home_armed)
-    {
-        if (!pitch_home_armed)
-        {
-            // 开始回正：目标角从当前实际角起步 => 目标角连续，绝不跳变。
-            pitch_home_armed  = true;
-            pitch_home_target = sw_now;
-            pitch_home_ticks  = 0U;
-            // 回正目标：命令目标落在操作窗口内就回它，否则回水平。
-            pitch_home_goal = ((commanded_target < op_min) || (commanded_target > op_max))
-                              ? GIMBAL_TEST_PITCH_HOME_ANGLE : commanded_target;
-        }
-
-        if (pitch_home_ticks < 0xFFFFU)
-        {
-            ++pitch_home_ticks;
-        }
-
-        // 目标角以分级速率斜坡逼近回正目标。
-        float d = pitch_home_goal - pitch_home_target;
-        const float ad = Math_Abs(d);
-        float rate = GIMBAL_TEST_PITCH_HOME_RATE;
-        if (ad < GIMBAL_TEST_PITCH_HOME_SLOW_BAND)
-        {
-            // 近目标：按比例减速，到位时速度接近 0 ⇒ 不过冲。
-            rate = GIMBAL_TEST_PITCH_HOME_RATE * (ad / GIMBAL_TEST_PITCH_HOME_SLOW_BAND);
-        }
-        else if (ad > GIMBAL_TEST_PITCH_HOME_FAST_BAND)
-        {
-            // 远目标：快速率。
-            rate = GIMBAL_TEST_PITCH_HOME_RECOVER_RATE;
-        }
-        float step = rate * 0.001f;
-        // 制动曲线：按剩余距离限制速率（v = sqrt(2*a*d)）。
-        const float v_brake = sqrtf(2.0f * GIMBAL_TEST_PITCH_LIMIT_DECEL * ad);
-        if ((v_brake * 0.001f) < step)
-        {
-            step = v_brake * 0.001f;
-        }
-        if (d > step)       { d = step; }
-        else if (d < -step) { d = -step; }
-        pitch_home_target += d;
-
-        // 所以"实际到位"用 2 倍死区；剩下的静差由位置环继续收敛。
-        const bool actual_arrived =
-            (Math_Abs(pitch_home_goal - sw_now) < (2.0f * GIMBAL_TEST_PITCH_HOME_BAND));
-
-        if (actual_arrived || (pitch_home_ticks > 5000U))
-        {
-            // 到位（或 5 s 超时兜底）：回正结束，之后不再自动回零。
-            pitch_home_target  = pitch_home_goal;
-            pitch_home_armed   = false;
-            pitch_home_just_end = true;
-            // 打断"冲出 → 回正 → 冲出另一端 → 再回正"的快速极限环。
-            pitch_home_cooldown = GIMBAL_TEST_PITCH_HOME_COOLDOWN_TICKS;
-        }
-        result = pitch_home_target;
-    }
-    else
-    {
-        // 不在回正中：命令目标硬钳到操作窗口内 —— 这就是那堵"墙"。
-        Math_Constrain(&commanded_target, op_min, op_max);
-        result = commanded_target;
-    }
-
+    Math_Constrain(&result, GIMBAL_TEST_PITCH_OP_MIN_ANGLE,
+                   GIMBAL_TEST_PITCH_OP_MAX_ANGLE);
     return result;
 #else
     (void)sw_now;
@@ -491,8 +419,12 @@ void Class_Gimbal::Output()
         Motor_Pitch.Set_Feedforward_Omega(0.0f);
         // 失能时保留重力前馈：
         {
+            const float gravity_angle =
+                Now_Pitch_Angle +
+                (((Posture != nullptr) && (Posture->Get_World_Ready() != 0U))
+                     ? Posture->Get_Chassis_Pitch_Angle() : 0.0f);
             float gravity_ff = GIMBAL_TEST_PITCH_GRAVITY_FF_SIGN * GIMBAL_TEST_PITCH_GRAVITY_FF *
-                              arm_sin_f32(Now_Pitch_Angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
+                              arm_sin_f32(gravity_angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
             Math_Constrain(&gravity_ff, -GIMBAL_TEST_PITCH_GRAVITY_FF_MAX,
                            GIMBAL_TEST_PITCH_GRAVITY_FF_MAX);
             Motor_Pitch.Set_Feedforward_Current(gravity_ff);
@@ -508,6 +440,26 @@ void Class_Gimbal::Output()
                                                     : Motor_DJI_Control_Method_ANGLE);
         Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
 
+        // ── 世界系锁角：目标角/前馈换算到电机域 ────────────────────
+        // 世界系活跃时（IMU 在线且该轴目标按世界系解释）：
+        //   yaw  电机目标 = 世界目标 - 底盘偏航角；电机前馈 = 世界指令 - 底盘偏航角速度
+        //   pitch 软件相对角目标 = 世界目标 - 底盘俯仰角；电机目标再取反加零偏
+        // 这样位置环误差直接就是"世界系角度误差"，底盘转动/点头被测量和前馈
+        // 同时抵消，而不是靠纯前馈积分慢慢追（v12b 松杆锁角失效的根因）。
+        const uint8_t yaw_world_active = Get_Yaw_World_Active();
+        const uint8_t pitch_world_active = Get_Pitch_World_Active();
+        const float yaw_world_off =
+            (yaw_world_active != 0U) ? Posture->Get_Chassis_Yaw_Angle() : 0.0f;
+        const float yaw_rate_off =
+            (yaw_world_active != 0U) ? Posture->Get_Chassis_Yaw_Rate() : 0.0f;
+        const float pitch_world_off =
+            (pitch_world_active != 0U) ? Posture->Get_Chassis_Pitch_Angle() : 0.0f;
+        const float pitch_rate_off =
+            (pitch_world_active != 0U) ? Posture->Get_Chassis_Pitch_Rate() : 0.0f;
+
+        // 位置环/限位管理器都在"相对底盘软件俯仰角域"里工作。
+        float pitch_rel_target = Target_Pitch_Angle - pitch_world_off;
+
         // ⚠ 这里不能调 _Motor_Nearest_Transposition()。
         {
             // 水平零位没校准前俯仰角没有物理意义，一律不动目标。
@@ -517,33 +469,23 @@ void Class_Gimbal::Output()
                 {
                     // 下一拍才交回命令目标 => 目标角连续。
                     pitch_home_just_end = false;
-                    Target_Pitch_Angle = pitch_home_goal;
+                    pitch_rel_target = pitch_home_goal;
                 }
-                Target_Pitch_Angle = Gimbal_Pitch_Target_Manager(Target_Pitch_Angle,
-                                                                 Now_Pitch_Angle,
-                                                                 Target_Pitch_Omega);
-            }
-            const float lim_margin = GIMBAL_TEST_PITCH_LIMIT_MARGIN;
-            const bool over_max = (Now_Pitch_Angle >
-                                   (GIMBAL_TEST_PITCH_OP_MAX_ANGLE + lim_margin));
-            const bool over_min = (Now_Pitch_Angle <
-                                   (GIMBAL_TEST_PITCH_OP_MIN_ANGLE - lim_margin));
-            // 归位斜坡期间不清积分：
-            if ((over_max || over_min) && (Gimbal_Pitch_Home_Ramp_Active == 0U))
-            {
-                // (1) 清零位置环积分 —— 消除"历史错误方向"的累积
-                Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
-                Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+                pitch_rel_target = Gimbal_Pitch_Target_Manager(pitch_rel_target,
+                                                               Now_Pitch_Angle,
+                                                               Target_Pitch_Omega);
             }
             // 机械防撞窗口兜底（操作窗口 ⊂ 机械窗口，平时不生效）。
-            Math_Constrain(&Target_Pitch_Angle, Min_Pitch_Angle, Max_Pitch_Angle);
+            Math_Constrain(&pitch_rel_target, Min_Pitch_Angle, Max_Pitch_Angle);
+            // 回写世界系/相对域持久目标（管理器在边界上钳位后保持连续）。
+            Target_Pitch_Angle = pitch_rel_target + pitch_world_off;
         }
 
 
         if (yaw_speed_only)
         {
-            // 速控：摇杆角速度直接进速度环，没有位置环。
-            Motor_Yaw.Set_Target_Omega(Target_Yaw_Omega);
+            // 速控：世界系指令角速度换算到电机域（减去底盘偏航角速度）。
+            Motor_Yaw.Set_Target_Omega(Target_Yaw_Omega - yaw_rate_off);
             Motor_Yaw.Set_Feedforward_Omega(0.0f);
             Motor_Yaw.Set_Inertia_Ref_Omega(Target_Yaw_Inertia_Ref_Omega);
             // 位置环不在跑，积分必须清掉，否则切回位控时会顶一下。
@@ -551,13 +493,13 @@ void Class_Gimbal::Output()
         }
         else
         {
-            Motor_Yaw.Set_Target_Angle(Target_Yaw_Angle);
-            // ── 摇杆速度前馈 ────────────────────────────────────────
-            Motor_Yaw.Set_Feedforward_Omega(Target_Yaw_Omega);
-            // 惯量前馈参考：世界系指令角速度（不含陀螺补偿）。
+            Motor_Yaw.Set_Target_Angle(Target_Yaw_Angle - yaw_world_off);
+            // ── 摇杆速度前馈（世界系指令 - 底盘实测角速度）────────────
+            Motor_Yaw.Set_Feedforward_Omega(Target_Yaw_Omega - yaw_rate_off);
+            // 惯量前馈参考：世界系指令角速度（不含底盘补偿）。
             Motor_Yaw.Set_Inertia_Ref_Omega(Target_Yaw_Inertia_Ref_Omega);
         }
-        Motor_Pitch.Set_Target_Angle(-(Target_Pitch_Angle + Pitch_Angle_Offset));
+        Motor_Pitch.Set_Target_Angle(-(pitch_rel_target + Pitch_Angle_Offset));
         // ── pitch 限位作用在速度前馈上────────────
         {
             // 回拉项与摇杆无关，任何时候都加：
@@ -573,27 +515,67 @@ void Class_Gimbal::Output()
                     : Gimbal_Pitch_Wall_Recovery(Now_Pitch_Angle,
                         GIMBAL_TEST_PITCH_OP_MIN_ANGLE, GIMBAL_TEST_PITCH_OP_MAX_ANGLE));
             // Pitch 的编码器正方向与软件正方向相反 ⇒ 取反。
-            // 归位斜坡的速率也并进来：位置环是纯 P，不给速率前馈就跟不住
-            // 匀速斜坡，斜坡末尾会剩一段位置误差顶着转子慢慢磨。
-            Motor_Pitch.Set_Feedforward_Omega(-(pitch_ff_sw + Pitch_Home_Ramp_Rate));
-            // 惯量前馈参考只取摇杆角速度 + 回正斜坡速率（编码器域取反），
-            // 不含限位回拉 pitch_ff_sw：回拉是位置反馈量，混进参考角速度
-            // 会在 30° 限位处被差分放大成高频电流脉冲。
+            // 归位斜坡的速率也并进来；世界系补偿项 +底盘俯仰角速度 使电机
+            // 相对角跟踪 (世界目标 - 底盘俯仰)，底盘抬头时枪口仍保持世界仰角。
+            Motor_Pitch.Set_Feedforward_Omega(-(pitch_ff_sw + Pitch_Home_Ramp_Rate) + pitch_rate_off);
+            // 惯量前馈参考只取世界系指令角速度 + 回正斜坡速率（编码器域取反），
+            // 不含限位回拉与底盘补偿：回拉是位置反馈量，底盘运动是外部扰动，
+            // 混进参考角速度会在限位/底盘扰动处被差分放大成高频电流脉冲。
             Motor_Pitch.Set_Inertia_Ref_Omega(-(Target_Pitch_Omega + Pitch_Home_Ramp_Rate));
-            // 墙的总速度限幅（位置环输出 + 摇杆前馈 一起限幅）
+            // 墙的总速度限幅（位置环输出 + 摇杆前馈 一起限幅），按相对角执行。
             Gimbal_Pitch_Apply_Wall_Speed_Limit(Motor_Pitch, Now_Pitch_Angle);
         }
-        Motor_Yaw.Set_Feedforward_Current(0.0f);
+        // ── yaw 底盘角加速度惯性前馈 ─────────────────────────────────
+        // 世界系 yaw 角 = 电机角 + 底盘偏航角，世界目标不变时电机需要以
+        // -α_chassis 的角加速度运动（力矩 J*α/kt）。底盘急转/起停时云台自身
+        // 惯量会受到反作用力矩，前馈只依赖底盘状态、不经过位置环，不改变反馈
+        // 环路稳定性，用来压住"底盘一动云台就跟着晃"。
+        {
+            float yaw_chassis_ff = 0.0f;
+            if ((yaw_world_active != 0U) &&
+                (Posture != nullptr))
+            {
+                float i_ff = -GIMBAL_TEST_YAW_INERTIA *
+                             Posture->Get_Chassis_Yaw_Accel() /
+                             GIMBAL_TEST_MOTOR_KT *
+                             GIMBAL_TEST_CHASSIS_YAW_ACCEL_FF_GAIN;
+                Math_Constrain(&i_ff, -GIMBAL_TEST_CHASSIS_YAW_ACCEL_FF_MAX,
+                               GIMBAL_TEST_CHASSIS_YAW_ACCEL_FF_MAX);
+                yaw_chassis_ff = i_ff;
+            }
+            Motor_Yaw.Set_Feedforward_Current(yaw_chassis_ff);
+        }
 
         // ── 俯仰轴重力补偿 ───────────────────────────────────────────
         {
-            // 模型加零点偏置：
-            // I = SIGN * K * sin(实际俯仰角 + 重力模型相位偏置)
+            // 模型加零点偏置：I = SIGN * K * sin(世界仰角 + 重力模型相位偏置)。
+            // 重力力矩取决于枪口相对世界水平的角度，底盘俯仰时应加底盘俯仰角。
+            const float gravity_angle =
+                Now_Pitch_Angle +
+                (((Posture != nullptr) && (Posture->Get_World_Ready() != 0U))
+                     ? Posture->Get_Chassis_Pitch_Angle() : 0.0f);
             float gravity_ff = GIMBAL_TEST_PITCH_GRAVITY_FF_SIGN * GIMBAL_TEST_PITCH_GRAVITY_FF *
-                              arm_sin_f32(Now_Pitch_Angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
+                              arm_sin_f32(gravity_angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
             Math_Constrain(&gravity_ff, -GIMBAL_TEST_PITCH_GRAVITY_FF_MAX,
                            GIMBAL_TEST_PITCH_GRAVITY_FF_MAX);
-            Motor_Pitch.Set_Feedforward_Current(gravity_ff);
+            // pitch 底盘角加速度惯性前馈：软件俯仰角 = 世界角 - 底盘俯仰角，
+            // 电机编码器域再取反 ⇒ 编码器目标加速度 = +α_chassis，力矩 +J*α/kt。
+            float pitch_chassis_ff = 0.0f;
+            if ((pitch_world_active != 0U) &&
+                (Posture != nullptr))
+            {
+                float i_ff = GIMBAL_TEST_PITCH_INERTIA *
+                             Posture->Get_Chassis_Pitch_Accel() /
+                             GIMBAL_TEST_MOTOR_KT *
+                             GIMBAL_TEST_CHASSIS_PITCH_ACCEL_FF_GAIN;
+                Math_Constrain(&i_ff, -GIMBAL_TEST_CHASSIS_PITCH_ACCEL_FF_MAX,
+                               GIMBAL_TEST_CHASSIS_PITCH_ACCEL_FF_MAX);
+                pitch_chassis_ff = i_ff;
+            }
+            float total_ff = gravity_ff + pitch_chassis_ff;
+            Math_Constrain(&total_ff, -GIMBAL_TEST_PITCH_CURRENT_MAX,
+                           GIMBAL_TEST_PITCH_CURRENT_MAX);
+            Motor_Pitch.Set_Feedforward_Current(total_ff);
             Gimbal_Pitch_Gravity_FF = gravity_ff;
         }
     }

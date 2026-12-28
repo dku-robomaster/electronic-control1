@@ -75,6 +75,23 @@ public:
 
     inline float Get_Now_Pitch_Angle();
 
+    // 世界系实际角度：yaw = 电机角 + 底盘偏航角；pitch = 软件俯仰角 + 底盘俯仰角。
+    inline float Get_Now_Yaw_World_Angle();
+    inline float Get_Now_Pitch_World_Angle();
+
+    // 底盘世界系姿态（来自 Posture，供交互层做目标换算/遥测）。
+    inline float Get_Chassis_Yaw_Angle();
+    inline float Get_Chassis_Yaw_Rate();
+    inline float Get_Chassis_Pitch_Angle();
+    inline float Get_Chassis_Pitch_Rate();
+    inline uint8_t Get_World_Ready();
+
+    // 当前拍目标角是否按世界系解释（0 = 相对底盘/电机域，如视觉绝对角路径）。
+    inline void Set_Yaw_World_Frame(uint8_t __Enable);
+    inline void Set_Pitch_World_Frame(uint8_t __Enable);
+    inline uint8_t Get_Yaw_World_Active();
+    inline uint8_t Get_Pitch_World_Active();
+
     // pitch 水平零位是否已校准：没校准时俯仰角没有物理意义。
     inline uint8_t Get_Pitch_Level_Ready();
 
@@ -176,12 +193,15 @@ protected:
     // pitch 归位斜坡这一拍的目标角速率, rad/s（实际俯仰角域，正 = 抬头）。
     float Pitch_Home_Ramp_Rate = 0.0f;
 
+    // 目标角坐标系标志（1 = Target_*_Angle 是世界系目标；0 = 相对底盘/电机域）。
+    uint8_t Yaw_World_Frame = 1U;
+    uint8_t Pitch_World_Frame = 1U;
+
     // 内部函数
 
     void Self_Resolution();
 
     void Output();
-
 };
 
 /* 外部变量 ------ */
@@ -203,6 +223,10 @@ inline float Class_Gimbal::Get_Now_Yaw_Angle()
  */
 inline float Class_Gimbal::Get_Yaw_Position_Error()
 {
+    if (Get_Yaw_World_Active() != 0U)
+    {
+        return (Target_Yaw_Angle - (Now_Yaw_Angle + Posture->Get_Chassis_Yaw_Angle()));
+    }
     return (Target_Yaw_Angle - Now_Yaw_Angle);
 }
 
@@ -213,6 +237,77 @@ inline float Class_Gimbal::Get_Yaw_Position_Error()
 inline float Class_Gimbal::Get_Now_Pitch_Angle()
 {
     return (Now_Pitch_Angle);
+}
+
+/**
+ * @brief 世界系实际 yaw 角：yaw 世界系锁定可用时含底盘偏航角，否则退化为相对角
+ * @return float 世界系 yaw 角, rad（与 Target_Yaw_Angle 世界域同坐标）
+ */
+inline float Class_Gimbal::Get_Now_Yaw_World_Angle()
+{
+    const bool world_valid = (GIMBAL_TEST_YAW_WORLD_HOLD_ENABLE != 0) &&
+                             (Posture != nullptr) &&
+                             (Posture->Get_World_Ready() != 0U);
+    return (Now_Yaw_Angle + (world_valid ? Posture->Get_Chassis_Yaw_Angle() : 0.0f));
+}
+
+/**
+ * @brief 世界系实际 pitch 角：世界系锁定可用时含底盘俯仰角，否则退化为相对角
+ * @return float 世界系仰角, rad（抬头为正）
+ */
+inline float Class_Gimbal::Get_Now_Pitch_World_Angle()
+{
+    const bool world_valid = (GIMBAL_TEST_PITCH_WORLD_HOLD_ENABLE != 0) &&
+                             (Posture != nullptr) &&
+                             (Posture->Get_World_Ready() != 0U);
+    return (Now_Pitch_Angle + (world_valid ? Posture->Get_Chassis_Pitch_Angle() : 0.0f));
+}
+
+inline float Class_Gimbal::Get_Chassis_Yaw_Angle()
+{
+    return ((Posture != nullptr) ? Posture->Get_Chassis_Yaw_Angle() : 0.0f);
+}
+
+inline float Class_Gimbal::Get_Chassis_Yaw_Rate()
+{
+    return ((Posture != nullptr) ? Posture->Get_Chassis_Yaw_Rate() : 0.0f);
+}
+
+inline float Class_Gimbal::Get_Chassis_Pitch_Angle()
+{
+    return ((Posture != nullptr) ? Posture->Get_Chassis_Pitch_Angle() : 0.0f);
+}
+
+inline float Class_Gimbal::Get_Chassis_Pitch_Rate()
+{
+    return ((Posture != nullptr) ? Posture->Get_Chassis_Pitch_Rate() : 0.0f);
+}
+
+inline uint8_t Class_Gimbal::Get_World_Ready()
+{
+    return ((Posture != nullptr) ? Posture->Get_World_Ready() : 0U);
+}
+
+inline void Class_Gimbal::Set_Yaw_World_Frame(uint8_t __Enable)
+{
+    Yaw_World_Frame = (__Enable != 0U) ? 1U : 0U;
+}
+
+inline void Class_Gimbal::Set_Pitch_World_Frame(uint8_t __Enable)
+{
+    Pitch_World_Frame = (__Enable != 0U) ? 1U : 0U;
+}
+
+inline uint8_t Class_Gimbal::Get_Yaw_World_Active()
+{
+    const bool enabled = (GIMBAL_TEST_YAW_WORLD_HOLD_ENABLE != 0) && (Yaw_World_Frame != 0U);
+    return ((enabled && (Posture != nullptr) && (Posture->Get_World_Ready() != 0U)) ? 1U : 0U);
+}
+
+inline uint8_t Class_Gimbal::Get_Pitch_World_Active()
+{
+    const bool enabled = (GIMBAL_TEST_PITCH_WORLD_HOLD_ENABLE != 0) && (Pitch_World_Frame != 0U);
+    return ((enabled && (Posture != nullptr) && (Posture->Get_World_Ready() != 0U)) ? 1U : 0U);
 }
 
 /**

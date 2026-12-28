@@ -40,6 +40,13 @@
 // 车头基准：枪口指向车头时的单圈绝对角, rad（0 = 未标定）。
 #define POSTURE_YAW_HEADING_RAW (Params::gimbal_yaw_heading_raw)
 
+// 底盘偏航角速度低通时间常数, s（世界系 yaw 速度前馈用）。
+#define POSTURE_CHASSIS_YAW_RATE_LPF_TAU (Params::gimbal_chassis_yaw_rate_lpf_tau)
+// 底盘俯仰角速度低通时间常数, s（世界系 pitch 速度前馈与陀螺积分用）。
+#define POSTURE_CHASSIS_PITCH_RATE_LPF_TAU (Params::gimbal_chassis_pitch_rate_lpf_tau)
+// 底盘角加速度低通时间常数, s（世界系底盘惯性前馈用）。
+#define POSTURE_CHASSIS_ACCEL_LPF_TAU (Params::gimbal_chassis_accel_lpf_tau)
+
 /**
  * @brief 整车姿态感知
  *
@@ -66,6 +73,14 @@ public:
                                                  float __Yaw_Home_Ramp_Rate,
                                                  bool __Vision_Active,
                                                  float __Yaw_Actual_Omega);
+
+    /**
+     * @brief 每拍更新世界系姿态（连续 yaw 角、底盘俯仰角与角速度）
+     *
+     * 每 1 ms 必须调用一次（在云台自身解算里调），不受操作链路状态影响；
+     * IMU 离线时冻结角度、角速度置 0，位置变换退化为相对底盘锁定。
+     */
+    void Update_World_Frame();
 
     /**
      * @brief 喂入 yaw 编码器角，编码器就绪后锁定车头基准
@@ -100,6 +115,21 @@ public:
     // 清零世界系角度误差积分（yaw 电机掉线恢复重同步时调用，v12b）。
     void Reset_Angle_Error();
 
+    // 底盘在世界系里的连续偏航角, rad（= +∫ 世界竖直轴角速度，与云台 yaw 同向）。
+    inline float Get_Chassis_Yaw_Angle();
+    // 底盘偏航角速度, rad/s（滤波后，与云台 yaw 同向）。
+    inline float Get_Chassis_Yaw_Rate();
+    // 底盘抬头为正的俯仰角, rad（三轴陀螺四元数积分姿态 + 静止重力再对齐）。
+    inline float Get_Chassis_Pitch_Angle();
+    // 底盘抬头为正的俯仰角速度, rad/s（= -AHRS Omega_Y，滤波后）。
+    inline float Get_Chassis_Pitch_Rate();
+    // 底盘偏航角加速度, rad/s^2（滤波后，与云台 yaw 同向）。
+    inline float Get_Chassis_Yaw_Accel();
+    // 底盘俯仰角加速度, rad/s^2（抬头为正，滤波后）。
+    inline float Get_Chassis_Pitch_Accel();
+    // 世界系姿态是否有效（IMU 在线且数据新鲜）。
+    inline uint8_t Get_World_Ready();
+
 protected:
 
     Class_AHRS_BMI088 *AHRS_Chassis = nullptr;
@@ -120,6 +150,28 @@ protected:
     float Angle_Error_Int = 0.0f;
     float Compensation_Omega = 0.0f;
     float Chassis_GZ = 0.0f;
+
+    // ── 世界系姿态（yaw 连续角、pitch 抬头为正）──
+    uint8_t World_Ready = 0U;
+    uint8_t World_Rate_Valid = 0U;
+    uint8_t Yaw_Angle_Valid = 0U;
+    float Chassis_Yaw_Angle = 0.0f;
+    float Chassis_Yaw_Rate = 0.0f;
+    float Chassis_Yaw_Raw_Prev = 0.0f;
+    float Chassis_Yaw_Accel = 0.0f;
+    uint8_t Chassis_Pitch_Valid = 0U;
+    float Chassis_Pitch_Angle = 0.0f;
+    float Chassis_Pitch_Rate = 0.0f;
+    float Chassis_Pitch_Accel = 0.0f;
+    // 三轴陀螺积分姿态四元数（与 AHRS 同一 Z-Y-X 约定），用于消除底盘自转
+    // 与横滚/安装倾角耦合造成的俯仰积分漂移。
+    float Att_Q0 = 1.0f;
+    float Att_Q1 = 0.0f;
+    float Att_Q2 = 0.0f;
+    float Att_Q3 = 0.0f;
+    // 上电首次有效时的重力融合俯仰角，作为相对俯仰的零基准（抵消安装倾角）。
+    uint8_t Pitch_Gravity_Ref_Valid = 0U;
+    float Pitch_Gravity_Ref = 0.0f;
 };
 
 /**
@@ -210,6 +262,41 @@ inline void Class_Posture::Set_Enabled(uint8_t __Enable)
 inline uint8_t Class_Posture::Get_Enabled()
 {
     return (Enabled);
+}
+
+inline float Class_Posture::Get_Chassis_Yaw_Angle()
+{
+    return (Chassis_Yaw_Angle);
+}
+
+inline float Class_Posture::Get_Chassis_Yaw_Rate()
+{
+    return (Chassis_Yaw_Rate);
+}
+
+inline float Class_Posture::Get_Chassis_Pitch_Angle()
+{
+    return (Chassis_Pitch_Angle);
+}
+
+inline float Class_Posture::Get_Chassis_Pitch_Rate()
+{
+    return (Chassis_Pitch_Rate);
+}
+
+inline float Class_Posture::Get_Chassis_Yaw_Accel()
+{
+    return (Chassis_Yaw_Accel);
+}
+
+inline float Class_Posture::Get_Chassis_Pitch_Accel()
+{
+    return (Chassis_Pitch_Accel);
+}
+
+inline uint8_t Class_Posture::Get_World_Ready()
+{
+    return (World_Ready);
 }
 
 #endif

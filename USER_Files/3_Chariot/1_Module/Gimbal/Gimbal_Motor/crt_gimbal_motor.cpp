@@ -80,6 +80,7 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::Init_Assist()
     Inertia_Alpha_Filtered = 0.0f;
     Inertia_Valid = 0U;
     Inertia_FF_Current = 0.0f;
+    Angle_Damp_Filtered = 0.0f;
 }
 
 /**
@@ -594,6 +595,7 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         Pos_Out_Filter1 = 0.0f;
         Pos_Out_Filter2 = 0.0f;
         Pos_Out_Filter_Valid = 0U;
+        Angle_Damp_Filtered = 0.0f;
         // v12b：掉线前的交付失配/破断锁存一并清掉，重新上线第一拍按正常控制走。
         Delivery_Mismatch_Ticks = 0U;
         Delivery_Fast_Ticks = 0U;
@@ -729,12 +731,14 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         // 速度电流前馈已经移到 PID_Calculate 里做
 
         // 起动补偿：裸电机静摩擦破断电流实测在 (90,100] mA（见 gimbal_test_config.h）。
-        if (Delivery_Failed != 0U)
+        if ((Delivery_Failed != 0U) || (GIMBAL_TEST_YAW_BREAKAWAY_ENABLE == 0))
         {
             Breakaway_Armed = 0U;
             Breakaway_Arm_Ticks = 0U;
             Breakaway_Inhibited = 0U;
             Breakaway_Inhibit_Ticks = 0U;
+            Breakaway_Release_Ticks = 0U;
+            Breakaway_Rearm_Ticks = 0U;
             Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_BREAKAWAY_TIMEOUT);
             Breakaway_Level = 0.0f;
         }
@@ -860,7 +864,7 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
             // 门槛必须落在上限之内，否则卸力永远不会触发。
             const bool pushing_hard =
                 (Math_Abs(Target_Current) >=
-                 (GIMBAL_TEST_STALL_RELAY_TRIGGER_RATIO * GIMBAL_TEST_YAW_SPEED_PID_OUT_MAX));
+                 (GIMBAL_TEST_YAW_STALL_RELAY_TRIGGER_RATIO * GIMBAL_TEST_YAW_SPEED_PID_OUT_MAX));
             if (demand_present && rotor_stalled && pushing_hard)
             {
                 if (relay_ticks < (uint16_t)GIMBAL_TEST_STALL_RELAY_TICKS)
@@ -921,8 +925,22 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         {
             Delivery_Mismatch_Ticks = 0U;
             Delivery_Fast_Ticks = 0U;
-            Delivery_Failed = 0U;
-            Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_DELIVERY_FAST);
+            // 2026-12-28 无 IMU 过渡：快速交付失配改为锁存，只有电机掉线/禁用/重新使能
+            // 路径才清 Delivery_Failed（防止输出归零后判据自我清除、反复打嗝）。
+            if (Delivery_Failed == 0U)
+            {
+                Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_DELIVERY_FAST);
+            }
+        }
+
+        // 2026-12-28：交付失效锁存后强制该轴零输出（含重力/速度前馈），
+        // 编码器/电调反馈丢失时不再继续顶电流，直到重新使能。
+        if (Delivery_Failed != 0U)
+        {
+            PID_Omega.Set_Integral_Error(0.0f);
+            limited_current = 0.0f;
+            tmp_value = 0.0f;
+            Out = 0.0f;
         }
     }
 
@@ -1019,6 +1037,8 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
     }
     case (Motor_DJI_Control_Method_OMEGA):
     {
+        // 速控模式不跑位置环阻尼，清掉低通状态避免切回位控时残留。
+        Angle_Damp_Filtered = 0.0f;
         if (Driver_Version == Motor_DJI_GM6020_Driver_Version_DEFAULT)
         {
             PID_Omega.Set_Target(Target_Omega + Feedforward_Omega);
@@ -1131,6 +1151,23 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
                     Target_Omega = Pos_Out_Filter2;
                 }
             }
+            // 位置环低速阻尼（v14 锁死）：对"速度反馈 - 前馈指令"的偏差做 PD 里的 D 项。
+            // 手推/惯性冲击时速度偏离指令，立刻给出反向速度纠正；静止时偏差为 0
+            // 不引入额外电流。低通 25 ms 把 30 Hz 以上分量的相位滞后排除在环外，
+            // 不会像直接用速度反馈那样抬高速度环增益引发高频自激。
+            {
+                const float damp_raw =
+                    -GIMBAL_TEST_YAW_ANGLE_DAMP *
+                    (speed_feedback - Feedforward_Omega);
+                const float damp_tau = GIMBAL_TEST_ANGLE_DAMP_TAU;
+                const float damp_alpha =
+                    (damp_tau > 0.0f) ? (0.001f / (damp_tau + 0.001f)) : 1.0f;
+                Angle_Damp_Filtered += (damp_raw - Angle_Damp_Filtered) * damp_alpha;
+                float damp = Angle_Damp_Filtered;
+                Math_Constrain(&damp, -GIMBAL_TEST_YAW_ANGLE_DAMP_MAX,
+                               GIMBAL_TEST_YAW_ANGLE_DAMP_MAX);
+                Target_Omega += damp;
+            }
 
             // 总速度目标 = 角度环纠偏 + 摇杆角速度前馈。
             float speed_target = Target_Omega + Feedforward_Omega;
@@ -1140,10 +1177,11 @@ void Class_Gimbal_Yaw_Motor_DJI_GM6020::PID_Calculate()
             // 原始需求单独留一份（见 OMEGA 分支的说明）。
             Demand_Omega = speed_target;
             // 位置环的纠偏量原样通过；速度环积分改成反号才清。
-            const float ff_speed_target =
-                (Math_Abs(Feedforward_Omega) < GIMBAL_TEST_STOP_BAND)
-                    ? 0.0f
-                    : Feedforward_Omega;
+            // v13：不再用 stop_band 把 |Feedforward_Omega|<0.1 切零。原逻辑会同时
+            // 把速度目标里的小前馈（缓慢推杆/轻微底盘补偿/归位尾段）整段丢掉，
+            // 形成 0.1 rad/s 台阶和低速死区，是"不丝滑、一卡一卡"的直接来源之一。
+            // 摩擦前馈的 softsign 在零速附近本身连续平滑，不需要额外截断。
+            const float ff_speed_target = Feedforward_Omega;
             speed_target = Target_Omega + ff_speed_target;
             Math_Constrain(&speed_target, -GIMBAL_TEST_MAX_OMEGA_TOTAL,
                            GIMBAL_TEST_MAX_OMEGA_TOTAL);
@@ -1430,12 +1468,14 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         // 速度电流前馈已经移到 PID_Calculate 里做（理由同 Yaw）:
 
         // 起动补偿：裸电机静摩擦破断电流实测在 (90,100] mA（理由同 Yaw）。
-        if (Delivery_Failed != 0U)
+        if ((Delivery_Failed != 0U) || (GIMBAL_TEST_PITCH_BREAKAWAY_ENABLE == 0))
         {
             Breakaway_Armed = 0U;
             Breakaway_Arm_Ticks = 0U;
             Breakaway_Inhibited = 0U;
             Breakaway_Inhibit_Ticks = 0U;
+            Breakaway_Release_Ticks = 0U;
+            Breakaway_Rearm_Ticks = 0U;
             Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_BREAKAWAY_TIMEOUT);
             Breakaway_Level = 0.0f;
         }
@@ -1631,8 +1671,22 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::TIM_Calculate_PeriodElapsedCallback()
         {
             Delivery_Mismatch_Ticks = 0U;
             Delivery_Fast_Ticks = 0U;
-            Delivery_Failed = 0U;
-            Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_DELIVERY_FAST);
+            // 2026-12-28 无 IMU 过渡：快速交付失配改为锁存，只有电机掉线/禁用/重新使能
+            // 路径才清 Delivery_Failed（防止输出归零后判据自我清除、反复打嗝）。
+            if (Delivery_Failed == 0U)
+            {
+                Gimbal_Fault &= (uint8_t)(~GIMBAL_TEST_FAULT_DELIVERY_FAST);
+            }
+        }
+
+        // 2026-12-28：交付失效锁存后强制该轴零输出（含重力/速度前馈）；
+        // pitch 断轴/掉线时立即卸力，直到重新使能。
+        if (Delivery_Failed != 0U)
+        {
+            PID_Omega.Set_Integral_Error(0.0f);
+            limited_current = 0.0f;
+            tmp_value = 0.0f;
+            Out = 0.0f;
         }
     }
 
@@ -1841,10 +1895,10 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
             // 原始需求单独留一份（见 OMEGA 分支的说明）。
             Demand_Omega = speed_target;
             // 位置环的纠偏量原样通过；速度环积分改成反号才清。
-            const float ff_speed_target =
-                (Math_Abs(Feedforward_Omega) < GIMBAL_TEST_STOP_BAND)
-                    ? 0.0f
-                    : Feedforward_Omega;
+            // 2026-12-27 v13：与 yaw 一致，不再用 stop_band 把 |Feedforward_Omega|<0.1
+            // 切零。原逻辑把缓慢推杆/归位尾段/世界系底盘补偿的小前馈整段丢掉，
+            // 形成 0.1 rad/s 台阶和低速死区，是 pitch "一卡一卡、不丝滑"的直接来源之一。
+            const float ff_speed_target = Feedforward_Omega;
             speed_target = Target_Omega + ff_speed_target;
             Math_Constrain(&speed_target, -GIMBAL_TEST_MAX_OMEGA_TOTAL,
                            GIMBAL_TEST_MAX_OMEGA_TOTAL);
@@ -1881,8 +1935,12 @@ void Class_Gimbal_Pitch_Motor_DJI_GM6020::PID_Calculate()
 
             Target_Current = PID_Omega.Get_Out();
             // 电流前馈拖曳摩擦工作点前馈 + PI 残差（重新标定）。
+            // 2026-12-27 v13：同 yaw v9，摩擦前馈改用纯前馈指令 ff_speed_target，
+            // 不用含位置环纠偏的 speed_target —— 否则 softsign 零附近斜率约
+            // 0.33 A/(rad/s) 会把位置误差直接变成电流（位置环额外前向增益），
+            // 吃掉相位裕度、底盘扰动/手推后更容易激起 pitch 振荡。
             Speed_Feedforward_Current = Gimbal_Speed_Current_Feedforward(
-                speed_target, GIMBAL_TEST_PITCH_SPEED_FF_BASE,
+                ff_speed_target, GIMBAL_TEST_PITCH_SPEED_FF_BASE,
                 GIMBAL_TEST_PITCH_SPEED_FF_SLOPE);
             Target_Current += Speed_Feedforward_Current;
             // 惯量前馈（gain=0 时关闭）。

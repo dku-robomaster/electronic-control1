@@ -22,7 +22,9 @@
 #define GIMBAL_TEST_OSC_WINDOW_TICKS   (1000U)
 #define GIMBAL_TEST_OSC_MAX_SPAN       (0.5f)
 // pitch 振荡检测的位置摆幅上限, rad：pitch 的操作窗口比 yaw 宽，摆幅判据放宽。
-#define GIMBAL_TEST_PITCH_OSC_MAX_SPAN  (0.7f)
+// v15：0.7 -> 2.0。v14 实车机械轴被震松后，编码器侧振荡摆幅超过 0.7 rad，
+// 检测器因 span 超限一直报 0（pitchOscHz=0），看不到真实频率。
+#define GIMBAL_TEST_PITCH_OSC_MAX_SPAN  (2.0f)
 #define GIMBAL_TEST_OSC_MIN_ZERO_COUNT (8U)
 
 // 电流极性保持 +1.0。
@@ -76,8 +78,12 @@
 #define GIMBAL_TEST_PITCH_HOME_RAMP_RATE (Params::gimbal_pitch_home_ramp_rate)  // rad/s
 // 归位尾段：实际角进入这个范围就交还给位置环, rad。
 #define GIMBAL_TEST_PITCH_HOME_TAIL_BAND (Params::gimbal_pitch_home_tail_band)
-// 归位尾段速率前馈的最长持续拍数, 1 ms 一拍。
+// 归位尾段稳停连续满足拍数, 1 ms 一拍（原先为尾段速率前馈最长拍数, 2026-12-29 改语义）。
 #define GIMBAL_TEST_PITCH_HOME_TAIL_TICKS ((uint32_t)Params::gimbal_pitch_home_tail_ticks)
+// 归位尾段稳停判定速度门限, rad/s。
+#define GIMBAL_TEST_PITCH_HOME_SETTLE_OMEGA (Params::gimbal_pitch_home_settle_omega)
+// 归位尾段最长等待拍数, 1 ms 一拍。
+#define GIMBAL_TEST_PITCH_HOME_TAIL_TIMEOUT_TICKS ((uint32_t)Params::gimbal_pitch_home_tail_timeout_ticks)
 // B 键复位专用的斜坡速率, rad/s
 #define GIMBAL_TEST_PITCH_RESET_RAMP_RATE (Params::gimbal_pitch_reset_ramp_rate)  // rad/s
 // 墙的越界回拉：与摇杆无关，纯安全项。
@@ -92,6 +98,19 @@
 #define GIMBAL_TEST_PITCH_LIMIT_FF_GAIN (Params::gimbal_pitch_limit_ff_gain)
 // 限速减速度, rad/s^2。
 #define GIMBAL_TEST_PITCH_LIMIT_DECEL (Params::gimbal_pitch_limit_decel)
+
+// 世界系锁角总开关（1 = 开，0 = 退回相对底盘锁定）。
+#define GIMBAL_TEST_YAW_WORLD_HOLD_ENABLE (Params::gimbal_yaw_world_hold_enable)
+#define GIMBAL_TEST_PITCH_WORLD_HOLD_ENABLE (Params::gimbal_pitch_world_hold_enable)
+// 世界系底盘角加速度惯性前馈：平滑时间常数, 增益与电流限幅（按轴）。
+#define GIMBAL_TEST_CHASSIS_ACCEL_LPF_TAU (Params::gimbal_chassis_accel_lpf_tau)
+#define GIMBAL_TEST_CHASSIS_YAW_ACCEL_FF_GAIN (Params::gimbal_chassis_yaw_accel_ff_gain)
+#define GIMBAL_TEST_CHASSIS_YAW_ACCEL_FF_MAX (Params::gimbal_chassis_yaw_accel_ff_max)
+#define GIMBAL_TEST_CHASSIS_PITCH_ACCEL_FF_GAIN (Params::gimbal_chassis_pitch_accel_ff_gain)
+#define GIMBAL_TEST_CHASSIS_PITCH_ACCEL_FF_MAX (Params::gimbal_chassis_pitch_accel_ff_max)
+// 静摩擦破断脉冲开关（1 = 开，0 = 关）。
+#define GIMBAL_TEST_PITCH_BREAKAWAY_ENABLE (Params::gimbal_pitch_breakaway_enable)
+#define GIMBAL_TEST_YAW_BREAKAWAY_ENABLE (Params::gimbal_yaw_breakaway_enable)
 
 // 摇杆给出的最大角速度（按轴）。总速度的上限见 MAX_OMEGA_TOTAL。
 #define GIMBAL_TEST_YAW_MAX_OMEGA (Params::gimbal_yaw_max_omega)
@@ -204,12 +223,17 @@
 #define GIMBAL_TEST_ANGLE_KI_BOOST (Params::gimbal_angle_ki_boost)
 // 归位整段用的位置环比例增益, rad/s per rad。
 #define GIMBAL_TEST_PITCH_HOME_ANGLE_KP (Params::gimbal_pitch_home_angle_kp)
+// 归位整段用的速度环积分增益, A/(rad/s)。
+#define GIMBAL_TEST_PITCH_HOME_SPEED_KI (Params::gimbal_pitch_home_speed_ki)
 // 整定带：位置误差小于它就退回常规积分增益, rad。
 #define GIMBAL_TEST_ANGLE_LEVEL_BAND (Params::gimbal_angle_level_band)
 // pitch 位置环的阻尼（速度反馈）增益，无量纲。
 #define GIMBAL_TEST_PITCH_ANGLE_DAMP (Params::gimbal_pitch_angle_damp)
 // 位置环阻尼项的限幅, rad/s。
 #define GIMBAL_TEST_PITCH_ANGLE_DAMP_MAX (Params::gimbal_pitch_angle_damp_max)
+// yaw 位置环低速阻尼增益（作用于 速度反馈-前馈速度）及其限幅, rad/s。
+#define GIMBAL_TEST_YAW_ANGLE_DAMP (Params::gimbal_yaw_angle_damp)
+#define GIMBAL_TEST_YAW_ANGLE_DAMP_MAX (Params::gimbal_yaw_angle_damp_max)
 // 阻尼增量的一阶低通时间常数, s。滤掉编码器量化噪声。
 #define GIMBAL_TEST_ANGLE_DAMP_TAU (Params::gimbal_angle_damp_tau)
 
@@ -288,13 +312,21 @@ static_assert((int)(GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA * 0.010f /
 // 破断超时判为卡死的电流门槛, A：电机没在硬顶就不算卡死。
 #define GIMBAL_TEST_BREAKAWAY_FAULT_CURRENT (Params::gimbal_breakaway_fault_current)
 // 堵转卸力：触发门槛（各轴速度环输出上限的比例）、卸力后的电流上限与判定拍数。
+// v16：yaw 单独一档门槛。yaw 没有机械终点，锁角时手推/顶住要能把电流顶满保持
+// （"推不动"），若沿用 0.9 会在硬顶 300 ms 后把电流卸到 0.2 A 变软，故 yaw 设为
+// >1.0（等于关闭 yaw 的卸力）；pitch 仍用原 0.9 保护机械限位。
 #define GIMBAL_TEST_STALL_RELAY_TRIGGER_RATIO (Params::gimbal_stall_relay_trigger_ratio)
+#define GIMBAL_TEST_YAW_STALL_RELAY_TRIGGER_RATIO (Params::gimbal_yaw_stall_relay_trigger_ratio)
 #define GIMBAL_TEST_STALL_RELAY_CURRENT (Params::gimbal_stall_relay_current)
 #define GIMBAL_TEST_STALL_RELAY_TICKS ((uint32_t)Params::gimbal_stall_relay_ticks)
 // 摇杆角速度斜坡, rad/s per s（pitch 用）。
 #define GIMBAL_TEST_OMEGA_SLEW_RATE (Params::gimbal_omega_slew_rate)
 // yaw 摇杆角速度斜坡, rad/s per s。
 #define GIMBAL_TEST_YAW_OMEGA_SLEW_RATE (Params::gimbal_yaw_omega_slew_rate)
+// v16：yaw 摇杆指令的一阶低通时间常数, s（0 = 关闭）。
+// DR16 摇杆每帧给一步角速度（过死区那一拍 0→0.2 rad/s），轻推时直接成一拍阶跃；
+// 6 ms 低通把每帧台阶抹成斜坡，同时满杆阶跃仍由 300 rad/s² 斜坡限制主导（几乎不变慢）。
+#define GIMBAL_TEST_YAW_STICK_LPF_TAU (Params::gimbal_yaw_stick_lpf_tau)
 // 电流指令的斜坡, A/s。
 #define GIMBAL_TEST_CURRENT_SLEW_RATE (Params::gimbal_current_slew_rate)
 // 速度环积分的反向泄放
@@ -308,7 +340,7 @@ static_assert((int)(GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA * 0.010f /
  */
 // GM6020 力矩常数, N·m/A
 #define GIMBAL_TEST_MOTOR_KT (Params::gimbal_motor_kt)
-// yaw / pitch 转动惯量, kg·m^2（参考值，未带载辨识）
+// yaw / pitch 转动惯量, kg·m^2（实测值）
 #define GIMBAL_TEST_YAW_INERTIA (Params::gimbal_yaw_inertia)
 #define GIMBAL_TEST_PITCH_INERTIA (Params::gimbal_pitch_inertia)
 // 参考角加速度前馈增益（0 = 关）
