@@ -89,7 +89,7 @@ chassis:
   straight_heading_kp: 2.0          # 目标横摆角速度 / 航向误差, 1/s
   straight_heading_rate_max: 0.40   # 航向保持生成的目标角速度限幅, rad/s
   straight_heading_stop_hold_ticks: 1000  # 停稳后保留航向参考的拍数(2ms/拍)；1000=2s，快速反向在此窗口内沿用原直线
-  stop_brake_straight_heading_min_omega: 4.0  # 直线刹停仍做航向回正的最低最高轮速, rad/s；低于它只做横摆阻尼，不硬拧车头回旧航向
+  stop_brake_straight_heading_min_omega: 1000.0  # 刹车中停用“按旧航向硬拧车头”的角速度目标，只做横摆阻尼
   # 纯平移直行时的横摆力矩微调（主回正已经在轮速目标里）。
   straight_yaw_kp: 0.85             # 轮端力矩修正 N·m / (rad/s)
   straight_yaw_ki: 0.30             # N·m / (rad/s·s)
@@ -98,9 +98,11 @@ chassis:
   # 202956 复盘：倒车刹停右前先锁，如果横摆电流再被 ABS 缩放清零，左侧正的制动电流
   # 会一直给顺时针力矩；当前实现 ABS 只缩轮速制动，横摆电流在其后叠加、限幅独立。
   # 另外先按四轮带符号电流和做配平偏置(把轮速制动自身力矩归零)，横摆 PID 叠加在配平之上。
-  stop_brake_straight_yaw_kp: 4.0    # 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
-  stop_brake_straight_yaw_ki: 1.0    # 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
-  stop_brake_straight_yaw_current_max: 5.0  # 纯平移刹停每轮横摆修正电流限幅, A
+  # 2026-12-28：刹停横摆环 kp 改回稳定量级。4.0 时每轮 13 A/(rad/s)，
+  # 2 ms 周期加电流斜率下会饱和翻号，表现为停稳后四轮同号反复翻向的震颤。
+  stop_brake_straight_yaw_kp: 0.8    # 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
+  stop_brake_straight_yaw_ki: 0.3    # 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
+  stop_brake_straight_yaw_current_max: 2.0  # 纯平移刹停每轮横摆修正电流限幅, A
   stop_brake_straight_yaw_headroom: 1.5  # 纯平移刹停横摆修正额外电流余量, A/轮
   # 纯旋转或小陀螺时使用两轴整车平动速度环：
   # 反馈为四轮编码器正解 Now_Velocity_X/Y（旋转分量在正解中天然抵消）；
@@ -169,18 +171,17 @@ chassis:
   stop_brake_yaw_rate_deadband: 0.05       # 停稳确认的 AHRS 横摆角速度门限, rad/s
   stop_brake_hold_ticks: 50                # 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
   stop_brake_current_step: 1.5             # 刹停分支的电流指令变化率上限, A/2ms
-  # 2026-12-28：纯平移刹停太慢，加大纯平移刹停的电流上限和低速增益：
-  # 8 A 满制动保持到约 0.67 rad/s，0.5 rad/s 仍有 6 A，低速不再提前泄力。
-  # 旋转/混合刹停参数保持不变；纯平移单轮总电流上限跟随此值，另加横摆余量。
-  stop_brake_translation_gain: 12.0        # 纯平移刹停增益, A/(rad/s)
-  stop_brake_translation_current_max: 8.0  # 纯平移轮速制动/单轮总电流基座上限, A
-  # 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband。
-  # 1.5 时 1 rad/s 以上仍接近满 8 A，减速力度和迅猛手感都保住。
-  stop_brake_translation_fade_omega: 1.5
-  # 纯平移刹停到该轮速以下直接锁存断流, rad/s；避免强反向电流把轮子推过零反复震颤。
-  stop_brake_translation_cutoff_omega: 0.6
-  # 停稳锁存后的重新开刹轮速门限, rad/s；低于它的小回弹不再触发高增益刹车。
-  stop_brake_rearm_omega: 3.0
+  # 2026-12-28 团队复盘：12 A/(rad/s) 超过单轮抱死时的离散稳定边界(约10.8)，
+  # 会在零速附近符号翻转极限环；改用 5 A/(rad/s)、6 A 上限，1.2 rad/s 以上满额，
+  # 既低于两个轮毂电机/轮耦合下的失稳边界，又保留中段强制动力。
+  stop_brake_translation_gain: 5.0         # 纯平移刹停增益, A/(rad/s)
+  stop_brake_translation_current_max: 6.0  # 纯平移轮速制动/单轮总电流基座上限, A
+  # 纯平移低速渐退起始轮速, rad/s；0.3 以上满增益，0.3→0.15 渐退（断流点更高，会先锁存）。
+  stop_brake_translation_fade_omega: 0.3
+  # 纯平移刹停到该轮速以下直接锁存断流，rad/s；此后不再施加反向电流或横摆电流。
+  stop_brake_translation_cutoff_omega: 0.25
+  # 停稳锁存后的重新开刹轮速门限, rad/s；外力把车推到这个轮速以上才重新抓地。
+  stop_brake_rearm_omega: 0.8
   # ── 直线刹停防抱死分配（仅纯平移纵向直行：前进/倒车）──
   # 2026-12-28 200553/202956 复盘：旧版四轮直行按最高轮速统一缩放到 3.5 A；前进刹停时
   # 后轴 RB/LB 先掉到 0.43/0.34 倍最高轮速、倒车时右前 RF 掉到 0.02 倍(其余轮仍 7~9.6 rad/s)。

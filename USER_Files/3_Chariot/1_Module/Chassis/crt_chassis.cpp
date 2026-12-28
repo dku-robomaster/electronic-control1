@@ -595,6 +595,7 @@ void Class_Chassis::Output_To_Motor()
     {
         // 失能: 清掉电流和斜率状态, 下面发 0。
         Stop_Brake_Use_Translation = false;
+        Stop_Brake_Mode = 0;
         Stop_Brake_Quiet_Ticks = 0U;
         Stop_Brake_Latched = false;
         Translation_Brake_Cutoff_Latched = false;
@@ -743,29 +744,28 @@ void Class_Chassis::Output_To_Motor()
         {
             // 四轮直行时正常轮速应相近；某轮掉到最高轮速的 0.8 以下，说明该轮先被地面
             // 拖慢/将抱死(200553: 前进后轴掉到 0.34~0.43 倍, 倒车右前掉到 0.02 倍)。
-            // 按轮速比例线性撤掉这轮的制动，让它恢复滚动抓地；高于 0.8 不干预。
+            // 按最低轮速占比给四轮统一降额，不做逐轮撤力：逐轮削会把制动变成横摆力矩，
+            // 反过来又把轮速差放大，形成抖动和偏航互相喂养。
             const float full_ratio = Params::chassis_stop_brake_abs_full_ratio;
             const float zero_ratio = Params::chassis_stop_brake_abs_zero_ratio;
             const float span = full_ratio - zero_ratio;
+            float min_ratio = 1.0f;
             for (int i = 0; i < 4; i++)
             {
                 float wheel_mag = 0.0f;
                 const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
                 if (!isnan(raw_omega)) wheel_mag = fabsf(raw_omega);
                 const float ratio = wheel_mag / max_abs_raw_omega;
-                if (ratio >= full_ratio || span <= 1e-6f)
-                {
-                    straight_abs_scale[i] = 1.0f;
-                }
-                else if (ratio <= zero_ratio)
-                {
-                    straight_abs_scale[i] = 0.0f;
-                }
-                else
-                {
-                    straight_abs_scale[i] = (ratio - zero_ratio) / span;
-                }
+                if (ratio < min_ratio) min_ratio = ratio;
             }
+            float global_scale = 1.0f;
+            if (min_ratio < full_ratio && span > 1e-6f)
+            {
+                global_scale = (min_ratio - zero_ratio) / span;
+                if (global_scale < 0.35f) global_scale = 0.35f;
+                if (global_scale > 1.0f) global_scale = 1.0f;
+            }
+            for (int i = 0; i < 4; i++) straight_abs_scale[i] = global_scale;
         }
         // 在反向电流刹停之上叠加运动状态对应的平动速度环，输出轮端力矩后
         // 换算成电流，抑制平动/小陀螺刹停过程中的横向和纵向跑偏。
@@ -858,7 +858,7 @@ void Class_Chassis::Output_To_Motor()
             PID_YawRate.Set_K_P(Params::chassis_yaw_rate_loop_kp);
             PID_YawRate.Set_K_I(Params::chassis_yaw_rate_loop_ki);
         }
-        if (!stop_brake_released && gyro_ok)
+        if (!stop_brake_released && !translation_brake_cutoff && gyro_ok)
         {
             const float yaw_rate_now = Get_Now_AHRS_Omega();
             float yaw_rate_target = 0.0f;
