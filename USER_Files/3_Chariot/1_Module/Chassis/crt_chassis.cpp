@@ -596,6 +596,7 @@ void Class_Chassis::Output_To_Motor()
         // 失能: 清掉电流和斜率状态, 下面发 0。
         Stop_Brake_Use_Translation = false;
         Stop_Brake_Quiet_Ticks = 0U;
+        Stop_Brake_Latched = false;
         Stop_Brake_Longitudinal = false;
         Straight_Heading_Valid = false;
         Straight_Heading_Stop_Ticks = 0U;
@@ -636,23 +637,46 @@ void Class_Chassis::Output_To_Motor()
         const bool body_quiet =
             (max_abs_raw_omega < Params::chassis_stop_omega_deadband) &&
             (!gyro_ok || abs_yaw_rate < Params::chassis_stop_brake_yaw_rate_deadband);
-        if (body_quiet)
+        if (STOP_BRAKE_HOLD_TICKS > 0 && Stop_Brake_Latched)
         {
-            if (STOP_BRAKE_HOLD_TICKS > 0 && Stop_Brake_Quiet_Ticks < STOP_BRAKE_HOLD_TICKS)
+            // 已经停稳过一次：只有轮速明显重新滚起来才重新开刹。
+            // 停稳后的轮胎/齿轮回弹幅度小于 rearm 门限时保持零电流，不再来回出力。
+            if (max_abs_raw_omega > Params::chassis_stop_brake_rearm_omega)
             {
-                ++Stop_Brake_Quiet_Ticks;
+                Stop_Brake_Latched = false;
+                Stop_Brake_Quiet_Ticks = 0U;
             }
         }
-        else
+        else if (STOP_BRAKE_HOLD_TICKS > 0)
         {
-            Stop_Brake_Quiet_Ticks = 0U;
+            if (body_quiet)
+            {
+                if (Stop_Brake_Quiet_Ticks < STOP_BRAKE_HOLD_TICKS)
+                {
+                    ++Stop_Brake_Quiet_Ticks;
+                }
+            }
+            else
+            {
+                Stop_Brake_Quiet_Ticks = 0U;
+            }
+            if (Stop_Brake_Quiet_Ticks >= STOP_BRAKE_HOLD_TICKS)
+            {
+                Stop_Brake_Latched = true;
+            }
         }
         const bool stop_brake_released =
-            (STOP_BRAKE_HOLD_TICKS > 0) && (Stop_Brake_Quiet_Ticks >= STOP_BRAKE_HOLD_TICKS);
+            (STOP_BRAKE_HOLD_TICKS > 0) && Stop_Brake_Latched;
 
         // 低速渐退仍由最大轮速统一决定，不按单轮硬切，避免即将停住时产生
         // 不对称横摆冲量；高速直线刹停的防抱死分配在下面单独按轮速占比处理。
-        const float brake_fade_high = 2.0f * STOP_BRAKE_OMEGA_DEADBAND;
+        const float brake_fade_high_min = 2.0f * STOP_BRAKE_OMEGA_DEADBAND;
+        float brake_fade_high = brake_fade_high_min;
+        if (Stop_Brake_Use_Translation)
+        {
+            brake_fade_high = Params::chassis_stop_brake_translation_fade_omega;
+            if (brake_fade_high < brake_fade_high_min) brake_fade_high = brake_fade_high_min;
+        }
         float brake_blend = 0.0f;
         if (max_abs_raw_omega > STOP_BRAKE_OMEGA_DEADBAND)
         {
@@ -982,6 +1006,7 @@ void Class_Chassis::Output_To_Motor()
     {
         // 恢复驱动即退出刹停保持，下次松杆重新累计静默拍数。
         Stop_Brake_Quiet_Ticks = 0U;
+        Stop_Brake_Latched = false;
         Straight_Heading_Stop_Ticks = 0U;
         // 按操作手原始指令记住这次运动的类型；松手后原始目标变0时不改标志，
         // 让斜坡衰减到零进入刹停分支时仍使用这次运动对应的刹停强度。

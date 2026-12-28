@@ -196,6 +196,8 @@ protected:
     int32_t Stop_Brake_Mode = 0;
     // 刹停保持期间轮速与 AHRS 横摆角速度同时静默的连续拍数；达到门限才释放制动。
     uint16_t Stop_Brake_Quiet_Ticks = 0U;
+    // 已完成一次停稳并释放制动；轮速未重新超过 rearm 门限前不再重新施加高增益刹车。
+    bool Stop_Brake_Latched = false;
     // 纯平移直线航向保持：进入纯平移时锁存连续航向(顺时针为正), 刹停期间沿用同一参考。
     bool Straight_Heading_Valid = false;
     float Straight_Heading_Radian = 0.0f;

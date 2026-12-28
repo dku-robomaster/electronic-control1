@@ -161,7 +161,7 @@ chassis:
   # 2026-12-28 遥测复盘：轮速先归零、车身仍横摆滑转，主因是制动电流超过轮胎附着，
   # 四轮被刹到滑移/抱死；横摆环再按 20 A 叠加只会更早锁死。
   # 旋转/混合刹停仍用下面这组 3.5 A 预算（小陀螺路径不动）；纯平移的基座电流上限
-  # 单独在 stop_brake_translation_current_max 提到 6.0 A，让直线刹停更迅猛。
+  # 单独在 stop_brake_translation_current_max 提到 8.0 A，让纯平移刹停更迅猛。
   stop_brake_gain: 4.0                     # 刹停增益, A/(rad/s)
   stop_brake_current_max: 3.5              # 旋转/混合轮速制动电流上限, A（不变）
   stop_brake_total_current_max: 3.5        # 旋转/混合刹停分支每轮总电流上限, A；0 = 不额外限制
@@ -174,6 +174,11 @@ chassis:
   # 旋转/混合刹停参数保持不变；纯平移单轮总电流上限跟随此值，另加横摆余量。
   stop_brake_translation_gain: 12.0        # 纯平移刹停增益, A/(rad/s)
   stop_brake_translation_current_max: 8.0  # 纯平移轮速制动/单轮总电流基座上限, A
+  # 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband，
+  # 避免高增益在零速附近把轮子反向刹过零，造成停住后电机震颤。
+  stop_brake_translation_fade_omega: 1.0
+  # 停稳锁存后的重新开刹轮速门限, rad/s；低于它的小回弹不再触发高增益刹车。
+  stop_brake_rearm_omega: 3.0
   # ── 直线刹停防抱死分配（仅纯平移纵向直行：前进/倒车）──
   # 2026-12-28 200553/202956 复盘：旧版四轮直行按最高轮速统一缩放到 3.5 A；前进刹停时
   # 后轴 RB/LB 先掉到 0.43/0.34 倍最高轮速、倒车时右前 RF 掉到 0.02 倍(其余轮仍 7~9.6 rad/s)。

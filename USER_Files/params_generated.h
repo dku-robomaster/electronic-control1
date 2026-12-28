@@ -81,6 +81,8 @@ namespace Params
     constexpr float chassis_stop_brake_current_step = 1.5f;  // 刹停分支的电流指令变化率上限, A/2ms
     constexpr float chassis_stop_brake_translation_gain = 12.0f;  // 纯平移刹停增益, A/(rad/s)
     constexpr float chassis_stop_brake_translation_current_max = 8.0f;  // 纯平移轮速制动/单轮总电流基座上限, A
+    constexpr float chassis_stop_brake_translation_fade_omega = 1.0f;  // 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband，
+    constexpr float chassis_stop_brake_rearm_omega = 3.0f;  // 停稳锁存后的重新开刹轮速门限, rad/s；低于它的小回弹不再触发高增益刹车。
     constexpr bool chassis_stop_brake_abs_enable = true;  // 直线刹停防抱死开关
     constexpr float chassis_stop_brake_abs_ref_min_omega = 2.0f;  // 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s
     constexpr float chassis_stop_brake_abs_full_ratio = 0.85f;  // 轮速 >= 最高轮速×此比例：该轮轮速制动不缩放
