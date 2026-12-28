@@ -160,9 +160,6 @@ void Class_Chassis::TIM_2ms_Control_PeriodElapsedCallback()
 
     Kinematics_Inverse_Resolution();
 
-    // 纯平移松杆后的轮速闭环受控刹停：覆盖上面的逆解目标，交给轮速 PID 跟踪。
-    Controlled_Brake_Update();
-
     Output_To_Dynamics();
 
     // 轮端力矩换算电流、前馈、刹停、输出与功率限制都在这里一次完成。
@@ -481,165 +478,6 @@ void Class_Chassis::Kinematics_Inverse_Resolution()
 }
 
 /**
- * @brief 纯平移松杆刹停：沿进入刹停时的固定操作系方向按限定减速度降到 0。
- *
- * 不再用开环反向电流锁轮。目标轮速由刚体减速轨迹逆解得到，四轮轮速 PID 跟踪；
- * 同时按目标减速度给轮端制动前馈。某一轮实际转速落后目标（被地面拖慢、将要抱死）
- * 时，先清掉该轮积分，再按落后量撤掉前馈，轮速误差反向驱动轮子继续滚动。
- * 这样制动强度由轮胎附着决定，而不是由当前限幅决定；加载轴仍按 EBD 系数多出力。
- */
-void Class_Chassis::Controlled_Brake_Update()
-{
-    constexpr float kCommandEpsilon = 0.001f;
-    const bool disabled = (Chassis_Control_Type == Chassis_Control_Type_DISABLE);
-    const bool operator_released =
-        fabsf(Target_Velocity_X) < kCommandEpsilon &&
-        fabsf(Target_Velocity_Y) < kCommandEpsilon &&
-        fabsf(Target_Omega)      < kCommandEpsilon;
-    const bool dead_zone = !disabled &&
-        fabsf(Target_Velocity_X_Smooth) < 0.01f &&
-        fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
-        fabsf(Target_Omega_Smooth)    < 0.01f;
-    const bool brake_request = !disabled && (operator_released || dead_zone);
-
-    if (!brake_request || Stop_Brake_Mode != 1)
-    {
-        Controlled_Brake_Active = false;
-        for (int i = 0; i < 4; i++)
-        {
-            Brake_Feedforward_Torque[i] = 0.0f;
-        }
-        return;
-    }
-
-    const float dt = Params::chassis_outer_loop_d_t;
-    const float c = arm_cos_f32(Reference_Yaw);
-    const float s = arm_sin_f32(Reference_Yaw);
-    if (!Controlled_Brake_Active)
-    {
-        // 内部底盘系 -> 操作系（与 Velocity_Ramp_Update 互逆），以进入刹停时的
-        // 实测平动速度为轨迹初值。之后只在操作系里缩短速度模长，方向保持不变。
-        Controlled_Brake_Forward = -c * Now_Velocity_Y - s * Now_Velocity_X;
-        Controlled_Brake_Right   =  s * Now_Velocity_Y - c * Now_Velocity_X;
-        Controlled_Brake_Active = true;
-        for (int i = 0; i < 4; i++)
-        {
-            // 丢掉驱动阶段残留的轮速积分，避免松杆后积分仍按旧方向出力。
-            PID_Wheel[i].Set_Integral_Error(0.0f);
-        }
-    }
-
-    const float decel = Params::chassis_brake_control_decel_linear;
-    const float v_mag = sqrtf(Controlled_Brake_Forward * Controlled_Brake_Forward +
-                              Controlled_Brake_Right * Controlled_Brake_Right);
-    const float v_step = decel * dt;
-    if (v_mag <= v_step)
-    {
-        Controlled_Brake_Forward = 0.0f;
-        Controlled_Brake_Right = 0.0f;
-    }
-    else
-    {
-        const float k = (v_mag - v_step) / v_mag;
-        Controlled_Brake_Forward *= k;
-        Controlled_Brake_Right *= k;
-    }
-
-    // 操作系速度 -> 内部底盘系，得到这一刻刚体减速轨迹的平移速度。
-    const float tmp_x = Controlled_Brake_Forward * c - Controlled_Brake_Right * s;
-    const float tmp_y = Controlled_Brake_Forward * s + Controlled_Brake_Right * c;
-    const float vx = -tmp_y;
-    const float vy = -tmp_x;
-    const float v_mag_now = sqrtf(vx * vx + vy * vy);
-
-    // 防偏航：实测横摆角速度为正时给一个反向旋转轮速目标，让四轮产生反向横摆力矩。
-    // 这是轮速目标而非附加力矩，轮速环会真正执行；限幅防止正常减速被干扰。
-    const bool gyro_ok = (AHRS_Chassis != nullptr) &&
-                         (AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE);
-    float omega_target = 0.0f;
-    if (gyro_ok)
-    {
-        omega_target = -Params::chassis_brake_control_yaw_rate_kp * Get_Now_AHRS_Omega();
-        const float omega_max = Params::chassis_brake_control_yaw_rate_max;
-        if (omega_target >  omega_max) omega_target =  omega_max;
-        if (omega_target < -omega_max) omega_target = -omega_max;
-    }
-
-    // 只按刚体减速轨迹算制动前馈；不用实测加速度，避免滑移时正反馈。
-    float brake_force_x = 0.0f;
-    float brake_force_y = 0.0f;
-    if (v_mag_now > 1e-4f)
-    {
-        float fade = v_mag_now / 0.15f;
-        if (fade > 1.0f) fade = 1.0f;
-        const float brake_force = Params::chassis_mass * decel * fade;
-        brake_force_x = -brake_force * vx / v_mag_now;
-        brake_force_y = -brake_force * vy / v_mag_now;
-    }
-
-    constexpr float kProjectionToMecanum = 1.41421356237f;
-    const float kForceToTorque = Wheel_Radius / (2.0f * 1.41421356237f);
-    const float ff_max = Params::chassis_brake_control_ff_max;
-    const float slip_band = Params::chassis_brake_control_slip_band;
-    for (int i = 0; i < 4; i++)
-    {
-        const float cos_az = arm_cos_f32(Wheel_Azimuth[i]);
-        const float sin_az = arm_sin_f32(Wheel_Azimuth[i]);
-        const float trans_proj = vx * cos_az + vy * sin_az;
-        const float rot_proj = omega_target * Wheel_To_Core_Distance[i] *
-                               arm_sin_f32(Wheel_Azimuth[i] - Wheel_Position_Angle[i]);
-        const float target_omega =
-            (kProjectionToMecanum * trans_proj + rot_proj) / Wheel_Radius;
-        Target_Wheel_Omega[i] = target_omega;
-
-        const float force_proj = brake_force_x * cos_az + brake_force_y * sin_az;
-        float ff = kForceToTorque * force_proj;
-
-        // 轴荷转移补偿：加载轴全量前馈，未加载轴降额，减少它先于加载轴滑死。
-        if (Stop_Brake_Direction_Valid)
-        {
-            const bool is_rear_axle = (i == 0 || i == 1);
-            if (Stop_Brake_Forward)
-            {
-                if (is_rear_axle) ff *= Params::chassis_stop_brake_rear_scale;
-            }
-            else
-            {
-                if (!is_rear_axle) ff *= Params::chassis_stop_brake_front_scale;
-            }
-        }
-
-        float actual_now = Motor_Wheel[i].Get_Now_Omega();
-        if (isnan(actual_now)) actual_now = 0.0f;
-        const float sign_target = (target_omega > 0.0f) ? 1.0f :
-                                  ((target_omega < 0.0f) ? -1.0f : 0.0f);
-        if (sign_target == 0.0f || fabsf(target_omega) < 1e-4f)
-        {
-            ff = 0.0f;
-        }
-        else
-        {
-            // slip > 0: 轮子实际转速低于刚体目标（被地面拖慢/将要抱死）。
-            // 清掉轮速 PI 积分并线性撤前馈，由轮速误差驱动轮子恢复滚动。
-            const float slip = (target_omega - actual_now) * sign_target;
-            if (slip > 0.0f)
-            {
-                PID_Wheel[i].Set_Integral_Error(0.0f);
-                if (slip_band > 1e-4f)
-                {
-                    float ff_scale = 1.0f - slip / slip_band;
-                    if (ff_scale < 0.0f) ff_scale = 0.0f;
-                    ff *= ff_scale;
-                }
-            }
-        }
-        if (ff >  ff_max) ff =  ff_max;
-        if (ff < -ff_max) ff = -ff_max;
-        Brake_Feedforward_Torque[i] = ff;
-    }
-}
-
-/**
  * @brief 输出到动力学状态
  *
  */
@@ -651,9 +489,8 @@ void Class_Chassis::Output_To_Dynamics()
         fabsf(Target_Velocity_Y_Smooth) < 0.01f &&
         fabsf(Target_Omega_Smooth)    < 0.01f;
 
-    // 失能时清四轮 PID。受控刹停期间即使平滑目标进死区，轮速 PID 也继续跟踪减速轨迹；
-    // 其他运动模式的零指令死区仍交给后面的开环刹停分支处理，这里清 PID 防止积分残留。
-    if (disabled || (dead_zone && !Controlled_Brake_Active))
+    // 失能或零指令死区: 四轮 PID 清零; 零指令随后由 Dynamics 反向电流刹停。
+    if (disabled || dead_zone)
     {
         for (int i = 0; i < 4; i++)
         {
@@ -708,14 +545,13 @@ void Class_Chassis::Output_To_Motor()
         // 失能: 清掉电流和斜率状态, 下面发 0。
         Stop_Brake_Use_Translation = false;
         Stop_Brake_Quiet_Ticks = 0U;
-        Stop_Brake_Direction_Valid = false;
         for (int i = 0; i < 4; i++)
         {
             Target_Wheel_Current[i] = 0.0f;
             Last_Target_Wheel_Current[i] = 0.0f;
         }
     }
-    else if ((dead_zone || operator_released) && !Controlled_Brake_Active)
+    else if (dead_zone || operator_released)
     {
         // 松杆/进零死区后留在刹停保持分支：轮速反向制动沿用改前已验证的比例分配与
         // 0.15~0.3 rad/s 渐退；低于 0.15 rad/s 后不再给轮速电流，绝不把编码器零速
@@ -783,25 +619,7 @@ void Class_Chassis::Output_To_Motor()
                 const float raw_omega = Motor_Wheel[i].Get_Now_Omega();
                 if (!isnan(raw_omega) && brake_blend > 0.0f)
                 {
-                    // 纵向纯平移刹停的载荷转移补偿（EBD）：
-                    // 制动时载荷移向前进方向的来向，另一根轴减载、先抱死。
-                    // 给减载轴降制动力矩，让它保持滚动；加载轴仍可到原电流上限。
-                    float axle_scale = 1.0f;
-                    if (Stop_Brake_Mode == 1 && Stop_Brake_Direction_Valid)
-                    {
-                        const bool is_rear_axle = (i == 0 || i == 1);  // wheel[0]=RB, [1]=LB
-                        if (Stop_Brake_Forward)
-                        {
-                            // 前进制动：后轴减载
-                            if (is_rear_axle) axle_scale = Params::chassis_stop_brake_rear_scale;
-                        }
-                        else
-                        {
-                            // 倒车制动：前轴减载，实测前轴先失速更严重
-                            if (!is_rear_axle) axle_scale = Params::chassis_stop_brake_front_scale;
-                        }
-                    }
-                    brake_target[i] = -STOP_BRAKE_GAIN * raw_omega * brake_blend * axle_scale;
+                    brake_target[i] = -STOP_BRAKE_GAIN * raw_omega * brake_blend;
                     if (fabsf(brake_target[i]) > max_abs_brake_current)
                     {
                         max_abs_brake_current = fabsf(brake_target[i]);
@@ -974,23 +792,6 @@ void Class_Chassis::Output_To_Motor()
         else if (commanded_translation)
         {
             Stop_Brake_Use_Translation = true;  // 只有纯平移指令才用平移刹停参数
-            // 记录最后一段纯纵向平移的方向，供松杆刹停的轴荷转移补偿使用。
-            // 内部 Target_Y<0 对应物理前进，>0 对应倒车；横移或旋转+平移时不启用轴补偿。
-            if (!commanded_rotation &&
-                fabsf(Target_Velocity_Y) >= 0.001f &&
-                fabsf(Target_Velocity_Y) >= fabsf(Target_Velocity_X))
-            {
-                Stop_Brake_Forward = (Target_Velocity_Y < 0.0f);
-                Stop_Brake_Direction_Valid = true;
-            }
-            else if (!commanded_rotation)
-            {
-                Stop_Brake_Direction_Valid = false;
-            }
-        }
-        else if (commanded_rotation)
-        {
-            Stop_Brake_Direction_Valid = false;
         }
         if (commanded_translation && commanded_rotation)
         {
@@ -1036,11 +837,6 @@ void Class_Chassis::Output_To_Motor()
         for (int i = 0; i < 4; i++)
         {
             wheel_pid_torque[i] = PID_Wheel[i].Get_Unsaturated_Out();
-            if (Controlled_Brake_Active)
-            {
-                // 受控刹停：轮速 PID 之外叠加按刚体减速度算的轮端制动前馈（已按滑移/轴荷缩放）。
-                wheel_pid_torque[i] += Brake_Feedforward_Torque[i];
-            }
             yaw_loop_torque[i] = Yaw_Loop_Torque[i];
             translation_loop_torque[i] = Translation_Loop_Torque[i];
             if (isnan(wheel_pid_torque[i])) wheel_pid_torque[i] = 0.0f;

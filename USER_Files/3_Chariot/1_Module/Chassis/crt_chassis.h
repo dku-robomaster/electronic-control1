@@ -257,16 +257,6 @@ protected:
     bool Reverse_Boost_Forward = false;
     bool Reverse_Boost_Right = false;
     bool Reverse_Boost_Omega = false;
-    // 刹停前最后一次纯平移的纵向方向：true=前进，false=倒车。
-    // 用于按载荷转移降低被卸载轴的制动力，避免该轴先抱死把车身带偏。
-    bool Stop_Brake_Forward = true;
-    bool Stop_Brake_Direction_Valid = false;
-    // 纯平移受控刹停：松杆后沿进入刹停时的操作系速度方向按限定减速度降到 0，
-    // 逆解成轮速目标交给轮速 PID，并按轮速滞留量逐轮撤掉制动前馈，防止抱死。
-    bool Controlled_Brake_Active = false;
-    float Controlled_Brake_Forward = 0.0f;
-    float Controlled_Brake_Right = 0.0f;
-    float Brake_Feedforward_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     // 斜坡后送逆解的旋转目标。
     float Effective_Target_Omega = 0.0f;
@@ -286,8 +276,6 @@ protected:
     void Self_Resolution();
 
     void Kinematics_Inverse_Resolution();
-
-    void Controlled_Brake_Update();
 
     void Output_To_Dynamics();
 
