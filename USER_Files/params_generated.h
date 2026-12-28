@@ -63,6 +63,7 @@ namespace Params
     constexpr float chassis_stop_brake_translation_gain = 3.0f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
     constexpr float chassis_stop_brake_translation_current_max = 4.0f;  // 纯平移刹停电流上限, A
     constexpr float chassis_stop_brake_decel_rad_s2 = 50.0f;  // 松杆统一减速斜坡最大轮速减速度, rad/s^2；50×0.076≈3.8 m/s^2 线减速度
+    constexpr float chassis_stop_brake_wheel_inertia = 0.01f;  // 刹车斜坡前馈用的轮端等效转动惯量, kg·m²；力矩前馈 = J × 目标减速度
     constexpr float chassis_ramp_step_lin_accel = 0.025f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.025/0.002=12.5 m/s²。
     constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
     constexpr float chassis_ramp_step_ang_accel = 0.06f;  // 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。

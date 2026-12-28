@@ -451,12 +451,14 @@ void Class_Chassis::Controlled_Brake_Update()
     {
         Controlled_Brake_Active = false;
         Controlled_Brake_Factor = 1.0f;
+        for (int i = 0; i < 4; i++) Controlled_Brake_Torque[i] = 0.0f;
         return;
     }
     if (!command_zero)
     {
         Controlled_Brake_Active = false;
         Controlled_Brake_Factor = 1.0f;
+        for (int i = 0; i < 4; i++) Controlled_Brake_Torque[i] = 0.0f;
         return;
     }
     if (!Controlled_Brake_Active)
@@ -500,6 +502,19 @@ void Class_Chassis::Controlled_Brake_Update()
     for (int i = 0; i < 4; i++)
     {
         Target_Wheel_Omega[i] = Controlled_Brake_Initial[i] * Controlled_Brake_Factor;
+        if (Controlled_Brake_Factor > 0.0f && max_initial > 1e-4f)
+        {
+            // 不等轮速 PID 从微小跟踪误差里积分出刹车力：直接给目标减速度对应的
+            // 反向轮端力矩前馈，PID 只修正偏差。前馈力矩与初始轮速同号取反。
+            const float alpha_i = -Controlled_Brake_Initial[i] / max_initial *
+                                  Params::chassis_stop_brake_decel_rad_s2;
+            Controlled_Brake_Torque[i] =
+                Params::chassis_stop_brake_wheel_inertia * alpha_i;
+        }
+        else
+        {
+            Controlled_Brake_Torque[i] = 0.0f;
+        }
     }
 }
 
@@ -703,7 +718,8 @@ void Class_Chassis::Output_To_Motor()
         float translation_loop_torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         for (int i = 0; i < 4; i++)
         {
-            wheel_pid_torque[i] = PID_Wheel[i].Get_Unsaturated_Out();
+            wheel_pid_torque[i] = PID_Wheel[i].Get_Unsaturated_Out()
+                                + Controlled_Brake_Torque[i];
             yaw_loop_torque[i] = Yaw_Loop_Torque[i];
             translation_loop_torque[i] = Translation_Loop_Torque[i];
             if (isnan(wheel_pid_torque[i])) wheel_pid_torque[i] = 0.0f;

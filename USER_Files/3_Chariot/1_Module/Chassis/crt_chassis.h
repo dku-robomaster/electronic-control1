@@ -256,6 +256,7 @@ protected:
     // 松杆统一减速斜坡制动状态。
     bool Controlled_Brake_Active = false;
     float Controlled_Brake_Initial[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+    float Controlled_Brake_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
     float Controlled_Brake_Factor = 1.0f;
     float Reference_Yaw = 0.0f;
     int32_t Outer_Loop_Mode = 0;
