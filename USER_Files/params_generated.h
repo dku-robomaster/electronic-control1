@@ -79,8 +79,8 @@ namespace Params
     constexpr float chassis_stop_brake_yaw_rate_deadband = 0.05f;  // 停稳确认的 AHRS 横摆角速度门限, rad/s
     constexpr int chassis_stop_brake_hold_ticks = 50;  // 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
     constexpr float chassis_stop_brake_current_step = 1.5f;  // 刹停分支的电流指令变化率上限, A/2ms
-    constexpr float chassis_stop_brake_translation_gain = 4.0f;  // 纯平移刹停增益, A/(rad/s)
-    constexpr float chassis_stop_brake_translation_current_max = 6.0f;  // 纯平移轮速制动/单轮总电流基座上限, A
+    constexpr float chassis_stop_brake_translation_gain = 12.0f;  // 纯平移刹停增益, A/(rad/s)
+    constexpr float chassis_stop_brake_translation_current_max = 8.0f;  // 纯平移轮速制动/单轮总电流基座上限, A
     constexpr bool chassis_stop_brake_abs_enable = true;  // 直线刹停防抱死开关
     constexpr float chassis_stop_brake_abs_ref_min_omega = 2.0f;  // 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s
     constexpr float chassis_stop_brake_abs_full_ratio = 0.85f;  // 轮速 >= 最高轮速×此比例：该轮轮速制动不缩放

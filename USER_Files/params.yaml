@@ -169,11 +169,11 @@ chassis:
   stop_brake_yaw_rate_deadband: 0.05       # 停稳确认的 AHRS 横摆角速度门限, rad/s
   stop_brake_hold_ticks: 50                # 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
   stop_brake_current_step: 1.5             # 刹停分支的电流指令变化率上限, A/2ms
-  # 纯平移松杆刹停：增益保持 4.0 A/(rad/s)（低速比例与渐退曲线不变，不引入新的零速
-  # 抖动），轮速制动电流上限从 3.5 A 提到 6.0 A（轮速 1.5 rad/s 以上满额）。
-  # 纯平移单轮总电流上限跟随这个值，直线刹停再叠加 stop_brake_straight_yaw_headroom。
-  stop_brake_translation_gain: 4.0         # 纯平移刹停增益, A/(rad/s)
-  stop_brake_translation_current_max: 6.0  # 纯平移轮速制动/单轮总电流基座上限, A
+  # 2026-12-28：纯平移刹停太慢，加大纯平移刹停的电流上限和低速增益：
+  # 8 A 满制动保持到约 0.67 rad/s，0.5 rad/s 仍有 6 A，低速不再提前泄力。
+  # 旋转/混合刹停参数保持不变；纯平移单轮总电流上限跟随此值，另加横摆余量。
+  stop_brake_translation_gain: 12.0        # 纯平移刹停增益, A/(rad/s)
+  stop_brake_translation_current_max: 8.0  # 纯平移轮速制动/单轮总电流基座上限, A
   # ── 直线刹停防抱死分配（仅纯平移纵向直行：前进/倒车）──
   # 2026-12-28 200553/202956 复盘：旧版四轮直行按最高轮速统一缩放到 3.5 A；前进刹停时
   # 后轴 RB/LB 先掉到 0.43/0.34 倍最高轮速、倒车时右前 RF 掉到 0.02 倍(其余轮仍 7~9.6 rad/s)。
