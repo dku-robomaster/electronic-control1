@@ -194,6 +194,8 @@ protected:
     bool Stop_Brake_Use_Translation = false;
     // 进入零指令刹停前的运动状态：1=纯平移，2=纯旋转，3=小陀螺(旋转+平移)。
     int32_t Stop_Brake_Mode = 0;
+    // 刹停保持期间轮速与 AHRS 横摆角速度同时静默的连续拍数；达到门限才释放制动。
+    uint16_t Stop_Brake_Quiet_Ticks = 0U;
     float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance[0],
                                                  Params::chassis_dynamic_resistance[1],
                                                  Params::chassis_dynamic_resistance[2],
@@ -246,6 +248,25 @@ protected:
     float Target_Velocity_X_Smooth = 0.0f;
     float Target_Velocity_Y_Smooth = 0.0f;
     float Target_Omega_Smooth = 0.0f;
+    // 操作系（前/右）平动平滑目标。斜坡在操作系里做，再按 Reference_Yaw 旋转成
+    // 上面两个内部底盘系分量；小陀螺时参考角连续变化，逐轴限速仍能保持目标方向。
+    float Target_Velocity_Forward_Smooth = 0.0f;
+    float Target_Velocity_Right_Smooth = 0.0f;
+    // 目标反向时，在平滑目标追上新的反向目标前一直用大步长（减速步长）加速，
+    // 缩短换向等待（同步自 session-33ee7b57）。
+    bool Reverse_Boost_Forward = false;
+    bool Reverse_Boost_Right = false;
+    bool Reverse_Boost_Omega = false;
+    // 刹停前最后一次纯平移的纵向方向：true=前进，false=倒车。
+    // 用于按载荷转移降低被卸载轴的制动力，避免该轴先抱死把车身带偏。
+    bool Stop_Brake_Forward = true;
+    bool Stop_Brake_Direction_Valid = false;
+    // 纯平移受控刹停：松杆后沿进入刹停时的操作系速度方向按限定减速度降到 0，
+    // 逆解成轮速目标交给轮速 PID，并按轮速滞留量逐轮撤掉制动前馈，防止抱死。
+    bool Controlled_Brake_Active = false;
+    float Controlled_Brake_Forward = 0.0f;
+    float Controlled_Brake_Right = 0.0f;
+    float Brake_Feedforward_Torque[4] = {0.0f, 0.0f, 0.0f, 0.0f};
 
     // 斜坡后送逆解的旋转目标。
     float Effective_Target_Omega = 0.0f;
@@ -265,6 +286,8 @@ protected:
     void Self_Resolution();
 
     void Kinematics_Inverse_Resolution();
+
+    void Controlled_Brake_Update();
 
     void Output_To_Dynamics();
 
