@@ -144,9 +144,22 @@ chassis:
   stop_brake_gain: 4.0                     # 刹停增益, A/(rad/s)
   stop_brake_current_max: 3.5              # 旋转/混合轮速制动电流上限, A
   stop_brake_total_current_max: 3.5        # 刹停分支每轮总电流上限, A；0 = 不额外限制
-  stop_brake_omega_deadband: 0.15          # 轮速制动渐退门限, rad/s；同时是停稳确认的轮速门限（四轮最大轮速低于它才计入静止）
+  stop_brake_omega_deadband: 0.15          # 轮速制动渐退门限, rad/s；低于它完全撤掉轮速制动电流
   stop_brake_yaw_rate_deadband: 0.05       # 停稳确认的 AHRS 横摆角速度门限, rad/s
-  stop_brake_hold_ticks: 50                # 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
+  stop_brake_hold_ticks: 50                # 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才转入驻车保持；0 = 不自动转入
+  # 2026-12-28 停稳保持：确认停稳后不再把电流断到 0。断流会把轮子放开，残余弹性把轮子
+  # 弹回 0.4~0.7 rad/s，低速比例制动再把它推回反方向，形成遥测末尾 wLB ±0.7 rad/s 的来回摆动。
+  # 现在改为驻车阻尼：每个轮子只在自己转动时按转动方向给反向恒定电流，不按轮速比例放大，
+  # 直到出现新的驾驶指令；轮速低于死区时不输出，不会静止自激。
+  stop_brake_hold_entry_omega: 1.0         # 转入停稳保持的四轮最大轮速门限, rad/s（低于它且横摆低于 yaw_rate_deadband 连续 hold_ticks）
+  stop_brake_hold_current: 2.0             # 驻车阻尼电流, A/轮；只在轮速超过 hold_omega_deadband 时按轮速方向施加
+  stop_brake_hold_omega_deadband: 0.05     # 驻车阻尼轮速死区, rad/s；低于它不输出
+  # 2026-12-28 刹停漂移复盘：刹停尾段某个轮子先失速后，剩余轮子的反向电流不平衡会产生
+  # 横摆力矩；原来的 0.4/0.3 刹车横摆增益在 0.2~0.3 rad/s 残转时只能补回不到一半，
+  # 车会在轮子快停时继续转 6~10°。这里只提高松杆刹停分支的横摆环增益，正常行驶仍用
+  # yaw_rate_loop_kp/ki；总电流仍由 stop_brake_total_current_max 限制，轮速制动强度不变。
+  stop_brake_yaw_rate_kp: 1.5              # 刹停分支横摆角速度环比例增益, N·m/(rad/s)
+  stop_brake_yaw_rate_ki: 1.2              # 刹停分支横摆角速度环积分增益, N·m/(rad/s·s)
   stop_brake_current_step: 1.5             # 刹停分支的电流指令变化率上限, A/2ms
   # 纯平移松杆刹停：当前与旋转/混合用同一组参数。
   stop_brake_translation_gain: 4.0         # 纯平移刹停增益, A/(rad/s)

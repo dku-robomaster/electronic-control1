@@ -65,9 +65,14 @@ namespace Params
     constexpr float chassis_stop_brake_gain = 4.0f;  // 刹停增益, A/(rad/s)
     constexpr float chassis_stop_brake_current_max = 3.5f;  // 旋转/混合轮速制动电流上限, A
     constexpr float chassis_stop_brake_total_current_max = 3.5f;  // 刹停分支每轮总电流上限, A；0 = 不额外限制
-    constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 轮速制动渐退门限, rad/s；同时是停稳确认的轮速门限（四轮最大轮速低于它才计入静止）
+    constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 轮速制动渐退门限, rad/s；低于它完全撤掉轮速制动电流
     constexpr float chassis_stop_brake_yaw_rate_deadband = 0.05f;  // 停稳确认的 AHRS 横摆角速度门限, rad/s
-    constexpr int chassis_stop_brake_hold_ticks = 50;  // 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才释放电流；0 = 不自动释放
+    constexpr int chassis_stop_brake_hold_ticks = 50;  // 轮速与横摆同时低于门限并连续保持这么多拍（2 ms 一拍）才转入驻车保持；0 = 不自动转入
+    constexpr float chassis_stop_brake_hold_entry_omega = 1.0f;  // 转入停稳保持的四轮最大轮速门限, rad/s（低于它且横摆低于 yaw_rate_deadband 连续 hold_ticks）
+    constexpr float chassis_stop_brake_hold_current = 2.0f;  // 驻车阻尼电流, A/轮；只在轮速超过 hold_omega_deadband 时按轮速方向施加
+    constexpr float chassis_stop_brake_hold_omega_deadband = 0.05f;  // 驻车阻尼轮速死区, rad/s；低于它不输出
+    constexpr float chassis_stop_brake_yaw_rate_kp = 1.5f;  // 刹停分支横摆角速度环比例增益, N·m/(rad/s)
+    constexpr float chassis_stop_brake_yaw_rate_ki = 1.2f;  // 刹停分支横摆角速度环积分增益, N·m/(rad/s·s)
     constexpr float chassis_stop_brake_current_step = 1.5f;  // 刹停分支的电流指令变化率上限, A/2ms
     constexpr float chassis_stop_brake_translation_gain = 4.0f;  // 纯平移刹停增益, A/(rad/s)
     constexpr float chassis_stop_brake_translation_current_max = 3.5f;  // 纯平移轮速制动电流上限, A

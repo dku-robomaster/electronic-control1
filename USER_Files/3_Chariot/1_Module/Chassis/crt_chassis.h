@@ -196,6 +196,8 @@ protected:
     int32_t Stop_Brake_Mode = 0;
     // 刹停保持期间轮速与 AHRS 横摆角速度同时静默的连续拍数；达到门限才释放制动。
     uint16_t Stop_Brake_Quiet_Ticks = 0U;
+    // 已确认停稳并转入驻车保持：不再彻底断流，用低电流阻尼抵住回弹和溜车，直到驾驶指令回来。
+    bool Stop_Brake_Holding = false;
     float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance[0],
                                                  Params::chassis_dynamic_resistance[1],
                                                  Params::chassis_dynamic_resistance[2],
