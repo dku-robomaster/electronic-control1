@@ -125,13 +125,14 @@ chassis:
   stop_omega_deadband: 0.3
   # 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
   # 架空日志: 断流后右前/左后靠惯性多转约 1s, 残余轮速沿对角线把车往前/后带。
-  # 刹停电流 = min(gain * |轮速|, current_max)。上限 1.5 A: 轮速高于 3.75 rad/s 后恒为 1.5 A。
-  # 2026-12-24: 旋转/混合刹停增益 0.12 -> 0.4, 上限仍为 1.5 A。
-  stop_brake_gain: 0.4
+  # 刹停电流 = min(gain * |轮速|, current_max)。当前 3.0 A 上限在 3.75 rad/s 以上恒流。
+  # 2026-12-28: 0.4A/(rad/s)、1.5A 刹不住混合运动，提高到 0.8、3.0A；
+  # 低轮速统一渐退到 0.25 rad/s 才完全释放，减少停稳前溜车。
+  stop_brake_gain: 0.8
   # 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面的 4.0 A）
-  stop_brake_current_max: 1.5
-  # 轮速低于它就不再施加刹停电流, rad/s（防静止抖动）
-  stop_brake_omega_deadband: 0.8
+  stop_brake_current_max: 3.0
+  # 四轮最大轮速低于它才完全释放刹车；在 2 倍门限内统一线性渐退，rad/s
+  stop_brake_omega_deadband: 0.25
   # 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
   # 刹停电流 = min(gain * |轮速|, current_max), 达到上限的轮速阈值 = current_max / gain。
   # 0.24 时轮速低于 16.7 rad/s 电流就线性衰减, 实测松杆后的低速尾巴很长;
