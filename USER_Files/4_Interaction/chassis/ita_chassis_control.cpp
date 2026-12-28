@@ -195,7 +195,7 @@ void Class_Robot::Chassis_Control()
     //    · 有 yaw 云台且车头基准已建立: 操纵向 = 枪口相对车头方向, 用编码器相对角。
     //    · 无 yaw 云台或基准未建立: 操纵向以底盘车头为参考。
     //    · 小陀螺阶段: 进入旋转时记录当前车头陀螺航向作为固定参考。
-    //    实测底盘角速度正方向与外推角同号, 所以提前量用加号。
+    //    yaw_now 的变化率与底盘顺时针角速度反号，外推要用减号。
     const float chassis_omega_now = Chassis.Get_Now_AHRS_Omega();
     float yaw_now = 0.0f;
     if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
@@ -226,7 +226,7 @@ void Class_Robot::Chassis_Control()
         }
     }
     const float yaw_feedforward =
-        yaw_now + chassis_omega_now * AHRS_Chassis_Omega_Feedforward;
+        yaw_now - chassis_omega_now * AHRS_Chassis_Omega_Feedforward;
     // 把本拍操作系→车体系实际使用的参考角交给底盘；
     // 小陀螺平动外环用同一个角做逆变换，避免两边航向零位不一致。
     Chassis.Set_Reference_Yaw(yaw_feedforward);
