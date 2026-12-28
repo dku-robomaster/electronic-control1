@@ -174,9 +174,9 @@ chassis:
   # 旋转/混合刹停参数保持不变；纯平移单轮总电流上限跟随此值，另加横摆余量。
   stop_brake_translation_gain: 12.0        # 纯平移刹停增益, A/(rad/s)
   stop_brake_translation_current_max: 8.0  # 纯平移轮速制动/单轮总电流基座上限, A
-  # 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband，
-  # 避免高增益在零速附近把轮子反向刹过零，造成停住后电机震颤。
-  stop_brake_translation_fade_omega: 1.0
+  # 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband。
+  # 6.0 时 2 rad/s 以上仍接近满 8 A，接近零速时电流降到零点几安，避免把轮子反向刹过零震颤。
+  stop_brake_translation_fade_omega: 6.0
   # 停稳锁存后的重新开刹轮速门限, rad/s；低于它的小回弹不再触发高增益刹车。
   stop_brake_rearm_omega: 3.0
   # ── 直线刹停防抱死分配（仅纯平移纵向直行：前进/倒车）──
