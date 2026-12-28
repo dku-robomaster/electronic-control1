@@ -41,13 +41,13 @@ namespace Params
     constexpr float chassis_straight_heading_kp = 2.0f;  // 目标横摆角速度 / 航向误差, 1/s
     constexpr float chassis_straight_heading_rate_max = 0.4f;  // 航向保持生成的目标角速度限幅, rad/s
     constexpr int chassis_straight_heading_stop_hold_ticks = 1000;  // 停稳后保留航向参考的拍数(2ms/拍)；1000=2s，快速反向在此窗口内沿用原直线
-    constexpr float chassis_stop_brake_straight_heading_min_omega = 1.0f;  // 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
+    constexpr float chassis_stop_brake_straight_heading_min_omega = 0.5f;  // 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
     constexpr float chassis_straight_yaw_kp = 0.85f;  // 轮端力矩修正 N·m / (rad/s)
     constexpr float chassis_straight_yaw_ki = 0.3f;  // N·m / (rad/s·s)
-    constexpr float chassis_stop_brake_straight_yaw_kp = 3.0f;  // 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
-    constexpr float chassis_stop_brake_straight_yaw_ki = 0.8f;  // 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
-    constexpr float chassis_stop_brake_straight_yaw_current_max = 4.5f;  // 纯平移刹停每轮横摆修正电流限幅, A
-    constexpr float chassis_stop_brake_straight_yaw_headroom = 1.0f;  // 纯平移刹停横摆修正额外电流余量, A/轮
+    constexpr float chassis_stop_brake_straight_yaw_kp = 4.0f;  // 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
+    constexpr float chassis_stop_brake_straight_yaw_ki = 1.0f;  // 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
+    constexpr float chassis_stop_brake_straight_yaw_current_max = 5.0f;  // 纯平移刹停每轮横摆修正电流限幅, A
+    constexpr float chassis_stop_brake_straight_yaw_headroom = 1.5f;  // 纯平移刹停横摆修正额外电流余量, A/轮
     constexpr float chassis_translation_loop_kp = 50.0f;  // 整车广义力 N / (m/s)
     constexpr float chassis_translation_loop_ki = 30.0f;  // 整车广义力 N / (m/s·s)
     constexpr float chassis_translation_loop_kd = 0.0f;  // 暂不使用 D
@@ -81,7 +81,8 @@ namespace Params
     constexpr float chassis_stop_brake_current_step = 1.5f;  // 刹停分支的电流指令变化率上限, A/2ms
     constexpr float chassis_stop_brake_translation_gain = 12.0f;  // 纯平移刹停增益, A/(rad/s)
     constexpr float chassis_stop_brake_translation_current_max = 8.0f;  // 纯平移轮速制动/单轮总电流基座上限, A
-    constexpr float chassis_stop_brake_translation_fade_omega = 6.0f;  // 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband。
+    constexpr float chassis_stop_brake_translation_fade_omega = 1.5f;  // 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband。
+    constexpr float chassis_stop_brake_translation_cutoff_omega = 0.6f;  // 纯平移刹停到该轮速以下直接锁存断流, rad/s；避免强反向电流把轮子推过零反复震颤。
     constexpr float chassis_stop_brake_rearm_omega = 3.0f;  // 停稳锁存后的重新开刹轮速门限, rad/s；低于它的小回弹不再触发高增益刹车。
     constexpr bool chassis_stop_brake_abs_enable = true;  // 直线刹停防抱死开关
     constexpr float chassis_stop_brake_abs_ref_min_omega = 2.0f;  // 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s

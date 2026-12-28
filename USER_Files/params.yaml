@@ -89,7 +89,7 @@ chassis:
   straight_heading_kp: 2.0          # 目标横摆角速度 / 航向误差, 1/s
   straight_heading_rate_max: 0.40   # 航向保持生成的目标角速度限幅, rad/s
   straight_heading_stop_hold_ticks: 1000  # 停稳后保留航向参考的拍数(2ms/拍)；1000=2s，快速反向在此窗口内沿用原直线
-  stop_brake_straight_heading_min_omega: 1.0  # 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
+  stop_brake_straight_heading_min_omega: 0.5  # 直线刹停仍做航向回正的最低最高轮速, rad/s；以下只做角速度阻尼
   # 纯平移直行时的横摆力矩微调（主回正已经在轮速目标里）。
   straight_yaw_kp: 0.85             # 轮端力矩修正 N·m / (rad/s)
   straight_yaw_ki: 0.30             # N·m / (rad/s·s)
@@ -98,10 +98,10 @@ chassis:
   # 202956 复盘：倒车刹停右前先锁，如果横摆电流再被 ABS 缩放清零，左侧正的制动电流
   # 会一直给顺时针力矩；当前实现 ABS 只缩轮速制动，横摆电流在其后叠加、限幅独立。
   # 另外先按四轮带符号电流和做配平偏置(把轮速制动自身力矩归零)，横摆 PID 叠加在配平之上。
-  stop_brake_straight_yaw_kp: 3.0    # 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
-  stop_brake_straight_yaw_ki: 0.8    # 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
-  stop_brake_straight_yaw_current_max: 4.5  # 纯平移刹停每轮横摆修正电流限幅, A
-  stop_brake_straight_yaw_headroom: 1.0  # 纯平移刹停横摆修正额外电流余量, A/轮
+  stop_brake_straight_yaw_kp: 4.0    # 纯平移刹停横摆环 P, 轮端力矩 N·m/(rad/s)/轮
+  stop_brake_straight_yaw_ki: 1.0    # 纯平移刹停横摆环 I, N·m/(rad/s·s)/轮
+  stop_brake_straight_yaw_current_max: 5.0  # 纯平移刹停每轮横摆修正电流限幅, A
+  stop_brake_straight_yaw_headroom: 1.5  # 纯平移刹停横摆修正额外电流余量, A/轮
   # 纯旋转或小陀螺时使用两轴整车平动速度环：
   # 反馈为四轮编码器正解 Now_Velocity_X/Y（旋转分量在正解中天然抵消）；
   # PID 输出为整车广义力 N，按轮系投影为各轮力矩修正 N·m。
@@ -175,8 +175,10 @@ chassis:
   stop_brake_translation_gain: 12.0        # 纯平移刹停增益, A/(rad/s)
   stop_brake_translation_current_max: 8.0  # 纯平移轮速制动/单轮总电流基座上限, A
   # 纯平移低速渐退起始轮速, rad/s；从该轮速线性减力到 stop_brake_omega_deadband。
-  # 6.0 时 2 rad/s 以上仍接近满 8 A，接近零速时电流降到零点几安，避免把轮子反向刹过零震颤。
-  stop_brake_translation_fade_omega: 6.0
+  # 1.5 时 1 rad/s 以上仍接近满 8 A，减速力度和迅猛手感都保住。
+  stop_brake_translation_fade_omega: 1.5
+  # 纯平移刹停到该轮速以下直接锁存断流, rad/s；避免强反向电流把轮子推过零反复震颤。
+  stop_brake_translation_cutoff_omega: 0.6
   # 停稳锁存后的重新开刹轮速门限, rad/s；低于它的小回弹不再触发高增益刹车。
   stop_brake_rearm_omega: 3.0
   # ── 直线刹停防抱死分配（仅纯平移纵向直行：前进/倒车）──

@@ -631,12 +631,18 @@ void Class_Chassis::Output_To_Motor()
         const bool gyro_ok = (AHRS_Chassis != nullptr) &&
                              (AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE);
         const float abs_yaw_rate = gyro_ok ? fabsf(Get_Now_AHRS_Omega()) : 0.0f;
+        const bool translation_brake = (Stop_Brake_Mode == 1);
         // AHRS 在线时车体停稳要同时满足轮速和横摆角速度都低；陀螺不在线退回只看轮速。
         // 轮速用整车静止门限 0.3 rad/s（chassis_stop_omega_deadband），不用 0.15 的渐退门限：
         // 轮子在 0.15~0.3 渐退区里抖动时也要能累计静稳拍数，否则永远释放不了制动。
         const bool body_quiet =
             (max_abs_raw_omega < Params::chassis_stop_omega_deadband) &&
             (!gyro_ok || abs_yaw_rate < Params::chassis_stop_brake_yaw_rate_deadband);
+        // 纯平移强刹到低速后只撤掉轮速反向制动，不让反接电流把轮子推过零来回抖；
+        // 陀螺横摆环继续工作，把车身残余转动压掉后再由静默计数锁存释放。
+        const bool translation_brake_cutoff =
+            translation_brake &&
+            max_abs_raw_omega <= Params::chassis_stop_brake_translation_cutoff_omega;
         if (STOP_BRAKE_HOLD_TICKS > 0 && Stop_Brake_Latched)
         {
             // 已经停稳过一次：只有轮速明显重新滚起来才重新开刹。
@@ -690,7 +696,7 @@ void Class_Chassis::Output_To_Motor()
         // 其余轮子同比例缩放，不能各轮各自钳到自己的上限。
         float brake_target[4] = {0.0f, 0.0f, 0.0f, 0.0f};
         float max_abs_brake_current = 0.0f;
-        if (!stop_brake_released)
+        if (!stop_brake_released && !translation_brake_cutoff)
         {
             for (int i = 0; i < 4; i++)
             {
@@ -713,7 +719,6 @@ void Class_Chassis::Output_To_Motor()
         }
         // 直线刹停的防抱死分配只对纯平移纵向直行(前进/倒车)生效；原地旋转、小陀螺、
         // 斜向横移的轮速本来就不等幅，不能拿最高轮速当参考去削轮速慢的轮子。
-        const bool translation_brake = (Stop_Brake_Mode == 1);
         const bool straight_brake = translation_brake && Stop_Brake_Longitudinal;
         float straight_abs_scale[4] = {1.0f, 1.0f, 1.0f, 1.0f};
         const bool straight_abs_active =
@@ -750,7 +755,8 @@ void Class_Chassis::Output_To_Motor()
         // 在反向电流刹停之上叠加运动状态对应的平动速度环，输出轮端力矩后
         // 换算成电流，抑制平动/小陀螺刹停过程中的横向和纵向跑偏。
         float brake_translation_loop_current[4] = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (!stop_brake_released && (Stop_Brake_Mode == 1 || Stop_Brake_Mode == 3) && gyro_ok)
+        if (!stop_brake_released && !translation_brake_cutoff &&
+            (Stop_Brake_Mode == 1 || Stop_Brake_Mode == 3) && gyro_ok)
         {
             float force_x = 0.0f;
             float force_y = 0.0f;
@@ -933,7 +939,7 @@ void Class_Chassis::Output_To_Motor()
             }
         }
         const float yaw_balance_current =
-            straight_abs_active ? (-0.25f * base_brake_current_sum) : 0.0f;
+            straight_brake ? (-0.25f * base_brake_current_sum) : 0.0f;
         float yaw_current_request = brake_yaw_loop_current + yaw_balance_current;
         if (translation_brake && Params::chassis_stop_brake_straight_yaw_current_max > 0.0f)
         {
