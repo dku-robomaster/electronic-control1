@@ -192,6 +192,8 @@ protected:
     int32_t Wheel_PID_Sign[4] = {0, 0, 0, 0};
     // 进入零指令刹停前最后一拍是不是纯平移: 平移和旋转的刹停强度分开调。
     bool Stop_Brake_Use_Translation = false;
+    // 进入零指令刹停前的运动状态：1=纯平移，2=纯旋转，3=小陀螺(旋转+平移)。
+    int32_t Stop_Brake_Mode = 0;
     float Dynamic_Resistance_Wheel_Current[4] = {Params::chassis_dynamic_resistance[0],
                                                  Params::chassis_dynamic_resistance[1],
                                                  Params::chassis_dynamic_resistance[2],

@@ -223,6 +223,10 @@ public:
 
     inline void Set_Power_Factor(float __Power_Factor);
 
+    // 按单个电机设置功率模型系数 k0/k1/k2/a。
+    inline void Set_Power_Parameters(float __Power_K_0, float __Power_K_1,
+                                     float __Power_K_2, float __Power_A);
+
     void CAN_RxCpltCallback(uint8_t *Rx_Data);
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
@@ -254,10 +258,10 @@ protected:
     // 常量
 
     // 功率计算系数（来自 USER_Files/params.yaml 的 motor.gm6020）
-    float Power_K_0 = Params::motor_gm6020_power_k0;
-    float Power_K_1 = Params::motor_gm6020_power_k1;
-    float Power_K_2 = Params::motor_gm6020_power_k2;
-    float Power_A = Params::motor_gm6020_power_a;
+    float Power_K_0 = Params::motor_gm6020_power_k0[0];
+    float Power_K_1 = Params::motor_gm6020_power_k1[0];
+    float Power_K_2 = Params::motor_gm6020_power_k2[0];
+    float Power_A = Params::motor_gm6020_power_a[0];
 
     // 一圈编码器刻度
     uint16_t Encoder_Num_Per_Round = 8192;
@@ -517,6 +521,10 @@ public:
 
     inline void Set_Power_Factor(float __Power_Factor);
 
+    // 按单个电机设置功率模型系数 k0/k1/k2/a。
+    inline void Set_Power_Parameters(float __Power_K_0, float __Power_K_1,
+                                     float __Power_K_2, float __Power_A);
+
     void CAN_RxCpltCallback(uint8_t *Rx_Data);
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
@@ -545,10 +553,10 @@ protected:
 
     // 功率计算系数（来自 USER_Files/params.yaml 的 motor.c620）
     // 标定口径：ω 是转子侧角速度，代码里会乘回 Gearbox_Rate
-    float Power_K_0 = Params::motor_c620_power_k0;
-    float Power_K_1 = Params::motor_c620_power_k1;
-    float Power_K_2 = Params::motor_c620_power_k2;
-    float Power_A = Params::motor_c620_power_a;
+    float Power_K_0 = Params::motor_c620_power_k0[0];
+    float Power_K_1 = Params::motor_c620_power_k1[0];
+    float Power_K_2 = Params::motor_c620_power_k2[0];
+    float Power_A = Params::motor_c620_power_a[0];
 
     // 一圈编码器刻度
     uint16_t Encoder_Num_Per_Round = 8192;
@@ -959,6 +967,15 @@ inline void Class_Motor_DJI_GM6020::Set_Feedforward_Voltage(float __Feedforward_
 inline void Class_Motor_DJI_GM6020::Set_Power_Factor(float __Power_Factor)
 {
     Power_Factor = __Power_Factor;
+}
+
+inline void Class_Motor_DJI_GM6020::Set_Power_Parameters(float __Power_K_0, float __Power_K_1,
+                                                         float __Power_K_2, float __Power_A)
+{
+    Power_K_0 = __Power_K_0;
+    Power_K_1 = __Power_K_1;
+    Power_K_2 = __Power_K_2;
+    Power_A = __Power_A;
 }
 
 /**
@@ -1414,6 +1431,15 @@ inline void Class_Motor_DJI_C620::Set_Feedforward_Current(float __Feedforward_Cu
 inline void Class_Motor_DJI_C620::Set_Power_Factor(float __Power_Factor)
 {
     Power_Factor = __Power_Factor;
+}
+
+inline void Class_Motor_DJI_C620::Set_Power_Parameters(float __Power_K_0, float __Power_K_1,
+                                                      float __Power_K_2, float __Power_A)
+{
+    Power_K_0 = __Power_K_0;
+    Power_K_1 = __Power_K_1;
+    Power_K_2 = __Power_K_2;
+    Power_A = __Power_A;
 }
 
 #endif

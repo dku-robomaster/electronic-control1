@@ -101,6 +101,14 @@ void Class_Chassis::Init()
     Motor_Wheel[1].Init(&hcan2, Motor_DJI_ID_0x204, Motor_DJI_Control_Method_CURRENT, Params::chassis_gearbox_rate, Motor_DJI_Power_Limit_Status_ENABLE, Params::motor_c620_current_max);
     Motor_Wheel[2].Init(&hcan2, Motor_DJI_ID_0x201, Motor_DJI_Control_Method_CURRENT, Params::chassis_gearbox_rate, Motor_DJI_Power_Limit_Status_ENABLE, Params::motor_c620_current_max);
     Motor_Wheel[3].Init(&hcan2, Motor_DJI_ID_0x202, Motor_DJI_Control_Method_CURRENT, Params::chassis_gearbox_rate, Motor_DJI_Power_Limit_Status_ENABLE, Params::motor_c620_current_max);
+    // 每台 C620 单独加载自己的功率模型系数（顺序同 Motor_Wheel[0..3]）。
+    for (int i = 0; i < 4; i++)
+    {
+        Motor_Wheel[i].Set_Power_Parameters(Params::motor_c620_power_k0[i],
+                                            Params::motor_c620_power_k1[i],
+                                            Params::motor_c620_power_k2[i],
+                                            Params::motor_c620_power_a[i]);
+    }
 }
 
 
@@ -577,9 +585,98 @@ void Class_Chassis::Output_To_Motor()
         {
             brake_scale = STOP_BRAKE_CURRENT_MAX / max_abs_brake_current;
         }
+        // 在反向电流刹停之上叠加运动状态对应的平动速度环，输出轮端力矩后
+        // 换算成电流，抑制平动/小陀螺刹停过程中的横向和纵向跑偏。
+        float brake_translation_loop_current[4] = {0.0f, 0.0f, 0.0f, 0.0f};
+        if ((Stop_Brake_Mode == 1 || Stop_Brake_Mode == 3) &&
+            AHRS_Chassis != nullptr &&
+            AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE)
+        {
+            float force_x = 0.0f;
+            float force_y = 0.0f;
+            bool spin_frame = false;
+            if (Stop_Brake_Mode == 1)
+            {
+                // 纯平移状态：车体系平动速度环，目标 0。
+                constexpr float kTransFbDeadband = 0.03f;
+                constexpr float kTransFbLpfAlpha = 0.15f;
+                float raw_x = Now_Velocity_X;
+                float raw_y = Now_Velocity_Y;
+                if (fabsf(raw_x) < kTransFbDeadband) raw_x = 0.0f;
+                if (fabsf(raw_y) < kTransFbDeadband) raw_y = 0.0f;
+                Translation_Fb_Filt_X += kTransFbLpfAlpha * (raw_x - Translation_Fb_Filt_X);
+                Translation_Fb_Filt_Y += kTransFbLpfAlpha * (raw_y - Translation_Fb_Filt_Y);
+                PID_Translation_X.Set_Target(0.0f);
+                PID_Translation_X.Set_Now(Translation_Fb_Filt_X);
+                PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
+                PID_Translation_Y.Set_Target(0.0f);
+                PID_Translation_Y.Set_Now(Translation_Fb_Filt_Y);
+                PID_Translation_Y.TIM_Calculate_PeriodElapsedCallback();
+                force_x = PID_Translation_X.Get_Out();
+                force_y = PID_Translation_Y.Get_Out();
+            }
+            else
+            {
+                // 小陀螺状态：沿用 Reference_Yaw 转到操作系/固定世界系，目标 0。
+                spin_frame = true;
+                const float heading = Reference_Yaw;
+                const float c = arm_cos_f32(heading);
+                const float s = arm_sin_f32(heading);
+                const float actual_tmp_x = -Now_Velocity_Y;
+                const float actual_tmp_y = -Now_Velocity_X;
+                const float actual_ref_x = c * actual_tmp_x + s * actual_tmp_y;
+                const float actual_ref_y = -s * actual_tmp_x + c * actual_tmp_y;
+                PID_Translation_X.Set_Target(0.0f);
+                PID_Translation_X.Set_Now(actual_ref_x);
+                PID_Translation_X.TIM_Calculate_PeriodElapsedCallback();
+                PID_Translation_Y.Set_Target(0.0f);
+                PID_Translation_Y.Set_Now(actual_ref_y);
+                PID_Translation_Y.TIM_Calculate_PeriodElapsedCallback();
+                force_x = PID_Translation_X.Get_Out();
+                force_y = PID_Translation_Y.Get_Out();
+            }
+            if (isnan(force_x)) force_x = 0.0f;
+            if (isnan(force_y)) force_y = 0.0f;
+            float force_body_x = force_x;
+            float force_body_y = force_y;
+            if (spin_frame)
+            {
+                const float heading = Reference_Yaw;
+                const float c = arm_cos_f32(heading);
+                const float s = arm_sin_f32(heading);
+                const float force_tmp_x = c * force_x - s * force_y;
+                const float force_tmp_y = s * force_x + c * force_y;
+                force_body_x = -force_tmp_y;
+                force_body_y = -force_tmp_x;
+            }
+            for (int i = 0; i < 4; i++)
+            {
+                const float force_wheel =
+                    force_body_x * arm_cos_f32(Wheel_Azimuth[i]) +
+                    force_body_y * arm_sin_f32(Wheel_Azimuth[i]);
+                const float wheel_torque = 0.5f * Wheel_Radius * force_wheel;
+                brake_translation_loop_current[i] =
+                    wheel_torque / Params::chassis_torque_constant;
+            }
+        }
+        // 四轮已经刹到接近零但车身仍可能因惯性/滑动继续旋转。
+        // 轮速编码器此时看不到旋转，必须用陀螺实际角速度继续给反向横摆力矩。
+        float brake_yaw_loop_current = 0.0f;
+        if (AHRS_Chassis != nullptr &&
+            AHRS_Chassis->Get_Status() == AHRS_BMI088_Status_ENABLE)
+        {
+            PID_YawRate.Set_Target(0.0f);
+            PID_YawRate.Set_Now(Get_Now_AHRS_Omega());
+            PID_YawRate.TIM_Calculate_PeriodElapsedCallback();
+            float yaw_torque = PID_YawRate.Get_Out();
+            if (isnan(yaw_torque)) yaw_torque = 0.0f;
+            brake_yaw_loop_current = yaw_torque / Params::chassis_torque_constant;
+        }
         for (int i = 0; i < 4; i++)
         {
-            float brake_current = brake_target[i] * brake_scale;
+            float brake_current =
+                brake_target[i] * brake_scale + brake_translation_loop_current[i]
+                + brake_yaw_loop_current;
             // 起步基准取电机实测电流，不能拿功率限制前的请求电流。驱动时请求可能
             // 已到 ±20 A，而功率环实际只放行了几安；沿用请求值会让斜率限制先把
             // 反向制动"退"过零点，前几十毫秒仍在按原方向驱动，表现为平动溜车。
@@ -611,6 +708,18 @@ void Class_Chassis::Output_To_Motor()
         else if (commanded_translation)
         {
             Stop_Brake_Use_Translation = true;  // 只有纯平移指令才用平移刹停参数
+        }
+        if (commanded_translation && commanded_rotation)
+        {
+            Stop_Brake_Mode = 3;  // 小陀螺
+        }
+        else if (commanded_translation)
+        {
+            Stop_Brake_Mode = 1;  // 纯平移
+        }
+        else if (commanded_rotation)
+        {
+            Stop_Brake_Mode = 2;  // 纯旋转
         }
 
         // 底盘斜坡重力前馈（备用, 当前 gravity_comp_scale=0 不生效）。
@@ -747,7 +856,6 @@ void Class_Chassis::_Power_Limit_Control()
         Wheel_Factor = 1.0f;
         return;
     }
-
     // 求出0~1的公共电流缩放系数k。四轮原目标电流均乘同一个k，保持轮间电流/力矩比例。
     Wheel_Factor = __Calculate_Power_Scale(Power_Budget);
     if (Wheel_Factor < 0.0f) Wheel_Factor = 0.0f;
@@ -868,12 +976,30 @@ void Class_Chassis::Velocity_Ramp_Update()
                               ? max_step_lin_decel : max_step_lin_accel;
     const float step_w  = (Target_Omega_Smooth * dw < 0.0f)
                               ? max_step_ang_decel : max_step_ang_accel;
-    if      (dvx >  step_vx) dvx =  step_vx;
-    else if (dvx < -step_vx) dvx = -step_vx;
-    if      (dvy >  step_vy) dvy =  step_vy;
-    else if (dvy < -step_vy) dvy = -step_vy;
-    if      (dw >  step_w) dw =  step_w;
-    else if (dw < -step_w) dw = -step_w;
+    // 手柄新目标与当前平滑目标方向相反时，允许目标斜坡快 1.5 倍，
+    // 缩短先减速过零再反向的等待；同向或普通减速仍用原步长。
+    constexpr float kReverseDirectionRampScale = 1.5f;
+    const float target_dot_smooth =
+        Target_Velocity_X * Target_Velocity_X_Smooth +
+        Target_Velocity_Y * Target_Velocity_Y_Smooth;
+    const bool reverse_translation =
+        ((Target_Velocity_X != 0.0f) || (Target_Velocity_Y != 0.0f)) &&
+        ((Target_Velocity_X_Smooth != 0.0f) || (Target_Velocity_Y_Smooth != 0.0f)) &&
+        (target_dot_smooth < 0.0f);
+    const float lin_ramp_scale = reverse_translation ? kReverseDirectionRampScale : 1.0f;
+    const bool reverse_rotation =
+        (Target_Omega != 0.0f) && (Target_Omega_Smooth != 0.0f) &&
+        (Target_Omega * Target_Omega_Smooth < 0.0f);
+    const float ang_ramp_scale = reverse_rotation ? kReverseDirectionRampScale : 1.0f;
+    const float step_vx_scaled = step_vx * lin_ramp_scale;
+    const float step_vy_scaled = step_vy * lin_ramp_scale;
+    const float step_w_scaled = step_w * ang_ramp_scale;
+    if      (dvx >  step_vx_scaled) dvx =  step_vx_scaled;
+    else if (dvx < -step_vx_scaled) dvx = -step_vx_scaled;
+    if      (dvy >  step_vy_scaled) dvy =  step_vy_scaled;
+    else if (dvy < -step_vy_scaled) dvy = -step_vy_scaled;
+    if      (dw >  step_w_scaled) dw =  step_w_scaled;
+    else if (dw < -step_w_scaled) dw = -step_w_scaled;
     Target_Velocity_X_Smooth += dvx;
     Target_Velocity_Y_Smooth += dvy;
     Target_Omega_Smooth      += dw;

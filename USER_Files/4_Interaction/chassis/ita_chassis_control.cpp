@@ -20,8 +20,9 @@ extern volatile uint8_t Gimbal_Gyro_Compensation_Armed;
 void Class_Robot::Chassis_Control()
 {
     // 无 yaw 云台时用底盘自身陀螺：记录本次连续旋转开始时车头的世界航向角。
-    static float s_no_gimbal_spin_reference = 0.0f;
-    static bool s_no_gimbal_spin_reference_valid = false;
+static float s_no_gimbal_spin_reference = 0.0f;
+static bool s_no_gimbal_spin_reference_valid = false;
+static float s_no_gimbal_spin_reference_offset = 0.0f;
 
     // 能量外环只修正在线时的功率上限；只有链路在线、可信且0x0201/0x0202都新鲜时才启用。
     static float s_chassis_power_limit_adjusted = Params::chassis_power_limit_max;
@@ -198,32 +199,33 @@ void Class_Robot::Chassis_Control()
     //    yaw_now 的变化率与底盘顺时针角速度反号，外推要用减号。
     const float chassis_omega_now = Chassis.Get_Now_AHRS_Omega();
     float yaw_now = 0.0f;
-    if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
+    const bool spinning = (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE);
+    // 小陀螺期间固定使用“进入旋转瞬间的参考方向 + 底盘陀螺连续航向”，
+    // 不再让云台相对角的延迟/振荡带偏整车平动方向；进入瞬间保留云台基准偏移。
+    if (spinning && Chassis.Is_Gyro_Yaw_Angle_Valid())
+    {
+        const float gyro_yaw = Chassis.Get_Gyro_Yaw_Angle();
+        if (!s_no_gimbal_spin_reference_valid)
+        {
+            s_no_gimbal_spin_reference = gyro_yaw;
+            s_no_gimbal_spin_reference_offset =
+                (Gimbal.Get_Yaw_Heading_Ready() != 0U)
+                    ? -Gimbal.Get_Yaw_Heading_Angle() : 0.0f;
+            s_no_gimbal_spin_reference_valid = true;
+        }
+        yaw_now = s_no_gimbal_spin_reference_offset +
+                  (s_no_gimbal_spin_reference - gyro_yaw);
+    }
+    else if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
     {
         yaw_now = -Gimbal.Get_Yaw_Heading_Angle();
         s_no_gimbal_spin_reference_valid = false;
     }
     else
     {
-        const bool spinning = (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE);
-        if (spinning && Chassis.Is_Gyro_Yaw_Angle_Valid())
-        {
-            const float gyro_yaw = Chassis.Get_Gyro_Yaw_Angle();
-            if (!s_no_gimbal_spin_reference_valid)
-            {
-                s_no_gimbal_spin_reference = gyro_yaw;
-                s_no_gimbal_spin_reference_valid = true;
-            }
-            // Get_Gyro_Yaw_Angle() 顺时针为正，yaw_now 需要车体逆时针航向角，
-            // 方向相反；写反会让小陀螺平移在车体系里反向转圈。
-            yaw_now = s_no_gimbal_spin_reference - gyro_yaw;
-        }
-        else
-        {
-            // 没有云台基准且不在旋转: 以当前车头为正前方。
-            s_no_gimbal_spin_reference_valid = false;
-            yaw_now = 0.0f;
-        }
+        // 没有云台基准且不在旋转: 以当前车头为正前方。
+        s_no_gimbal_spin_reference_valid = false;
+        yaw_now = 0.0f;
     }
     const float yaw_feedforward =
         yaw_now - chassis_omega_now * AHRS_Chassis_Omega_Feedforward;

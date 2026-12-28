@@ -52,6 +52,10 @@ void Class_Gimbal::Init()
     // GM6020 physical ID 5: feedback 0x209, 2023 current command group 0x2FE bytes 0-1.
     // 2026-12-23 CAN1/CAN2 互换：yaw 走 CAN2（与底盘同一条总线）；pitch 走 CAN1。
     Motor_Yaw.Init(&hcan2, Motor_DJI_ID_0x209, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_YAW_CURRENT_MAX);
+    Motor_Yaw.Set_Power_Parameters(Params::motor_gm6020_power_k0[0],
+                                   Params::motor_gm6020_power_k1[0],
+                                   Params::motor_gm6020_power_k2[0],
+                                   Params::motor_gm6020_power_a[0]);
 
     // pitch轴电机初始化
 
@@ -71,6 +75,10 @@ void Class_Gimbal::Init()
     // GM6020 physical ID 6: feedback 0x20A, 2023 current command group 0x2FE bytes 2-3.
     // 2026-12-23 CAN1/CAN2 互换：pitch 走 CAN1（与发射机构同一条总线）。
     Motor_Pitch.Init(&hcan1, Motor_DJI_ID_0x20A, Motor_DJI_Control_Method_CURRENT, 0, Motor_DJI_GM6020_Driver_Version_2023, Motor_DJI_Power_Limit_Status_DISABLE, 24.0f, GIMBAL_TEST_PITCH_CURRENT_MAX);
+    Motor_Pitch.Set_Power_Parameters(Params::motor_gm6020_power_k0[1],
+                                     Params::motor_gm6020_power_k1[1],
+                                     Params::motor_gm6020_power_k2[1],
+                                     Params::motor_gm6020_power_a[1]);
 
     // 惯量前馈（参数在 params.yaml，gain=0 时关闭）
     Motor_Yaw.Init_Assist();
