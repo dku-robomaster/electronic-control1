@@ -189,7 +189,9 @@ chassis:
   # 按 |轮速|/最高轮速 给每轮做渐退：>= full_ratio 不干预，<= zero_ratio 撤掉该轮全部电流。
   # 注：当前轮速制动满额仍给到最高轮速轮 6.0 A(1.5 rad/s 以上)；ABS 只按比例削减
   # 落后轮的轮速制动，横摆修正在 ABS 缩放之后另加，不被落后轮清零。
-  stop_brake_abs_enable: true              # 直线刹停防抱死开关
+  # 轮速反向制动本身按各轮实测转速比例衰减，慢轮会自动让力；再做全局 ABS 降额会在轮速差
+  # 刚出现时把 6.5 A 削到 2 A 多，导致刹停尾段拖长。这里关闭额外 ABS 降额，保留横摆配平。
+  stop_brake_abs_enable: false             # 直线刹停防抱死开关
   stop_brake_abs_ref_min_omega: 2.0        # 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s
   stop_brake_abs_full_ratio: 0.85          # 轮速 >= 最高轮速×此比例：该轮轮速制动不缩放
   stop_brake_abs_zero_ratio: 0.45          # 轮速 <= 最高轮速×此比例：撤掉该轮轮速制动

@@ -84,7 +84,7 @@ namespace Params
     constexpr float chassis_stop_brake_translation_fade_omega = 0.3f;  // 纯平移低速渐退起始轮速, rad/s；0.3 以上满增益，0.3→0.15 渐退（断流点更高，会先锁存）。
     constexpr float chassis_stop_brake_translation_cutoff_omega = 0.25f;  // 纯平移刹停到该轮速以下直接锁存断流，rad/s；此后不再施加反向电流或横摆电流。
     constexpr float chassis_stop_brake_rearm_omega = 0.8f;  // 停稳锁存后的重新开刹轮速门限, rad/s；外力把车推到这个轮速以上才重新抓地。
-    constexpr bool chassis_stop_brake_abs_enable = true;  // 直线刹停防抱死开关
+    constexpr bool chassis_stop_brake_abs_enable = false;  // 直线刹停防抱死开关
     constexpr float chassis_stop_brake_abs_ref_min_omega = 2.0f;  // 最高轮速低于此值不启用 ABS(交给原 0.15~0.3 渐退), rad/s
     constexpr float chassis_stop_brake_abs_full_ratio = 0.85f;  // 轮速 >= 最高轮速×此比例：该轮轮速制动不缩放
     constexpr float chassis_stop_brake_abs_zero_ratio = 0.45f;  // 轮速 <= 最高轮速×此比例：撤掉该轮轮速制动

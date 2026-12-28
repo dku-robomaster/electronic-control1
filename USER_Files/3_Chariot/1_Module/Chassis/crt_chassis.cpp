@@ -651,12 +651,6 @@ void Class_Chassis::Output_To_Motor()
         {
             Translation_Brake_Cutoff_Latched = true;
         }
-        else if (Translation_Brake_Cutoff_Latched &&
-                 max_abs_raw_omega > Params::chassis_stop_brake_rearm_omega)
-        {
-            // 被外力推到明显重新滚动才解除断流锁存；停稳回弹不解除。
-            Translation_Brake_Cutoff_Latched = false;
-        }
         const bool translation_brake_cutoff =
             translation_brake && Translation_Brake_Cutoff_Latched;
         if (STOP_BRAKE_HOLD_TICKS > 0 && Stop_Brake_Latched)
