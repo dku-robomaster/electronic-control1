@@ -57,11 +57,11 @@ namespace Params
     constexpr float chassis_wheel_position_angle[4] = {((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f), (kPi / 4.0f)};  // 四轮位置角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_wheel_azimuth[4] = {(kPi / 4.0f), ((7.0f * kPi) / 4.0f), ((5.0f * kPi) / 4.0f), ((3.0f * kPi) / 4.0f)};  // 四轮有效推力方向角, rad; 顺序=右后/左后/左前/右前
     constexpr float chassis_stop_omega_deadband = 0.3f;  // 四轮都低于它就判定车没动, rad/s（正解速度强制为 0）
-    constexpr float chassis_stop_brake_gain = 0.8f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
-    constexpr float chassis_stop_brake_current_max = 3.0f;  // 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面的 4.0 A）
-    constexpr float chassis_stop_brake_omega_deadband = 0.25f;  // 四轮最大轮速低于它才完全释放刹车；在 2 倍门限内统一线性渐退，rad/s
-    constexpr float chassis_stop_brake_translation_gain = 1.2f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
-    constexpr float chassis_stop_brake_translation_current_max = 4.0f;  // 纯平移刹停电流上限, A
+    constexpr float chassis_stop_brake_gain = 10.0f;  // 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
+    constexpr float chassis_stop_brake_current_max = 5.0f;  // 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面同值上限）
+    constexpr float chassis_stop_brake_omega_deadband = 0.15f;  // 四轮最大轮速低于它才完全释放刹车；在 2 倍门限内统一线性渐退，rad/s
+    constexpr float chassis_stop_brake_translation_gain = 10.0f;  // 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
+    constexpr float chassis_stop_brake_translation_current_max = 5.0f;  // 纯平移刹停电流上限, A
     constexpr float chassis_ramp_step_lin_accel = 0.025f;  // 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.025/0.002=12.5 m/s²。
     constexpr float chassis_ramp_step_lin_decel = 0.12f;  // 平动目标斜坡减速步长: 每2ms线速度最多减少量, m/s; 0.12/0.002=60 m/s²。
     constexpr float chassis_ramp_step_ang_accel = 0.06f;  // 旋转目标斜坡加速步长: 每2ms角速度最多增加量, rad/s; 0.06/0.002=30 rad/s²。
@@ -294,9 +294,9 @@ namespace Params
     constexpr float booster_heat_limit_resume_threshold = 50.0f;  // 停火后的恢复线（迟滞）, 热量单位
 
     // ── interaction ──
-    constexpr float interaction_chassis_velocity_max_normal = 1.6f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
+    constexpr float interaction_chassis_velocity_max_normal = 3.2f;  // 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
     constexpr float interaction_chassis_velocity_max_boost = 4.4f;  // 超级电容加速模式最大平移速度, m/s
-    constexpr float interaction_chassis_omega_max_normal = 3.2f;  // 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
+    constexpr float interaction_chassis_omega_max_normal = 6.4f;  // 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
     constexpr float interaction_chassis_omega_max_boost = (5.0f * kPi);  // 超级电容加速模式最大自转角速度, rad/s
     constexpr float interaction_dr16_rocker_offset = 1024.0f;  // 手柄摇杆中点原始值
     constexpr float interaction_dr16_rocker_num = 660.0f;  // 手柄摇杆半行程刻度

@@ -126,19 +126,19 @@ chassis:
   # 旋转或混合运动松杆/进零死区后的主动刹停: 给仍转动的轮子反向电流 -gain*wheel_omega, A/(rad/s)。
   # 架空日志: 断流后右前/左后靠惯性多转约 1s, 残余轮速沿对角线把车往前/后带。
   # 刹停电流 = min(gain * |轮速|, current_max)。当前 3.0 A 上限在 3.75 rad/s 以上恒流。
-  # 2026-12-28: 0.4A/(rad/s)、1.5A 刹不住混合运动，提高到 0.8、3.0A；
-  # 低轮速统一渐退到 0.25 rad/s 才完全释放，减少停稳前溜车。
-  stop_brake_gain: 0.8
-  # 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面的 4.0 A）
-  stop_brake_current_max: 3.0
+  # 2026-12-28: 高增益让 5 A 满制动一直保持到约 0.5 rad/s，随后按统一渐退衰减；
+  # 低速不再因为 -gain*omega 线性变小而提前失去制动力。
+  stop_brake_gain: 10.0
+  # 旋转/混合刹停电流上限, A（只限制 stop_brake_gain 这一路；纯平移用下面同值上限）
+  stop_brake_current_max: 5.0
   # 四轮最大轮速低于它才完全释放刹车；在 2 倍门限内统一线性渐退，rad/s
-  stop_brake_omega_deadband: 0.25
+  stop_brake_omega_deadband: 0.15
   # 纯平移松杆刹停增益, A/(rad/s); 只用于纯平移, 旋转/混合用上面的 stop_brake_gain。
   # 刹停电流 = min(gain * |轮速|, current_max), 达到上限的轮速阈值 = current_max / gain。
   # 0.24 时轮速低于 16.7 rad/s 电流就线性衰减, 实测松杆后的低速尾巴很长;
   # 1.2 时 4 A 能保持到约 3.3 rad/s, 只在接近停车时衰减, 上限仍为 4.0 A。
-  stop_brake_translation_gain: 1.2
-  stop_brake_translation_current_max: 4.0  # 纯平移刹停电流上限, A
+  stop_brake_translation_gain: 10.0
+  stop_brake_translation_current_max: 5.0  # 纯平移刹停电流上限, A
   # 平动目标斜坡加速步长: 每2ms线速度最多增加量, m/s; 0.025/0.002=12.5 m/s²。
   # 2026-12-27 v12：0.04(20 m/s²) -> 0.025(12.5 m/s²)。v11 满杆起步 0.1 s 内冲到 2 m/s，
   # 瞬时电流触发功率缩放且轮间打滑，车头被带偏；放缓加速斜坡后平移更顺、偏航扰动更小。
@@ -777,12 +777,12 @@ booster:
 interaction:
   # 底盘操作速度上限。正常模式 vs 超级电容加速模式（后者目前未启用）。
   # 平移为云台/操作系下摇杆满杆对应的速度目标, m/s。
-  # 2026-12-27：普通模式限到 1.6 m/s，给旋转叠加留出轮速上限余量。
-  chassis_velocity_max_normal: 1.6
+  # 2026-12-28：普通模式平动目标上限恢复为 3.2 m/s。
+  chassis_velocity_max_normal: 3.2
   chassis_velocity_max_boost: 4.4  # 超级电容加速模式最大平移速度, m/s
   # 旋转按钮按下时的目标角速度幅值, rad/s。加速模式 5π≈15.708。
-  # 2026-12-27：普通模式最大旋转目标角速度改为 3.2 rad/s；与 1.6 m/s 平移累加后仍低于轮速上限。
-  chassis_omega_max_normal: 3.2
+  # 2026-12-28：普通模式最大旋转目标角速度恢复为 6.4 rad/s。
+  chassis_omega_max_normal: 6.4
   chassis_omega_max_boost: 5.0f * PI  # 超级电容加速模式最大自转角速度, rad/s
   # 手柄摇杆中点原始值
   dr16_rocker_offset: 1024.0
