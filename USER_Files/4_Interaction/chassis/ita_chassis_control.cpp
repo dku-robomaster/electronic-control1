@@ -214,7 +214,9 @@ void Class_Robot::Chassis_Control()
                 s_no_gimbal_spin_reference = gyro_yaw;
                 s_no_gimbal_spin_reference_valid = true;
             }
-            yaw_now = gyro_yaw - s_no_gimbal_spin_reference;
+            // Get_Gyro_Yaw_Angle() 顺时针为正，yaw_now 需要车体逆时针航向角，
+            // 方向相反；写反会让小陀螺平移在车体系里反向转圈。
+            yaw_now = s_no_gimbal_spin_reference - gyro_yaw;
         }
         else
         {
