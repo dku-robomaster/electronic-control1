@@ -109,8 +109,8 @@ namespace Params
     // ── gimbal ──
     constexpr float gimbal_yaw_current_sign = 1.0f;  // yaw 电流极性, +1 / -1
     constexpr float gimbal_pitch_current_sign = 1.0f;  // pitch 电流极性, +1 / -1
-    constexpr float gimbal_yaw_current_max = 2.0f;  // yaw 电机电流权限, A
-    constexpr float gimbal_pitch_current_max = 1.2f;  // pitch 电机电流权限, A
+    constexpr float gimbal_yaw_current_max = 3.0f;  // 2026-12-29 第③步恢复正式限流：yaw 电机电流权限 2.0->3.0 A
+    constexpr float gimbal_pitch_current_max = 1.8f;  // 2026-12-29 第③步恢复正式限流：pitch 电机电流权限 1.2->1.8 A
     constexpr float gimbal_encoder_omega_accel_limit = 200.0f;  // 慢速估计的加速度限幅, rad/s^2
     constexpr float gimbal_speed_fb_filter_tau = 0.008f;  // 慢速估计低通时间常数, s（两轴共用，只给破断/堵转判据用）
     constexpr int gimbal_speed_fb_fast_window_ticks = 3;  // 快速速度估计窗口拍数, 1 ms 一拍（两轴共用）
@@ -158,8 +158,8 @@ namespace Params
     constexpr int gimbal_pitch_home_cooldown_ticks = 300;  // 回正结束后的冷却拍数, 1 ms 一拍
     constexpr float gimbal_pitch_wall_recover_gain = 0.0f;  // 越界回拉的比例增益, rad/s per rad
     constexpr float gimbal_pitch_wall_recover_max = 1.0f;  // 越界回拉的速度上限, rad/s
-    constexpr float gimbal_yaw_angle_kp = 12.0f;  // 2026-12-28 v19：34 -> 32，配合 yaw_speed_kp 1.45 等效静态刚度 49.3 -> 46.4 A/rad
-    constexpr float gimbal_pitch_angle_kp = 9.0f;  // 2026-12-28 v19：14 -> 12，配合 pitch_speed_kp 0.75 -> 0.35 等效静态刚度 10.5 -> 4.2 A/rad
+    constexpr float gimbal_yaw_angle_kp = 26.0f;  // 2026-12-29 第③步：12.0->26.0，配 yaw_speed_kp 0.70 得 K=18.2 A/rad（3.4x）
+    constexpr float gimbal_pitch_angle_kp = 12.0f;  // 2026-12-29 第③步：9.0->12.0，配 pitch_speed_kp 0.42 得 K=5.0 A/rad（2.2x）
     constexpr float gimbal_angle_i_out_max = 1.5f;  // 角度环积分输出限幅, rad/s（两轴共用）
     constexpr float gimbal_yaw_angle_ki = 2.5f;  // yaw 位置环积分增益, rad/s per rad
     constexpr float gimbal_pitch_angle_ki = 1.5f;  // pitch 位置环积分增益, rad/s per rad
@@ -176,15 +176,15 @@ namespace Params
     constexpr float gimbal_yaw_angle_damp = 0.0f;  // 2026-12-27 v14：yaw 位置环低速阻尼增益（无量纲，作用于 速度反馈-前馈速度 增量）。
     constexpr float gimbal_yaw_angle_damp_max = 2.0f;  // yaw 位置环阻尼项限幅, rad/s
     constexpr float gimbal_angle_damp_tau = 0.025f;  // 阻尼增量的低通时间常数, s（yaw 用；pitch 阻尼增益为 0 暂不启用）
-    constexpr float gimbal_pitch_speed_kp = 0.25f;  // 2026-12-28 v19：0.75 -> 0.35（v17 为 0.30）。v18 的 0.75 在 11.5 Hz 处速度反馈环路增益
-    constexpr float gimbal_yaw_speed_kp = 0.45f;  // yaw 速度环比例增益, A/(rad/s)
+    constexpr float gimbal_pitch_speed_kp = 0.42f;  // 2026-12-29 第③步：0.25->0.42，与 pitch_angle_kp 12 配成 K=5.0 A/rad
+    constexpr float gimbal_yaw_speed_kp = 0.7f;  // 2026-12-29 第③步：0.45->0.70，与 yaw_angle_kp 26 配成 K=18.2 A/rad
     constexpr float gimbal_speed_ki = 0.25f;  // 速度环积分增益, A/(rad/s)（两轴共用）
     constexpr float gimbal_speed_i_out_max = 0.45f;  // 速度环积分限幅, A（两轴共用）
     constexpr float gimbal_speed_i_separate = 0.0f;  // 速度环积分分离阈值, rad/s（两轴共用，0 = 关闭）
     constexpr float gimbal_speed_i_reverse_decay_rate = 10.0f;  // 速度环积分的反向泄放速率, A/s（两轴共用）
     constexpr float gimbal_speed_i_reverse_freeze = 0.1f;  // 积分反向泄放的起效阈值, rad/s（两轴共用；判据是总速度目标 |位置环纠偏 + 前馈|）
-    constexpr float gimbal_yaw_speed_pid_out_max = 1.5f;  // yaw 速度环 PID 输出限幅, A
-    constexpr float gimbal_pitch_speed_pid_out_max = 0.9f;  // pitch 速度环 PID 输出限幅, A
+    constexpr float gimbal_yaw_speed_pid_out_max = 2.0f;  // 2026-12-29 第③步：1.5->2.0 A，向正式 2.4 A 过渡，yaw_current_max 3.0 A 兜底
+    constexpr float gimbal_pitch_speed_pid_out_max = 1.3f;  // 2026-12-29 第③步恢复正式限幅：0.9->1.3 A，pitch_current_max 1.8 A 兜底
     constexpr float gimbal_pitch_speed_correction_max = 2.0f;  // pitch 速度环总电流权限, A
     constexpr float gimbal_pitch_gravity_ff = 0.025f;  // pitch 重力补偿电流, A
     constexpr float gimbal_pitch_gravity_ff_max = 0.6f;  // pitch 重力补偿电流上限, A

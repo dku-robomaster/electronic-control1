@@ -174,8 +174,9 @@ static float s_no_gimbal_spin_reference_offset = 0.0f;
         }
 
     // ── 操作手柄目标映射到底盘坐标；目标斜坡由 Chassis 内部 Velocity_Ramp_Update 完成 ──
-    // 操作系正前 = 云台枪口方向。有可信云台相对角和车头基准时，左摇杆按枪口系解释；
-    // 没有云台基准时退回车头系；小陀螺阶段用进入旋转时的车头航向作固定参考。
+    // 操作系正前 = 云台枪口方向（枪口系）。有可信云台相对角和车头基准时，左摇杆按
+    // 枪口系解释，小陀螺自转中同样跟随枪口；没有云台基准时，小陀螺阶段退回进入旋转
+    // 时的车头航向参考，不旋转时退回车头系。
     // ① 左摇杆 X,Y 先做圆形限幅: 模长超过1才整体缩回单位圆, 斜推满杆不会得到√2倍速度。
     float stick_x = dr16_left_x;
     float stick_y = dr16_left_y;
@@ -193,33 +194,37 @@ static float s_no_gimbal_spin_reference_offset = 0.0f;
     const float target_vy_g = stick_x * tmp_chassis_velocity_max;
 
     // ② 操纵向 -> 底盘系原始目标, 并补偿参考方向相对车头的采样延迟。
-    //    · 有 yaw 云台且车头基准已建立: 操纵向 = 枪口相对车头方向, 用编码器相对角。
-    //    · 无 yaw 云台或基准未建立: 操纵向以底盘车头为参考。
-    //    · 小陀螺阶段: 进入旋转时记录当前车头陀螺航向作为固定参考。
+    //    · 有 yaw 云台且车头基准已建立: 操纵向 = 枪口系，用编码器相对角。
+    //      小陀螺自转中也一样跟随枪口 —— 右摇杆转动云台时，左摇杆的平移
+    //      方向实时同步，不再冻结在进入自转瞬间的车头方向。
+    //    · 无 yaw 云台或基准未建立: 小陀螺阶段以进入旋转瞬间的车头陀螺航向
+    //      为固定参考；不旋转时以当前车头为正前方。
     //    yaw_now 的变化率与底盘顺时针角速度反号，外推要用减号。
     const float chassis_omega_now = Chassis.Get_Now_AHRS_Omega();
     float yaw_now = 0.0f;
     const bool spinning = (Chassis_Gyroscope_Mode_Status != Robot_Gyroscope_Type_DISABLE);
-    // 小陀螺期间固定使用“进入旋转瞬间的参考方向 + 底盘陀螺连续航向”，
-    // 不再让云台相对角的延迟/振荡带偏整车平动方向；进入瞬间保留云台基准偏移。
-    if (spinning && Chassis.Is_Gyro_Yaw_Angle_Valid())
+    // 上一拍实际使用的操纵向：无云台基准回退到陀螺参考时沿用它保持连续，
+    // 避免参考切换瞬间平移方向跳变。
+    static float s_last_yaw_now = 0.0f;
+    if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
     {
+        // 枪口系（含小陀螺自转中）：始终取云台相对车头角。
+        yaw_now = -Gimbal.Get_Yaw_Heading_Angle();
+        s_no_gimbal_spin_reference_valid = false;
+    }
+    else if (spinning && Chassis.Is_Gyro_Yaw_Angle_Valid())
+    {
+        // 无云台基准的小陀螺回退：固定“进入旋转瞬间的参考方向 + 底盘陀螺
+        // 连续航向”，不让没有云台基准时退化成车头系。
         const float gyro_yaw = Chassis.Get_Gyro_Yaw_Angle();
         if (!s_no_gimbal_spin_reference_valid)
         {
             s_no_gimbal_spin_reference = gyro_yaw;
-            s_no_gimbal_spin_reference_offset =
-                (Gimbal.Get_Yaw_Heading_Ready() != 0U)
-                    ? -Gimbal.Get_Yaw_Heading_Angle() : 0.0f;
+            s_no_gimbal_spin_reference_offset = s_last_yaw_now;
             s_no_gimbal_spin_reference_valid = true;
         }
         yaw_now = s_no_gimbal_spin_reference_offset +
                   (s_no_gimbal_spin_reference - gyro_yaw);
-    }
-    else if (Gimbal.Get_Yaw_Heading_Ready() != 0U)
-    {
-        yaw_now = -Gimbal.Get_Yaw_Heading_Angle();
-        s_no_gimbal_spin_reference_valid = false;
     }
     else
     {
@@ -227,6 +232,7 @@ static float s_no_gimbal_spin_reference_offset = 0.0f;
         s_no_gimbal_spin_reference_valid = false;
         yaw_now = 0.0f;
     }
+    s_last_yaw_now = yaw_now;
     const float yaw_feedforward =
         yaw_now - chassis_omega_now * AHRS_Chassis_Omega_Feedforward;
     // 把本拍操作系→车体系实际使用的参考角交给底盘；
