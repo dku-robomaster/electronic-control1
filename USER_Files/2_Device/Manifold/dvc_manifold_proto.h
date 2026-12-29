@@ -3,10 +3,10 @@
  *
  *  ##  ⚠⚠ 本文件是【自动生成】的，请不要手改  ⚠⚠
  *
- *  生成器： 视觉框架/tools/gen_c_header.py
+ *  生成器： 视觉框架/pc/protocol/gen_c_header.py
  *  数据源： 视觉框架/jetson/config/protocol.yaml
- *  重新生成：python tools\gen_c_header.py
- *  校验同步：python tools\gen_c_header.py --check
+ *  重新生成：python pc\protocol\gen_c_header.py
+ *  校验同步：python pc\protocol\gen_c_header.py --check
  *
  *  ── 为什么是生成的而不是手写的 ──────────────────────────────────────────
  *  协议字段会增删。C 板这边如果手写字段表，两边就得人工同步，迟早对不上，
@@ -18,7 +18,7 @@
  *  加一个字段的完整流程：
  *      ① 改 jetson/config/protocol.yaml（字段只能加在 fields 末尾！）
  *      ② 把该帧的 ver 加 1
- *      ③ python tools\gen_c_header.py
+ *      ③ python pc\protocol\gen_c_header.py
  *      ④ 重新编译 C 板工程
  *      ⑤ 通知 Jetson 那边同步 protocol.yaml
  *
@@ -70,9 +70,13 @@ _Static_assert(sizeof(float) == 4, "float 必须是 32 位 IEEE754（协议里 f
 
 /* ═══════════════════════ 类型映射（yaml 的 type → C 类型）═════════════════ */
 #define RM_T_U8   uint8_t
+#define RM_T_I8   int8_t
 #define RM_T_U16  uint16_t
+#define RM_T_I16  int16_t
 #define RM_T_U32  uint32_t
+#define RM_T_I32  int32_t
 #define RM_T_F32  float
+#define RM_T_F64  double
 
 /* ═══════════════════════ 帧头常量 ════════════════════════════════════════ */
 #define RM_PROTO_SOF              0xA5u   /* 帧头 */
@@ -81,7 +85,7 @@ _Static_assert(sizeof(float) == 4, "float 必须是 32 位 IEEE754（协议里 f
 
 /* LEN 超过这个值一律当垃圾处理。
  * 取值有两条约束：
- *   ① 要比实际会用到的帧都大（现在最大是 assist_to_ec 的 53 字节，留足余量）
+ *   ① 要比实际会用到的帧都大（现在最大是 assist_to_ec 的 54 字节，留足余量）
  *   ② **必须 ≤ 接收缓冲长度 − 7**（帧头 5 + CRC 2），
  *      否则那种长度的"帧"永远拼不齐，会一直占着接收缓冲的头，
  *      把后面真正的帧挡在外面。dvc_manifold.h 里有静态断言盯着这一条。
@@ -94,6 +98,7 @@ _Static_assert(sizeof(float) == 4, "float 必须是 32 位 IEEE754（协议里 f
  *  方向：Jetson → C 板    命令字：1    版本：2    固定区：35 字节    整帧：42 字节
  * ═════════════════════════════════════════════════════════════════ */
 #define RM_CMD_VISION_TO_EC       1u
+#define RM_VER_VISION_TO_EC       2u
 #define RM_LEN_VISION_TO_EC       35u
 
 /* 字段表：X(字段名, 类型) —— 结构体、长度、校验全从这里长出来 */
@@ -167,11 +172,11 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_VisionToEc, fire_ready) == 34,
 
 /* ═════════════════════════════════════════════════════════════════
  *  帧 ec_to_vision：C 板 → 视觉：弹速/热量/拨弹/档位/真实云台角
- *  方向：C 板 → Jetson    命令字：2    版本：4    固定区：40 字节    整帧：47 字节
+ *  方向：C 板 → Jetson    命令字：2    版本：7    固定区：32 字节    整帧：39 字节
  * ═════════════════════════════════════════════════════════════════ */
 #define RM_CMD_EC_TO_VISION       2u
-#define RM_VER_EC_TO_VISION       4u
-#define RM_LEN_EC_TO_VISION       40u
+#define RM_VER_EC_TO_VISION       7u
+#define RM_LEN_EC_TO_VISION       32u
 
 /* 字段表：X(字段名, 类型) —— 结构体、长度、校验全从这里长出来 */
 #define RM_FIELDS_EC_TO_VISION(X) \
@@ -182,11 +187,9 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_VisionToEc, fire_ready) == 34,
     X(gun_yaw_deg,         RM_T_F32) \
     X(gun_pitch_deg,       RM_T_F32) \
     X(ts_ms,               RM_T_U32) \
-    X(chassis_vx,          RM_T_F32) \
-    X(chassis_vy,          RM_T_F32) \
-    X(chassis_vz,          RM_T_F32) \
-    X(chassis_yaw_rate_deg_s, RM_T_F32) \
-    X(friction_omega_rad_s, RM_T_F32)
+    X(cam_vx,              RM_T_F32) \
+    X(cam_vy,              RM_T_F32) \
+    X(cam_vz,              RM_T_F32)
 
 /* 结构体：packed 是必须的 —— 协议载荷没有对齐填充 */
 #define RM_E2V_MEMBER(name, type)   type name;
@@ -213,37 +216,32 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, gun_pitch_deg) == 12,
               "ec_to_vision.gun_pitch_deg 必须在偏移 12" );
 RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, ts_ms) == 16,
               "ec_to_vision.ts_ms 必须在偏移 16" );
-RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, chassis_vx) == 20,
-              "ec_to_vision.chassis_vx 必须在偏移 20" );
-RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, chassis_vy) == 24,
-              "ec_to_vision.chassis_vy 必须在偏移 24" );
-RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, chassis_vz) == 28,
-              "ec_to_vision.chassis_vz 必须在偏移 28" );
-RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, chassis_yaw_rate_deg_s) == 32,
-              "ec_to_vision.chassis_yaw_rate_deg_s 必须在偏移 32" );
-RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, friction_omega_rad_s) == 36,
-              "ec_to_vision.friction_omega_rad_s 必须在偏移 36" );
+RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, cam_vx) == 20,
+              "ec_to_vision.cam_vx 必须在偏移 20" );
+RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, cam_vy) == 24,
+              "ec_to_vision.cam_vy 必须在偏移 24" );
+RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, cam_vz) == 28,
+              "ec_to_vision.cam_vz 必须在偏移 28" );
 
 /* 字段偏移（对照协议文档用） */
-/*   +0   v0                 f32  m/s     实测弹丸初速。视觉收到后自动覆盖配置里的 ballistics.v0 （所以不用每次实测都去改 rm_config.yaml）。 ≤ 1.0 视为"电控没测"，不覆盖 */
+/*   +0   v0                 f32  m/s     裁判系统 0x0207 实时射击数据里的弹丸初速度（m/s），由 C 板转发。视觉收到后自动覆盖配置里的 ballistics.v0；填 0 或 ≤1.0 表示没有有效弹速（裁判系统掉线/还没收到），视觉回到默认 22 m/s */
 /*   +4   dial_ready         u8   -       1 = 拨弹机构就绪（有弹、没卡弹）；0 = 不能开火。目前只收不用 */
 /*   +5   mode               u8   -       C 板当前实际档位 0=MANUAL 1=ASSIST 2=AUTO。 视觉会把它放进调试帧，方便复盘"当时是不是自动档" */
 /*   +6   shoot_count        u16  -       累计发射数。用来对账"视觉建议开了几枪" vs "实际打了几发" */
 /*   +8   gun_yaw_deg        f32  deg     云台真实偏航角（编码器读数）。 标定相机→枪口外参最关键的数据：让云台转到几个已知角度， 对比视觉算出的角度，差值就是外参误差 */
 /*   +12  gun_pitch_deg      f32  deg     云台真实俯仰角。同上 */
 /*   +16  ts_ms              u32  ms      C 板侧时间戳（C 板开机的毫秒数）。 ⚠ 它和 vision_to_ec.ts_ms 分属两台设备各自的单调时钟，**不能直接相减算延迟** —— 两边上电时刻不同、晶振也不同；要测延迟得先做一次时钟对齐（比如发一个回合把它记下来估偏移） */
-/*   +20  chassis_vx         f32  m/s     相机平动速度在**相机系**的 x 分量（米/秒，向右为正）。电控那边已经按云台 yaw 旋转过了，视觉直接用，不要再转一次 */
-/*   +24  chassis_vy         f32  m/s     相机平动速度在**相机系**的 y 分量（米/秒，向下为正）。相机系的 y 是**竖直向下**，不是左右 */
-/*   +28  chassis_vz         f32  m/s     相机平动速度在**相机系**的 z 分量（米/秒，向前为正）。⚠ 前进方向的这一项最容易漏 —— 斜着打的时候它才是主要误差来源 */
-/*   +32  chassis_yaw_rate_deg_s f32  deg/s   底盘自转角速度（度/秒，正方向与云台 yaw 一致）。用途：把 EKF 测到的目标转速（**相机系**）换算成**世界系**（目标世界转速 = 相机系转速 + 相机绝对角速度）。⚠ 这个换算也可以在电控那边做（C 板本来就有底盘陀螺仪和云台编码器），两边**只能选一边**加，加两次就错了 */
-/*   +36  friction_omega_rad_s f32  rad/s   摩擦轮**实测**角速度（弧度/秒，C620 编码器读数滤波后）。电控把原始转速发过来，**弹速 v0 由视觉端算**：v0 = ω × 摩擦轮半径 × 滑动系数。摩擦轮半径和滑动系数是弹道模型的参数，留在视觉这边（rm_config.yaml 的 ballistics 段），换弹道时只改一处；电控那边不用再维护一份换算常数 */
+/*   +20  cam_vx             f32  m/s     相机/枪口安装点的实际平动速度在**相机系**的 x 分量（米/秒，向右为正）。电控按底盘和云台运动合成并旋到相机系，不是单独的底盘速度；视觉直接用，不要再转一次 */
+/*   +24  cam_vy             f32  m/s     相机/枪口安装点的实际平动速度在**相机系**的 y 分量（米/秒，向下为正）。相机系的 y 是**竖直向下**，不是左右 */
+/*   +28  cam_vz             f32  m/s     相机/枪口安装点的实际平动速度在**相机系**的 z 分量（米/秒，向前为正）。⚠ 前进方向的这一项最容易漏 —— 斜着打的时候它才是主要误差来源 */
 
 /* ═════════════════════════════════════════════════════════════════
  *  帧 assist_to_ec：视觉 → C 板：给操作手的提示数据（标记坐标 + 数字）
- *  方向：Jetson → C 板    命令字：3    版本：2    固定区：53 字节    整帧：60 字节
+ *  方向：Jetson → C 板    命令字：3    版本：3    固定区：54 字节    整帧：61 字节
  * ═════════════════════════════════════════════════════════════════ */
 #define RM_CMD_ASSIST_TO_EC       3u
-#define RM_LEN_ASSIST_TO_EC       53u
+#define RM_VER_ASSIST_TO_EC       3u
+#define RM_LEN_ASSIST_TO_EC       54u
 
 /* 字段表：X(字段名, 类型) —— 结构体、长度、校验全从这里长出来 */
 #define RM_FIELDS_ASSIST_TO_EC(X) \
@@ -263,7 +261,8 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, friction_omega_rad_s) == 36,
     X(flight_ms,           RM_T_F32) \
     X(yaw_deg,             RM_T_F32) \
     X(pitch_deg,           RM_T_F32) \
-    X(px_frame,            RM_T_U8 )
+    X(px_frame,            RM_T_U8 ) \
+    X(will_hit,            RM_T_U8 )
 
 /* 结构体：packed 是必须的 —— 协议载荷没有对齐填充 */
 #define RM_AST_MEMBER(name, type)   type name;
@@ -310,6 +309,8 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_AssistToEc, pitch_deg) == 48,
               "assist_to_ec.pitch_deg 必须在偏移 48" );
 RM_STATIC_ASSERT(offsetof(Struct_RM_AssistToEc, px_frame) == 52,
               "assist_to_ec.px_frame 必须在偏移 52" );
+RM_STATIC_ASSERT(offsetof(Struct_RM_AssistToEc, will_hit) == 53,
+              "assist_to_ec.will_hit 必须在偏移 53" );
 
 /* 字段偏移（对照协议文档用） */
 /*   +0   seq                u16  -       帧序号 */
@@ -329,6 +330,7 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_AssistToEc, px_frame) == 52,
 /*   +44  yaw_deg            f32  deg     当前云台偏航 */
 /*   +48  pitch_deg          f32  deg     当前云台俯仰 */
 /*   +52  px_frame           u8   -       上面那三个像素坐标在哪台相机的画面坐标系里。0=视觉相机（工业相机 1440×1080，现在发的就是这个）；1=图传相机（官方 720P，做完双目外参标定才用）。两台相机位置不同，要把标记画在图传画面上得先用「视觉相机→图传相机」的相对位姿 + 图传相机内参把点投影过去。标定没做前只能发 0，标好改发 1，操作手端按这一位换算法；尺寸看 img_w/img_h */
+/*   +53  will_hit           u8   -       1 = Jetson 判定“按当前实际云台姿态（电控回传的 gun_yaw_deg/gun_pitch_deg），此刻开火会命中”；0 = 不会命中 / 无目标 / 数据过期无法判断。判据（assist.cpp::will_hit_now）：用当前云台角算出弹道在目标深度平面的落点，落点与目标预测命中位置 tgt_cam 的横向、纵向偏差都在装甲板半宽/半高（armor.half_w / armor.half_h）以内，并且目标有效、非外推帧、距离/转速满足开火条件。它是给电控/操作手判断“现在扣扳机能不能中”的提示，不代替电控的开火许可与扳机逻辑。 */
 
 /* ═══════════════════════ 帧编解码原语 ═══════════════════════════════════ */
 

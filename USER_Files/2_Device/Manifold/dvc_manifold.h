@@ -2,12 +2,14 @@
  * @file dvc_manifold.h
  * @author yssickjgd (1345578933@qq.com)   原始 Manifold 驱动
  * @brief 视觉链路桥接：Jetson ↔ C 板
- * @version 2.1
+ * @version 2.3
  * @date 2023-08-29 0.1 23赛季定稿
  * @date 2024-01-18 1.1 新协议
  * @date 2024-07-11 1.2 新协议
  * @date 2026-11-13 2.0 换成视觉框架 protocol.yaml 的帧格式
  * @date 2026-12-24 2.1 传输层从 UART 换到 CAN1（A5 帧按 7 字节分片）
+ * @date 2026-12-29 2.2 同步协议 VER 7：ec_to_vision 改为 32 字节 / 整帧 39 字节 / 6 片
+ * @date 2026-12-29 2.3 assist_to_ec 升 VER 3：末尾加 will_hit（整帧 61 字节 / 9 片）
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
@@ -24,8 +26,8 @@
  *      标准数据帧，11 位 ID，DLC = 8，1 Mbps（和 CAN1 上电机一致）
  *
  *      ID 0x310  Jetson → C 板   cmd 1 vision_to_ec（整帧 42 B → 6 片）
- *                                cmd 3 assist_to_ec（整帧 60 B → 9 片）
- *      ID 0x311  C 板 → Jetson   cmd 2 ec_to_vision（整帧 47 B → 7 片）
+ *                                cmd 3 assist_to_ec（整帧 61 B → 9 片）
+ *      ID 0x311  C 板 → Jetson   cmd 2 ec_to_vision（整帧 39 B → 6 片）
  *
  *      Data[0]    = 分片序号 idx（每个 A5 帧都从 0 开始，逐片 +1）
  *      Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
@@ -45,6 +47,33 @@
  *
  * 3) **上层接口没变**：Get_Vision_* / Set_* 全部保持原样；
  *    ita_robot.cpp 只改 Init 参数（&huart6 → &hcan1）。
+ */
+
+/**
+ * @brief 2.3 相对 2.2 的变化（2026-12-29，protocol.yaml meta v7）
+ *
+ * assist_to_ec 升到 VER 3，末尾追加 will_hit（u8，偏移 +53）：
+ *   1 = Jetson 判定“按当前实际云台姿态，此刻开火会命中”；
+ *   0 = 不会命中 / 无目标 / 数据过期。
+ * 固定区 53 B → 54 B，整帧 60 B → 61 B，CAN 分片仍是 9 片
+ * （61 = 8×7 + 5，最后一帧 Data[1..5] 有效、Data[6..7] 补 0）。
+ * 新读取接口：Get_Assist_Will_Hit()。
+ */
+
+/**
+ * @brief 2.2 相对 2.1 的变化（2026-12-29，protocol.yaml meta v6）
+ *
+ * 1) **ec_to_vision 升到 VER 7**（重新跑 gen_c_header.py 生成，不要手改生成文件）
+ *      固定区 40 B → 32 B，整帧 47 B → 39 B，CAN 分片 7 片 → 6 片。
+ *      字段：v0 / dial_ready / mode / shoot_count / gun_yaw_deg / gun_pitch_deg /
+ *            ts_ms / cam_vx / cam_vy / cam_vz。
+ *      · chassis_yaw_rate_deg_s、friction_omega_rad_s 已从协议删除，
+ *        Set_Chassis_Yaw_Rate() / Set_Friction_Omega() 退化成只存值、不发送；
+ *      · chassis_vx/vy/vz 改名 cam_vx/vy/vz，写接口改为 Set_Cam_Velocity_X/Y/Z()，
+ *        旧名 Set_Chassis_Velocity_X/Y/Z() 保留为转调别名；
+ *      · v0 由裁判系统 0x0207 的弹丸初速经 Set_Bullet_Speed() 填入，没有有效值时填 0。
+ * 2) **在线判定只看 cmd1（vision_to_ec）**：assist_to_ec 只是给操作手的提示帧，
+ *    不能把“视觉在线”保活；cmd1 超过 1 秒没来就 DISABLE，云台退出视觉接管。
  */
 
 /**
@@ -214,7 +243,9 @@ public:
      * ─────────────────────────────────────────────────────────────────── */
 
     /**
-     * @brief 获取视觉链路在线状态（1 秒内收到过有效帧 = 在线）
+     * @brief 获取视觉链路在线状态（1 秒内收到过有效 cmd1 帧 = 在线）
+     *
+     * 只统计 cmd1 vision_to_ec（云台指令 + 目标信息）。cmd3 assist_to_ec 不参与判活。
      */
     inline Enum_Manifold_Status Get_Status();
 
@@ -257,7 +288,7 @@ public:
     /**
      * @brief 因为上一帧还没发完（总线太挤 / 邮箱一直被占）而丢掉整帧的次数
      *
-     * 正常应该一直是 0。一直涨说明 CAN1 太挤，20 ms 内连 7 片都推不完。
+     * 正常应该一直是 0。一直涨说明 CAN1 太挤，20 ms 内连 6 片都推不完。
      */
     inline uint32_t Get_Tx_Skipped_Count();
 
@@ -500,6 +531,16 @@ public:
     inline uint8_t Get_Assist_Px_Frame();
 
     /**
+     * @brief Jetson 判定“当前开火会命中”的信号（1 = 会命中，0 = 不会 / 无目标 / 数据过期）
+     *
+     * assist_to_ec VER 3 新增（偏移 +53）。判据用的是电控回传的真实云台角
+     * （gun_yaw_deg / gun_pitch_deg）与视觉的目标预测命中位置、装甲板半尺寸；
+     * 只是给电控/操作手的提示，**不是开火许可**，不替代扳机、热量、卡弹等
+     * 电控自己的开火裁决。读取时配合 Get_Assist_Last_Tick() 判新鲜度。
+     */
+    inline uint8_t Get_Assist_Will_Hit();
+
+    /**
      * @brief 提示帧序号
      */
     inline uint16_t Get_Assist_Seq();
@@ -559,7 +600,11 @@ public:
      * ─────────────────────────────────────────────────────────────────── */
 
     /**
-     * @brief 设定实测弹丸初速（米/秒）。>1.0 时视觉端会用它覆盖配置里的 v0。
+     * @brief 设定弹丸初速（米/秒）：裁判系统 0x0207 实时射击数据里的弹丸初速
+     *
+     * 由电控从 Referee.Get_Shot_Speed() 取来转发（见 ita_vision_control.cpp）。
+     * >1.0 时视觉端用它覆盖配置里的 v0；填 0 或 ≤1.0 表示没有有效弹速
+     * （裁判系统还没接 / 0x0207 未就绪 / 数据过期），视觉回到默认 22 m/s。
      */
     inline void Set_Bullet_Speed(float __v0);
 
@@ -592,48 +637,69 @@ public:
     inline void Set_Gun_Pitch(float __deg);
 
     /**
+     * @brief 设定相机/枪口安装点的平动速度在**相机系**里的 x 分量（米/秒，向右为正）
+     *
+     * 电控按底盘和云台运动合成并旋到相机系，视觉直接拿去算自运动补偿
+     * （q(t_hit) + v_cam·t_flight），**不要再转一次**。
+     * 对应 protocol.yaml VER 7 的 cam_vx（偏移 +20，与旧 chassis_vx 同位置）。
+     */
+    inline void Set_Cam_Velocity_X(float __vx);
+
+    /**
+     * @brief 设定相机/枪口安装点的平动速度在**相机系**里的 y 分量（米/秒，向下为正）
+     *
+     * ⚠ 相机系的 y 是**竖直向下**（OpenCV 约定），不是左右。对应 cam_vy。
+     */
+    inline void Set_Cam_Velocity_Y(float __vy);
+
+    /**
+     * @brief 设定相机/枪口安装点的平动速度在**相机系**里的 z 分量（米/秒，向前为正）
+     *
+     * ⚠ 前进方向的这一项最容易漏 —— 斜着打的时候它才是主要误差来源。对应 cam_vz。
+     */
+    inline void Set_Cam_Velocity_Z(float __vz);
+
+    /* ───────────────────────────────────────────────────────────────────
+     *  VER 7 已删除字段的旧接口（@deprecated，只存值、不发送）
+     * ─────────────────────────────────────────────────────────────────── */
+
+    /**
      * @brief 设定底盘自转角速度（度/秒）
      *
-     * **这是给视觉做"相机自运动补偿"用的**：视觉只能测目标在相机系里的运动，
-     * 相机自己动的那一份只能由电控给（底盘陀螺仪直接给，不用解算绝对朝向）。
-     *
-     * 正方向与云台 yaw 一致。
+     * @deprecated protocol.yaml VER 5 起已删除 chassis_yaw_rate_deg_s 字段，
+     *             这里只存值，不会发出去。
      */
     inline void Set_Chassis_Yaw_Rate(float __deg_per_s);
 
     /**
-     * @brief 设定相机（云台）的平动速度在**相机系**里的 x 分量（米/秒，向右为正）
+     * @brief 设定摩擦轮**实测**角速度（弧度/秒）
      *
-     * ⚠ 必须是**已经旋到相机系**的。电控那边是按云台 yaw 旋转过的，
-     *    视觉直接拿去算补偿，**不要再转一次**。
+     * @deprecated protocol.yaml VER 6 起已删除 friction_omega_rad_s 字段；
+     *             弹速改用裁判系统 0x0207 的弹丸初速（Set_Bullet_Speed）。
+     *             这里只存值，不会发出去。
+     */
+    inline void Set_Friction_Omega(float __rad_per_s);
+
+    /**
+     * @brief 旧名兼容：等价于 Set_Cam_Velocity_X()（VER 7 起字段改名 cam_vx）
+     *
+     * @deprecated 请改用 Set_Cam_Velocity_X()。
      */
     inline void Set_Chassis_Velocity_X(float __vx);
 
     /**
-     * @brief 设定相机（云台）的平动速度在**相机系**里的 y 分量（米/秒，向下为正）
+     * @brief 旧名兼容：等价于 Set_Cam_Velocity_Y()（VER 7 起字段改名 cam_vy）
      *
-     * ⚠ 相机系的 y 是**竖直向下**（OpenCV 约定），不是左右。
+     * @deprecated 请改用 Set_Cam_Velocity_Y()。
      */
     inline void Set_Chassis_Velocity_Y(float __vy);
 
     /**
-     * @brief 设定相机（云台）的平动速度在**相机系**里的 z 分量（米/秒，向前为正）
+     * @brief 旧名兼容：等价于 Set_Cam_Velocity_Z()（VER 7 起字段改名 cam_vz）
      *
-     * ⚠ 前进方向的这一项最容易漏 —— 斜着打的时候它才是主要误差来源。
+     * @deprecated 请改用 Set_Cam_Velocity_Z()。
      */
     inline void Set_Chassis_Velocity_Z(float __vz);
-
-    /**
-     * @brief 设定摩擦轮**实测**角速度（弧度/秒）
-     *
-     * 用 `Booster.Motor_Friction_Left.Get_Now_Filter_Omega()` 那个**实测**值，
-     * 不要用 `Booster.Get_Friction_Omega()`（那个是设定值）。
-     *
-     * **弹速 v0 由视觉端算**：v0 = ω × 摩擦轮半径 × 滑动系数。
-     * 两个常数都在视觉的 rm_config.yaml 里（ballistics 段），
-     * 电控这边不用再维护一份换算常数 —— 换弹道只改一处。
-     */
-    inline void Set_Friction_Omega(float __rad_per_s);
 
     /* ───────────────────────────────────────────────────────────────────
      *  旧接口兼容层（@deprecated）
@@ -839,13 +905,13 @@ protected:
     uint32_t Last_Rx_Tick = 0;
     uint32_t Last_Vision_Tick = 0;
     uint32_t Last_Assist_Tick = 0;
-    // 上一秒的收帧计数（用来判断链路还活着没有）
-    uint32_t Pre_Rx_Frame_Count = 0;
+    // 上一秒的 cmd1 收帧计数（用来判断云台指令链路还活着没有；cmd3 不参与）
+    uint32_t Pre_Vision_Frame_Count = 0;
 
     // ── 发送 ──
     // 电控 → 视觉（cmd 2）
     Struct_RM_EcToVision Ec_Data;
-    // 等待分片发送的 A5 整帧（ec_to_vision 整帧 5+40+2=47 字节，缓冲留 64）
+    // 等待分片发送的 A5 整帧（ec_to_vision VER7 整帧 5+32+2=39 字节，缓冲留 64）
     uint8_t Can_Tx_Buffer[64];
     uint16_t Can_Tx_Length = 0;    // 整帧字节数
     uint16_t Can_Tx_Sent = 0;      // 已经发出去的字节数
@@ -866,6 +932,8 @@ protected:
     Enum_Manifold_Aiming_Priority Aiming_Priority = Manifold_Aiming_Priority_ARMOR;
     float Velocity_X = 0.0f;
     float Velocity_Y = 0.0f;
+    float Chassis_Yaw_Rate = 0.0f;   // VER 5 起协议已删该字段：只存值、不发送
+    float Friction_Omega = 0.0f;     // VER 6 起协议已删该字段：只存值、不发送
     float Now_Gimbal_Yaw = 0.0f;
     float Now_Gimbal_Pitch = 0.0f;
 
@@ -1263,6 +1331,14 @@ inline uint8_t Class_Manifold::Get_Assist_Px_Frame()
 }
 
 /**
+ * @brief Jetson 判定“当前开火会命中”（1 = 会命中，0 = 不会 / 无目标 / 数据过期）
+ */
+inline uint8_t Class_Manifold::Get_Assist_Will_Hit()
+{
+    return (Assist_Data.will_hit);
+}
+
+/**
  * @brief 提示帧序号
  */
 inline uint16_t Class_Manifold::Get_Assist_Seq()
@@ -1327,7 +1403,7 @@ inline float Class_Manifold::Get_Gimbal_Pitch_Command()
 }
 
 /**
- * @brief 设定实测弹丸初速
+ * @brief 设定弹丸初速（裁判系统 0x0207 实时弹丸初速；0 = 无有效值）
  */
 inline void Class_Manifold::Set_Bullet_Speed(float __v0)
 {
@@ -1376,42 +1452,76 @@ inline void Class_Manifold::Set_Gun_Pitch(float __deg)
 
 /**
  * @brief 设定底盘自转角速度（度/秒）
+ *
+ * @deprecated VER 5 起协议已删 chassis_yaw_rate_deg_s：只存值，不发送
  */
 inline void Class_Manifold::Set_Chassis_Yaw_Rate(float __deg_per_s)
 {
-    Ec_Data.chassis_yaw_rate_deg_s = __deg_per_s;
+    Chassis_Yaw_Rate = __deg_per_s;
 }
 
 /**
- * @brief 设定相机平动速度（相机系的 x 分量，米/秒）
+ * @brief 设定相机/枪口安装点平动速度（相机系 x 分量，向右为正，米/秒）→ cam_vx
+ */
+inline void Class_Manifold::Set_Cam_Velocity_X(float __vx)
+{
+    Ec_Data.cam_vx = __vx;
+}
+
+/**
+ * @brief 设定相机/枪口安装点平动速度（相机系 y 分量，竖直向下为正，米/秒）→ cam_vy
+ */
+inline void Class_Manifold::Set_Cam_Velocity_Y(float __vy)
+{
+    Ec_Data.cam_vy = __vy;
+}
+
+/**
+ * @brief 设定相机/枪口安装点平动速度（相机系 z 分量，向前为正，米/秒）→ cam_vz
+ */
+inline void Class_Manifold::Set_Cam_Velocity_Z(float __vz)
+{
+    Ec_Data.cam_vz = __vz;
+}
+
+/**
+ * @brief 旧名兼容：等价于 Set_Cam_Velocity_X()（VER 7 起字段改名 cam_vx）
+ *
+ * @deprecated 请改用 Set_Cam_Velocity_X()
  */
 inline void Class_Manifold::Set_Chassis_Velocity_X(float __vx)
 {
-    Ec_Data.chassis_vx = __vx;
+    Set_Cam_Velocity_X(__vx);
 }
 
 /**
- * @brief 设定相机平动速度（相机系的 y 分量，米/秒）
+ * @brief 旧名兼容：等价于 Set_Cam_Velocity_Y()（VER 7 起字段改名 cam_vy）
+ *
+ * @deprecated 请改用 Set_Cam_Velocity_Y()
  */
 inline void Class_Manifold::Set_Chassis_Velocity_Y(float __vy)
 {
-    Ec_Data.chassis_vy = __vy;
+    Set_Cam_Velocity_Y(__vy);
 }
 
 /**
- * @brief 设定相机平动速度（相机系的 z 分量，米/秒）
+ * @brief 旧名兼容：等价于 Set_Cam_Velocity_Z()（VER 7 起字段改名 cam_vz）
+ *
+ * @deprecated 请改用 Set_Cam_Velocity_Z()
  */
 inline void Class_Manifold::Set_Chassis_Velocity_Z(float __vz)
 {
-    Ec_Data.chassis_vz = __vz;
+    Set_Cam_Velocity_Z(__vz);
 }
 
 /**
  * @brief 设定摩擦轮实测角速度（弧度/秒）
+ *
+ * @deprecated VER 6 起协议已删 friction_omega_rad_s：只存值，不发送
  */
 inline void Class_Manifold::Set_Friction_Omega(float __rad_per_s)
 {
-    Ec_Data.friction_omega_rad_s = __rad_per_s;
+    Friction_Omega = __rad_per_s;
 }
 
 /**

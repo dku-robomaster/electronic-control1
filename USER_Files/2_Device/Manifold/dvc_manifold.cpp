@@ -2,12 +2,14 @@
  * @file dvc_manifold.cpp
  * @author yssickjgd (1345578933@qq.com)
  * @brief 视觉链路桥接：Jetson ↔ C 板（CAN1 分片传输）
- * @version 2.1
+ * @version 2.3
  * @date 2023-08-29 0.1 23赛季定稿
  * @date 2024-01-18 1.1 新协议
  * @date 2024-07-11 1.2 新协议
  * @date 2026-11-13 2.0 换成视觉框架 protocol.yaml 的帧格式
  * @date 2026-12-24 2.1 传输层从 UART 换到 CAN1（A5 帧按 7 字节分片）
+ * @date 2026-12-29 2.2 同步 protocol.yaml VER 7（ec_to_vision 32 B 载荷 / 39 B 整帧 / 6 片）
+ * @date 2026-12-29 2.3 assist_to_ec VER 3（末尾加 will_hit，54 B 载荷 / 61 B 整帧 / 9 片）
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
@@ -66,7 +68,7 @@ void Class_Manifold::Init(CAN_HandleTypeDef *__hcan)
     Vision_Seq_Previous = 0;
     Vision_Seq_Valid = false;
 
-    Pre_Rx_Frame_Count = Rx_Frame_Count;
+    Pre_Vision_Frame_Count = Vision_Frame_Count;
     Next_Tx_Tick = 0;
 }
 
@@ -301,8 +303,10 @@ void Class_Manifold::Handle_Frame(uint8_t cmd, uint8_t ver, const uint8_t *paylo
  */
 void Class_Manifold::TIM_1000ms_Alive_PeriodElapsedCallback()
 {
-    // 判断这一秒里有没有收到过**有效帧**
-    if (Rx_Frame_Count == Pre_Rx_Frame_Count)
+    // 只按 cmd1（vision_to_ec）判活：它才是云台指令帧。
+    // cmd3（assist_to_ec）只是给操作手的提示，单独收到它不能说明云台还在被控制，
+    // 否则 Jetson 只发提示不发指令时云台会继续用旧角度。
+    if (Vision_Frame_Count == Pre_Vision_Frame_Count)
     {
         // 视觉断开连接
         Manifold_Status = Manifold_Status_DISABLE;
@@ -312,7 +316,7 @@ void Class_Manifold::TIM_1000ms_Alive_PeriodElapsedCallback()
         // 视觉保持连接
         Manifold_Status = Manifold_Status_ENABLE;
     }
-    Pre_Rx_Frame_Count = Rx_Frame_Count;
+    Pre_Vision_Frame_Count = Vision_Frame_Count;
 }
 
 /**
@@ -378,7 +382,7 @@ void Class_Manifold::Can_Tx_Pump()
  *         · 还没到发送时刻 → 继续把上一帧剩下的分片推完（Can_Tx_Pump）
  *         · 到发送时刻 → 若上一帧还没发完（总线太挤）就丢掉剩余分片、计
  *           Tx_Skipped_Count，这一拍发新编的帧；旧数据对视觉没有意义，不攒着补发
- *       一帧 47 字节 = 7 片；邮箱全空时一片约 100~120 us（1 Mbps），
+ *       一帧 39 字节（VER 7）= 6 片；邮箱全空时一片约 100~120 us（1 Mbps），
  *       正常情况下不到 1 ms 就发完，远小于 20 ms 周期。
  */
 void Class_Manifold::TIM_10ms_Send_PeriodElapsedCallback()

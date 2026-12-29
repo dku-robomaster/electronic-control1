@@ -56,7 +56,8 @@
  *  bit2    手柄左摇杆    "A"（向左推）   ← 注意：这不是手柄 A 键！
  *  bit3    手柄左摇杆    "D"（向右推）
  *  bit4    【手柄 Y】    底盘跟随开关
- *  bit12   【手柄 X】    云台反向补偿开关
+ *  bit12   【手柄 X】    自瞄三模式切换键（短按 2=AUTO → 1=ASSIST → 0=OFF → 2；
+ *                        仅视觉链路在线时有效，实际实现见 ita_gimbal_control.cpp）
  *
  *  手柄的 A 键没有进位图，它走的是 Switch_1 拨杆位（采集端模拟成 2/3 两档）。
  *  所以 Get_Keyboard_Key_A() 读的是"左摇杆向左"，不是 A 键 —— 这是最容易
@@ -599,6 +600,10 @@ inline Enum_DR16_Key_Status Class_DR16::Get_Keyboard_Key_Z()
  * @brief   获取键盘X键状态
  *
  * @return  Enum_DR16_Key_Status 键盘X键状态
+ *
+ * @note    采集端 dr16_bridge.py 把手柄 X 映射到这一位（bit12）。
+ *          固件用它做自瞄三模式切换（上电默认 2=AUTO，仅视觉链路在线时有效），
+ *          不是云台反向补偿开关（反向补偿常开）。
  */
 inline Enum_DR16_Key_Status Class_DR16::Get_Keyboard_Key_X()
 {

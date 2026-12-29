@@ -17,6 +17,15 @@ volatile uint8_t Gimbal_Gyro_Compensation_Armed = 0U;
 // yaw 控制模式（A 键 toggle）：1 = 速控，0 = 位控。上电默认速控。
 volatile uint8_t Gimbal_Yaw_Speed_Mode = 1U;
 
+// 自瞄三模式（电控侧权威状态，X 键短按 2 → 1 → 0 → 2，上电默认 2=AUTO）：
+//   0 = OFF/MANUAL：无检测、无瞄准辅助、无视觉云台接管（云台手动）；
+//   1 = ASSIST：仅检测 + 瞄准辅助，云台手动（忽略 vision_to_ec 的视觉目标角）；
+//   2 = AUTO：视觉链路在线时视觉接管云台目标角 + 检测 + 瞄准辅助。
+// 仅当视觉链路在线（Manifold.Get_Status() == Manifold_Status_ENABLE）时 X 键有效；
+// 链路掉线期间本状态保留不变，但云台等效为 mode 0（手动），重新上线后恢复原状态。
+// Manifold_Data_Update() 把本变量经 ec_to_vision.mode 上报给视觉，由视觉门控检测/辅助。
+volatile uint8_t Gimbal_Vision_Work_Mode = 2U;
+
 // 视觉当前是否在驱动目标角（遥测 vassist 列）。
 volatile uint8_t Gimbal_Vision_Driving = 0U;
 
@@ -265,6 +274,10 @@ void Class_Robot::Gimbal_Control()
     static bool mode_switch_previous = false;
     static bool mode_switch_release_seen = false;
 
+    // X 键（自瞄三模式）的边沿检测状态：先见松开才武装，防上电/长按连跳。
+    static bool s_vision_mode_key_previous = false;
+    static bool s_vision_mode_key_release_seen = false;
+
     // 视觉 / 手动路径的持久状态：原声明在函数中段，移到早退分支之前便于台架复位。
     static bool  s_had_target = false;
     static float s_target_yaw_angle = 0.0f;
@@ -412,6 +425,8 @@ void Class_Robot::Gimbal_Control()
         s_prev_frame_vision = false;
         s_had_target = false;
         s_was_vision_mode = false;
+        s_vision_mode_key_previous = false;
+        s_vision_mode_key_release_seen = false;
         if (!s_yaw_home_ramp)
         {
             s_yaw_target_abs = Gimbal.Get_Now_Yaw_World_Angle();
@@ -459,6 +474,9 @@ void Class_Robot::Gimbal_Control()
 
         s_pitch_home_key_previous = false;
         s_pitch_home_key_release_seen = false;
+        // X 键边沿锁存一并复位：DR16 恢复后必须重新看到一次松开，防按住误触。
+        s_vision_mode_key_previous = false;
+        s_vision_mode_key_release_seen = false;
         // 用户链路掉线：控制回到手动世界系（视觉相对域失效）。
         Gimbal.Set_Yaw_World_Frame(1U);
         Gimbal.Set_Pitch_World_Frame(1U);
@@ -600,16 +618,62 @@ void Class_Robot::Gimbal_Control()
     // 陀螺补偿量单独保存，在摇杆斜坡之后再叠加。
     float gyro_comp_omega = 0.0f;
 
-    // 有没有可信的视觉目标：链路在线 且 本帧 valid=1。
-    // 提前算：反向补偿的世界系误差积分要判断视觉是否接管。
-    const bool has_target =
-        (Manifold.Get_Status() == Manifold_Status_ENABLE) &&
-        (Manifold.Get_Vision_Target_Valid() != 0U);
+    // ── X 键短按：自瞄三模式 2(AUTO) → 1(ASSIST) → 0(OFF/MANUAL) → 2 ──
+    // 与 A/B 键同样的按下沿检测 + 先见松开保护：上电时/长按只算一次。
+    // 只有视觉链路在线时按键才有效；掉线期间按键不改变模式状态（状态保留），
+    // 重新上线后恢复掉线前的档位（上电默认 2=AUTO）。
+    const uint8_t vision_mode_key_state = DR16.Get_Keyboard_Key_X();
+    const bool vision_mode_key_now =
+        (vision_mode_key_state == DR16_Key_Status_TRIG_FREE_PRESSED) ||
+        (vision_mode_key_state == DR16_Key_Status_PRESSED);
+    // 链路在线只表示判活：1 秒内收到过有效 cmd1 vision_to_ec。
+    // mode=0 时视觉仍发 valid=0 的心跳帧，所以离线档位的在线判定照样维持。
+    const bool vision_link_online = (Manifold.Get_Status() == Manifold_Status_ENABLE);
+    if (!vision_mode_key_now)
+    {
+        s_vision_mode_key_release_seen = true;
+    }
+    else if (!s_vision_mode_key_previous && s_vision_mode_key_release_seen)
+    {
+        s_vision_mode_key_release_seen = false;
+        if (vision_link_online)
+        {
+            if (Gimbal_Vision_Work_Mode == 2U)
+            {
+                Gimbal_Vision_Work_Mode = 1U;
+            }
+            else if (Gimbal_Vision_Work_Mode == 1U)
+            {
+                Gimbal_Vision_Work_Mode = 0U;
+            }
+            else
+            {
+                Gimbal_Vision_Work_Mode = 2U;
+            }
+        }
+    }
+    s_vision_mode_key_previous = vision_mode_key_now;
+
+    // 视觉接管云台 = 链路在线 且 电控档位为 AUTO(2)。
+    // ASSIST(1)/OFF(0) 下链路仍在线（检测/辅助由视觉按上报的 mode 门控），但不接管云台角；
+    // 链路掉线时无论档位如何都不接管，等效 mode 0。所有云台接管/视觉目标角分支只看
+    // vision_takeover，并且走与视觉离线时完全相同的手动路径。
+    // 不读 Manifold.Get_Vision_Mode()：那是 vision_to_ec.mode（视觉回显/建议值），
+    // 电控档位只以本文件里的 Gimbal_Vision_Work_Mode 为准。
+    // valid 只表示这一帧有没有有效目标；无目标时视觉指令本身是归零/回中的角度，
+    // 所以不再把 valid 当作云台接管的开关。提前算：反向补偿的世界系误差积分也要用。
+    const bool vision_takeover =
+        vision_link_online && (Gimbal_Vision_Work_Mode == 2U);
+    // 取一份视觉帧快照：yaw/pitch 必须来自同一帧，不能逐字段读（中断写会撕裂）。
+    Struct_RM_VisionToEc vision_frame;
+    Manifold.Get_Vision_Snapshot(&vision_frame);
+    const float vision_yaw_deg = vision_frame.yaw_deg;
+    const float vision_pitch_deg = vision_frame.pitch_deg;
 
     // ── v13 目标角坐标系切换 ───────────────────────────────────────
     // 手动/归位：世界系目标（Gimbal 层按底盘偏航/俯仰角与角速度换算到电机域）；
     // 视觉：保持 v12b 的相对底盘软件角语义（视觉给的是相对绝对角）。
-    const bool vision_frame_now = has_target;
+    const bool vision_frame_now = vision_takeover;
     Gimbal.Set_Yaw_World_Frame(vision_frame_now ? 0U : 1U);
     Gimbal.Set_Pitch_World_Frame(vision_frame_now ? 0U : 1U);
 
@@ -640,7 +704,7 @@ void Class_Robot::Gimbal_Control()
     // 不用 CAN 原始角速度：42~90 Hz 极限环会把它冲成假误差，积分一直泄放/打满。
     Posture.TIM_1ms_Calculate_PeriodElapsedCallback(ramped_yaw_omega,
                                                      s_yaw_home_ff_rate,
-                                                     has_target,
+                                                     vision_takeover,
                                                      Gimbal.Motor_Yaw.Get_Speed_Feedback());
     gyro_comp_omega = Posture.Get_Compensation_Omega();
     Gimbal_Gyro_Compensation_Armed = Posture.Get_Armed_State();
@@ -686,7 +750,7 @@ void Class_Robot::Gimbal_Control()
     Math_Constrain(&yaw_vision_omega, -(stick_cap + comp_cap), (stick_cap + comp_cap));
     // 本拍实际使用的 yaw 指令角速度：
     //   手动世界系 = 纯摇杆；视觉相对域 = 摇杆 + 反向补偿。
-    const float yaw_total_omega = has_target ? yaw_vision_omega : yaw_stick_part;
+    const float yaw_total_omega = vision_takeover ? yaw_vision_omega : yaw_stick_part;
     Gimbal_Yaw_Speed_Command = yaw_total_omega;
     // 避免一上电目标角就是 0 而导致电机绕整圈。
     if (!s_yaw_target_abs_init)
@@ -744,12 +808,12 @@ void Class_Robot::Gimbal_Control()
     }
     mode_switch_previous = mode_key_now;
 
-    // 视觉目标出现的那一拍自动切到位控；A 键始终可用，不被强制。
-    if (has_target && (!s_had_target))
+    // 视觉接管出现的那一拍自动切到位控；A 键始终可用，不被强制。
+    if (vision_takeover && (!s_had_target))
     {
         Gimbal_Yaw_Speed_Mode = 0U;
     }
-    s_had_target = has_target;
+    s_had_target = vision_takeover;
 
     // 视觉给的是度，转弧度
     constexpr float kDegToRad = 0.017453292519943295f;
@@ -793,11 +857,11 @@ void Class_Robot::Gimbal_Control()
         const float pitch_target_step = ramped_pitch_omega * kControlDt;
         // (2) 视觉有目标时只换来源，控制律不变（中科大同款）
         // 视觉给的是绝对角度，零点没锁存时它与当前实际角不同域，不能下发。
-        if (pitch_level_ready && has_target)
+        if (pitch_level_ready && vision_takeover)
         {
             s_pitch_home_ramp = false;
             s_pitch_home_seq = false;
-            const float vision_pitch = Manifold.Get_Vision_Pitch_Command() * kDegToRad;
+            const float vision_pitch = vision_pitch_deg * kDegToRad;
             if (!s_was_vision_mode)
             {
                 s_vision_pitch_target = Unwrap_Near_Reference(
@@ -899,7 +963,7 @@ void Class_Robot::Gimbal_Control()
         // (3) 操作窗口在相对底盘域：世界目标本身保持"世界系意图"，不把相对钳位
         // 结果写回（否则底盘俯仰变化时会把原世界仰角丢掉）；相对钳位由 Gimbal
         // 层的 Target_Manager 执行。这里只负责被墙挡住时不再朝墙外送前馈。
-        if (!s_pitch_home_ramp && (!has_target) && pitch_level_ready)
+        if (!s_pitch_home_ramp && (!vision_takeover) && pitch_level_ready)
         {
             const float rel_t = s_pitch_target_abs - pitch_chassis_off;
             if (((rel_t >= GIMBAL_TEST_PITCH_OP_MAX_ANGLE) && (pitch_cmd_omega > 0.0f)) ||
@@ -909,14 +973,14 @@ void Class_Robot::Gimbal_Control()
             }
             s_target_pitch_angle = s_pitch_target_abs;
         }
-        if (has_target)
+        if (vision_takeover)
         {
             s_target_pitch_angle = s_vision_pitch_target;
         }
         // 位置环 K_I 分级：反馈目标/实际角与当前使用的坐标系一致（世界系或视觉相对域）。
         {
-            const float fb_target = has_target ? s_vision_pitch_target : s_pitch_target_abs;
-            const float fb_now = has_target ? Gimbal.Get_Now_Pitch_Angle()
+            const float fb_target = vision_takeover ? s_vision_pitch_target : s_pitch_target_abs;
+            const float fb_now = vision_takeover ? Gimbal.Get_Now_Pitch_Angle()
                                             : Gimbal.Get_Now_Pitch_World_Angle();
             Pitch_Set_K_I_Keep_Output(Gimbal.Motor_Pitch.PID_Angle,
                 Pitch_Angle_Ki(s_pitch_level_boost, fb_target, fb_now));
@@ -956,7 +1020,7 @@ void Class_Robot::Gimbal_Control()
     float yaw_home_ff = 0.0f;
     // 本拍回车头斜坡是否在跑。斜坡期间目标角归斜坡管，锁角不许覆盖它。
     bool yaw_ramp_ran = false;
-    if ((!has_target) && s_yaw_home_ramp)
+    if ((!vision_takeover) && s_yaw_home_ramp)
     {
         yaw_ramp_ran = true;
         // 操作者一动就让位。
@@ -1024,7 +1088,7 @@ void Class_Robot::Gimbal_Control()
         s_yaw_braking = false;
         s_yaw_brake_ticks = 0U;
     }
-    else if (stick_released && (!has_target) && (!s_yaw_home_ramp))
+    else if (stick_released && (!vision_takeover) && (!s_yaw_home_ramp))
     {
         // 松手这一拍：转子还在飞，先刹停。
         s_yaw_braking = true;
@@ -1041,7 +1105,7 @@ void Class_Robot::Gimbal_Control()
     if (s_yaw_braking)
     {
         bool brake_done = false;
-        if (s_yaw_home_ramp || has_target)
+        if (s_yaw_home_ramp || vision_takeover)
         {
             // 回车头斜坡或视觉接管：立刻把位置环交回去，不等刹停。
             brake_done = true;
@@ -1099,7 +1163,7 @@ void Class_Robot::Gimbal_Control()
         return;
     }
 
-    if (has_target)
+    if (vision_takeover)
     {
         // 摇杆优先：操作者一动就取消回车头斜坡（与手动路径同一条规则）。
         if (s_yaw_home_ramp &&
@@ -1112,7 +1176,7 @@ void Class_Robot::Gimbal_Control()
             // 刚切进视觉：回车头的斜坡让位，目标角直接取视觉绝对角（相对域）。
             s_yaw_home_ramp = false;
             s_vision_yaw_target = Unwrap_Near_Reference(
-                Gimbal.Get_Now_Yaw_Angle(), Manifold.Get_Vision_Yaw_Command() * kDegToRad);
+                Gimbal.Get_Now_Yaw_Angle(), vision_yaw_deg * kDegToRad);
             s_target_yaw_angle = s_vision_yaw_target;
             // 视觉目标接管：清掉手动锁角期间攒的位置积分，从视觉目标重新开始。
             Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
@@ -1123,7 +1187,7 @@ void Class_Robot::Gimbal_Control()
             s_yaw_home_ramp = false;
             s_vision_yaw_target =
                 Unwrap_Near_Reference(s_vision_yaw_target,
-                                      Manifold.Get_Vision_Yaw_Command() * kDegToRad) +
+                                      vision_yaw_deg * kDegToRad) +
                 yaw_total_omega * kControlDt;
             s_target_yaw_angle = s_vision_yaw_target;
         }

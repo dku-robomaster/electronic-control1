@@ -280,6 +280,7 @@ public:
     inline Enum_Referee_Data_Status Get_Referee_Trust_Status();
     inline Enum_Referee_Data_Status Get_Robot_Status_Ready();
     inline Enum_Referee_Data_Status Get_Power_Heat_Ready();
+    inline Enum_Referee_Data_Status Get_Shot_Speed_Ready();
 
     inline Enum_Referee_Game_Status_Type Get_Game_Type();
     inline Enum_Referee_Game_Status_Stage Get_Game_Stage();
@@ -348,8 +349,10 @@ private:
     Enum_Referee_Data_Status Referee_Trust_Status = Referee_Data_Status_ENABLE;
     Enum_Referee_Data_Status Robot_Status_Ready = Referee_Data_Status_DISABLE;
     Enum_Referee_Data_Status Power_Heat_Ready = Referee_Data_Status_DISABLE;
+    Enum_Referee_Data_Status Robot_Booster_Ready = Referee_Data_Status_DISABLE;
     uint32_t Robot_Status_Last_Tick = 0U;
     uint32_t Power_Heat_Last_Tick = 0U;
+    uint32_t Robot_Booster_Last_Tick = 0U;
 
     // 接收拼帧缓存：DMA IDLE 回调可能给一帧、半帧或多帧。
     uint8_t Rx_Assembly[256] = {0};
@@ -388,6 +391,18 @@ inline Enum_Referee_Data_Status Class_Referee::Get_Power_Heat_Ready()
 {
     return (Power_Heat_Ready == Referee_Data_Status_ENABLE &&
             static_cast<uint32_t>(HAL_GetTick() - Power_Heat_Last_Tick) <= 300U)
+           ? Referee_Data_Status_ENABLE : Referee_Data_Status_DISABLE;
+}
+/**
+ * @brief 0x0207 实时射击数据是否新鲜（≤300 ms 收到过有效的 0x0207）
+ *
+ * 视觉弹速 v0 只从这里取。裁判系统没接 / 0x0207 没来 / 数据过期都返回 DISABLE，
+ * 调用方填 v0=0，视觉端回退默认弹速。
+ */
+inline Enum_Referee_Data_Status Class_Referee::Get_Shot_Speed_Ready()
+{
+    return (Robot_Booster_Ready == Referee_Data_Status_ENABLE &&
+            static_cast<uint32_t>(HAL_GetTick() - Robot_Booster_Last_Tick) <= 300U)
            ? Referee_Data_Status_ENABLE : Referee_Data_Status_DISABLE;
 }
 inline Enum_Referee_Game_Status_Type Class_Referee::Get_Game_Type() { return static_cast<Enum_Referee_Game_Status_Type>(Game_Status.Type_And_Stage & 0x0FU); }

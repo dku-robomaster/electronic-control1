@@ -206,15 +206,19 @@ protected:
 
 public:
     /**
-     * @brief 视觉链路数据更新：把电控自己知道的状态填给视觉
+     * @brief 视觉链路数据更新：把电控自己知道的状态填给视觉（ec_to_vision VER 7）
      *
-     * 填的东西（对应 ec_to_vision 帧）：
-     *   · 摩擦轮实测角速度 → 视觉端换算弹速 v0 = ω × 半径 × 滑动系数
-     *   · 底盘自转角速度   → 视觉端把目标转速从相机系换算到世界系
-     *   · 相机平动速度     → 视觉端做瞄准自运动补偿（q(t_hit) + v_cam·t_flight）
+     * 填的字段（32 字节载荷，CAN 0x311 分片 6 片）：
+     *   · v0           ← 裁判系统 0x0207 弹丸初速（未接/未就绪填 0，视觉回默认）
+     *   · dial_ready   ← 发射机构使能状态（非 DISABLE 即 1）
+     *   · mode         ← 电控自瞄三模式状态（0=OFF/MANUAL，1=ASSIST，2=AUTO；上电默认 2）
+     *   · shoot_count  ← 发射机构累计发射数（u16 回绕）
+     *   · gun_yaw_deg / gun_pitch_deg ← 云台编码器相对底盘角（度）
+     *   · cam_vx/vy/vz ← 相机光心速度旋到相机系（底盘平动 + 底盘自转 +
+     *                     云台 yaw/pitch 关节角速度在刚体杆臂上的切向速度；
+     *                     杆臂参数在 params.yaml 的 camera_lever 段）
+     * ts_ms 由 Manifold 发帧时填。
      *
-     * 融合时从底盘工程继承：队友版本把这段并进了 Manifold_Control，
-     * 但视觉侧的 UART6 桥接还按原来那套调，所以单独保留。
      * ⚠ main.cpp 的主循环要调它，所以必须放在 public 区。
      */
     void Manifold_Data_Update();
@@ -230,6 +234,10 @@ protected:
 };
 
 /* 外部变量 ------ */
+
+// 自瞄三模式电控权威状态（定义在 ita_gimbal_control.cpp）：0=OFF/MANUAL，1=ASSIST，2=AUTO。
+// Gimbal_Control() 在 1 kHz 中断里写，Manifold_Data_Update() 在主循环里读，故为 volatile。
+extern volatile uint8_t Gimbal_Vision_Work_Mode;
 
 /* 函数声明 ------ */
 

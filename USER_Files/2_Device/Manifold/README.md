@@ -7,7 +7,7 @@
 |---|---|---|
 | `dvc_manifold.h` / `.cpp` | 桥接逻辑：CAN 分片收/发、拼帧、CRC 校验、暴露数据、发帧 | 能改，是手写的 |
 | `dvc_manifold_proto.h` | **协议字段表 + A5 帧编解码原语** | **不能改**，自动生成 |
-| `..\..\..\..\agent_tools\manifold_can.py` | CAN 分片层的 Python 参考实现 + 自检（给视觉端对照/自测用） | 参考实现 |
+| 视觉端 `jetson/src/comm/transport.cpp`（`CanTransport` / `CanReassembler`） | CAN 分片层收发实现（和固件逐条对应） | 可改 |
 
 ---
 
@@ -26,8 +26,8 @@
 | 命令字 | 帧名 | 方向 | 频率 | 固定区 | 整帧（A5） | CAN 分片数 |
 |---|---|---|---|---|---|---|
 | 1 | `vision_to_ec` | Jetson → C 板 | 50 Hz | 35 B | 42 B | 6 片 |
-| 2 | `ec_to_vision` | C 板 → Jetson | 50 Hz | 40 B | 47 B | 7 片 |
-| 3 | `assist_to_ec` | Jetson → C 板 | 25 Hz | 53 B | 60 B | 9 片 |
+| 2 | `ec_to_vision` | C 板 → Jetson | 50 Hz | 32 B | 39 B | 6 片 |
+| 3 | `assist_to_ec` | Jetson → C 板 | 25 Hz | 54 B | 61 B | 9 片 |
 
 ### 1. A5 帧格式（不变）
 
@@ -44,7 +44,7 @@ CRC16 = CCITT-FALSE（poly 0x1021 / init 0xFFFF / 不反射 / xorout 0x0000）�
 
 ### 2. CAN1 分片格式（2026-12-24 新增）
 
-CAN 经典数据帧一帧只有 8 字节，装不下 42~60 字节的 A5 帧，所以按 7 字节分片：
+CAN 经典数据帧一帧只有 8 字节，装不下 42~61 字节的 A5 帧，所以按 7 字节分片：
 
 | CAN 标准 ID | 方向 | 内容 |
 |---|---|---|
@@ -68,8 +68,8 @@ Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
 | ... | ... | ... |
 | 第 6 片 | 0x05 | payload[30..34] + CRC 2 字节 = 7 字节 |
 
-- cmd2（47 B = 6×7 + 5）：第 7 片 Data[0]=0x06，Data[1..5] 有效，Data[6..7] 补 0。
-- cmd3（60 B = 8×7 + 4）：第 9 片 Data[0]=0x08，Data[1..4] 有效，Data[5..7] 补 0。
+- cmd2（39 B = 5×7 + 4）：第 6 片 Data[0]=0x05，Data[1..4] 有效，Data[5..7] 补 0。
+- cmd3（61 B = 8×7 + 5）：第 9 片 Data[0]=0x08，Data[1..5] 有效，Data[6..7] 补 0。
 - 两个方向的 ID 不同，同一方向上 cmd1 与 cmd3 共用 0x310：**发送端必须一帧发完再发下一帧**，
   接收端按 `idx==0` 识别新帧起点。
 
@@ -88,7 +88,7 @@ Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
 
 **发送端行为**（C 板 → Jetson，`0x311`）：
 
-- 每 `Tx_Interval_Ms`（默认 20 ms = 50 Hz）编一帧 cmd2（47 B），分 7 片发。
+- 每 `Tx_Interval_Ms`（默认 20 ms = 50 Hz）编一帧 cmd2（39 B，VER 7），分 6 片发。
 - 每次主循环迭代推一片，**只在 CAN1 三个发送邮箱全空时才入队** —— 邮箱要留给
   `0x1FF`（发射机构）和 `0x2FE`（云台 Pitch）两个电机命令帧，视觉分片不能占着邮箱把它们挡掉。
 - 到下一个发送时刻还没发完（总线太挤）→ 丢掉剩余分片、`Tx_Skipped_Count++`，这一拍发新的帧
@@ -100,9 +100,9 @@ Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
 - CAN 按 ID 数值仲裁，数值越小优先级越高。CAN1 上已有 `0x1FF`（发射机构命令）、
   `0x2FE`（云台命令）和 `0x205~0x20A` 反馈；视觉分片取 **0x310/0x311 > 0x2FE**，
   仲裁优先级最低，总线上忙时视觉流量让路给电机 —— 反过来会挤掉云台命令帧（历史问题 Fix40）。
-- 视觉分片流量：Jetson→C 板 6×50 + 9×25 = 525 帧/s；C 板→Jetson 7×50 = 350 帧/s；
-  合计约 875 帧/s（8 字节帧按 ~110~120 us/帧估算）≈ 增加 **8%~10%** 的 CAN1 负载。
-  CAN1 上电机本身的负载按历史记录约 60%（估算值，未实测），合起来约 70%。
+- 视觉分片流量：Jetson→C 板 6×50 + 9×25 = 525 帧/s；C 板→Jetson 6×50 = 300 帧/s；
+  合计约 825 帧/s（8 字节帧按 ~110~120 us/帧估算）≈ 增加约 **8%** 的 CAN1 负载。
+  CAN1 上电机本身的负载按历史记录约 60%（估算值，未实测），合起来约 68%。
   上板后若实测 `Tx_Skipped_Count` 一直涨，先降 cmd3 频率或 cmd1 频率（或缩短帧），
   不要动分片 ID 优先级。
 
@@ -137,10 +137,9 @@ Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
 
 ### 3. Jetson 端
 
-视觉框架的 `rm_config.yaml` 里原来 `transport.ec.device: /dev/ttyUSB0` + `baud` 那套 UART 配置
-要换成 CAN 适配器（如 `can0` / 串口转 CAN 设备，1 Mbps），**帧格式改成分片**：
-
-- 直接用 `agent_tools\manifold_can.py` 里的 `fragment()` / `Reassembler` 逻辑（和固件逐条对应）；
+视觉框架的 `rm_config.yaml` 里已是 `transport.ec.mode: can`、`device: can0`（SocketCAN 接口名），
+接口先 `ip link set can0 up type can bitrate 1000000`。视觉端 `jetson/src/comm/transport.cpp` 的
+`CanTransport` / `CanReassembler` 按本目录规则做 7 字节分片（0x310 发、0x311 收）；旧 `serial` 后端保留兼容。
 - `output_mode` 仍然是**位置环 / 速度环**的唯一开关：
 
 | `output_mode` | Jetson 发的角 | C 板该用 |
@@ -176,10 +175,10 @@ cd E:\robomaster\视觉框架
 #        desc: 这个字段是什么意思
 # ② 把这一帧的 ver 加 1（1 → 2）
 # ③ 重新生成 C 板的头文件
-python tools\gen_c_header.py
+python pc\protocol\gen_c_header.py
 
 # ④ 校验两边同步了（CI 可以挂这个）
-python tools\gen_c_header.py --check
+python pc\protocol\gen_c_header.py --check
 
 # ⑤ 重新编译 C 板工程
 # ⑥ 通知 Jetson 那边同步 protocol.yaml
@@ -221,14 +220,24 @@ manifold.Get_Vision_Yaw_Command();      // 内部就是 Vision_Data.yaw_deg
 
 ### 读视觉来的数据（cmd 1）
 
+`Get_Status()` 只按 cmd1（`vision_to_ec`）判活：1 秒内收到过有效 cmd1 = ENABLE。
+链路在线只是判活；电控云台是否由视觉指令接管还要看电控自己的自瞄档位
+`Gimbal_Vision_Work_Mode`：`vision_takeover = 链路在线 && mode == 2(AUTO)`。
+只有 AUTO 档在线时才用 `yaw_deg/pitch_deg` 做目标角（不要求 `valid=1`；无目标时
+视觉指令本身就是归零/回中的角度）；`valid` 只表示这一帧有没有有效目标。
+ASSIST(1)/OFF(0) 下链路仍在线，但云台走手动；视觉链路离线时无论档位如何都不接管。
+
 ```cpp
-if (Manifold.Get_Status() == Manifold_Status_ENABLE && Manifold.Get_Vision_Target_Valid())
+if (Manifold.Get_Status() == Manifold_Status_ENABLE)
 {
-    float yaw   = Manifold.Get_Vision_Yaw_Command();      // 度，右为正
-    float pitch = Manifold.Get_Vision_Pitch_Command();    // 度，上为正
-    float dist  = Manifold.Get_Vision_Target_Distance();  // 米
-    float omega = Manifold.Get_Vision_Target_Omega();      // 度/秒，反陀螺用
-    uint8_t id  = Manifold.Get_Vision_Target_ID();        // 1~7，255=无
+    Struct_RM_VisionToEc v;
+    Manifold.Get_Vision_Snapshot(&v);   // 一组数来自同一帧，不撕裂
+    float yaw   = v.yaw_deg;            // 度，右为正
+    float pitch = v.pitch_deg;          // 度，上为正
+    float dist  = v.distance;           // 米
+    float omega = v.omega_deg_s;        // 度/秒，反陀螺用
+    uint8_t id  = v.target_id;          // 1~7，255=无
+    uint8_t valid = v.valid;            // 1 = 这一帧有有效目标
 }
 ```
 
@@ -249,26 +258,67 @@ if (Manifold.Get_Assist_Valid())
     float dy = Manifold.Get_Assist_Drop_Px_Y();      // 十字（当前炮口落点）
     uint16_t w = Manifold.Get_Assist_Image_Width();  // 坐标对应哪张画面
     uint8_t px_frame = Manifold.Get_Assist_Px_Frame(); // 0=视觉相机 1=图传相机
+    uint8_t will_hit = Manifold.Get_Assist_Will_Hit();  // VER 3：1 = 按当前云台角开火会命中
 }
 ```
 
+`assist_to_ec` 已升到 VER 3（固定区 54 B、整帧 61 B）：末尾追加 `will_hit`（u8，偏移 +53）。
+1 = Jetson 判定“按当前实际云台姿态（它用我们回传的 `gun_yaw_deg/gun_pitch_deg`），此刻开火会命中”；0 = 不会 / 无目标 / 数据过期。判据是当前炮口方向的弹道落点在目标深度平面与预测命中位置的偏差是否在装甲板半宽/半高内（详见视觉框架 `assist.cpp::will_hit_now`）。
+读取时配合 `Get_Assist_Last_Tick()` 判新鲜度。**它只是提示，不是开火许可**，不替代扳机、热量、卡弹等电控裁决。
+
 这一路**目前只解析、不转发**。转发到官方图传 0x0310 是下一步的事。
 
-### 填电控发给视觉的数据（cmd 2）
+### 填电控发给视觉的数据（cmd 2，VER 7）
 
 ```cpp
-Manifold.Set_Friction_Omega(Booster.Motor_Friction_Left.Get_Now_Filter_Omega()); // 实测角速度
-Manifold.Set_Chassis_Yaw_Rate(Chassis.Get_Now_AHRS_Omega() * 180.0f / PI);       // 底盘自转
-Manifold.Set_Chassis_Velocity_X/Y/Z(...);                                        // 相机平动速度
+Manifold.Set_Bullet_Speed(v0);                   // 裁判系统 0x0207 弹丸初速；未接/未就绪填 0
+Manifold.Set_Dial_Ready(1);                      // 发射机构使能状态（非 DISABLE = 1）
+Manifold.Set_Mode(Gimbal_Vision_Work_Mode);      // 自瞄三模式：0=OFF/MANUAL，1=ASSIST，2=AUTO（上电默认 2）
+Manifold.Set_Shoot_Count(count & 0xFFFFu);       // 累计发数（协议 u16，回绕）
+Manifold.Set_Gun_Yaw(Gimbal.Get_Now_Yaw_Angle() * 180.0f / PI);      // 度，编码器相对底盘
+Manifold.Set_Gun_Pitch(Gimbal.Get_Now_Pitch_Angle() * 180.0f / PI);  // 度，同上
+Manifold.Set_Cam_Velocity_X(vx);                 // 相机系，向右为正，米/秒
+Manifold.Set_Cam_Velocity_Y(vy);                 // 相机系，竖直向下为正
+Manifold.Set_Cam_Velocity_Z(vz);                 // 相机系，向前为正
 ```
 
 上面这些 `robot.Manifold_Data_Update()` 里都接好了（ita_vision_control.cpp），不用重复写。
+`v0` 只取 `Referee.Get_Shot_Speed()`（由 `Referee.Get_Shot_Speed_Ready()` 确认 300 ms 内收到过
+有效 0x0207）；裁判系统没接或数据过期时填 0，视觉端回退默认弹速 22 m/s。
 
-**弹速 v0 由视觉端算**：电控只发摩擦轮的**实测**角速度，视觉那边用
-`v0 = ω × 摩擦轮半径 × 滑动系数` 换算（两个常数在 `rm_config.yaml` 的 `ballistics` 段）。
-所以换弹道、换弹药只改视觉那一份配置，不用两个工程各维护一套常数。
+`Set_Chassis_Velocity_X/Y/Z` 是旧名转调别名（VER 7 起字段改名 `cam_vx/vy/vz`）；
+`Set_Friction_Omega` / `Set_Chassis_Yaw_Rate` 对应的字段已在 VER 6 / VER 5 删除，
+现在只存值、不发送。
 
-⚠ 必须用**实测**值 `Get_Now_Filter_Omega()`，不是设定值 `Get_Friction_Omega()`。
+### 自瞄三模式（X 键）与 `ec_to_vision.mode`
+
+电控侧的档位状态是 `ita_gimbal_control.cpp` 顶部的 `Gimbal_Vision_Work_Mode`
+（`volatile uint8_t`，上电默认 **2**），`Manifold_Data_Update()` 通过
+`Manifold.Set_Mode(Gimbal_Vision_Work_Mode)` 把它放进 `ec_to_vision.mode` 上报给视觉。
+`vision_to_ec.mode`（`Manifold.Get_Vision_Mode()`）是视觉帧里的回显/建议字段，
+电控不拿它做云台决策。
+
+| `ec_to_vision.mode` | 名称 | 视觉检测 + 瞄准辅助 | 视觉云台接管（`vision_to_ec` 目标角） | 云台 |
+|---|---|---|---|---|
+| 2 | AUTO（上电默认） | 有 | 有（仅链路在线时） | 视觉离线时手动 |
+| 1 | ASSIST | 有 | 无（忽略视觉目标角） | 始终手动 |
+| 0 | OFF / MANUAL | 无 | 无 | 始终手动 |
+
+- 切换键：手柄 **X**（`DR16.Get_Keyboard_Key_X()`，键盘位 bit12；采集端 `dr16_bridge.py`
+  把手柄 X 映射到这里）。**短按**循环 `2 → 1 → 0 → 2`（默认 → 仅检测辅助 → 什么都没有 → 默认）。
+  与其他按键一样是按下沿检测 + 先见松开保护：上电时按住或长按都不会连跳，必须松开再按才切下一档。
+- **仅当视觉链路在线时 X 有效**：`Manifold.Get_Status() == Manifold_Status_ENABLE`
+  （1 秒内收到过有效 cmd1 `vision_to_ec`）。掉线（超过 1 秒没收到 cmd1）时：
+  - 云台等效为 mode 0：不接管、云台手动（与视觉离线时的现有手动路径完全一致）；
+  - X 按键不改变模式状态；`Gimbal_Vision_Work_Mode` 原值保留，视觉重新上线后恢复原档位（上电默认 2）。
+- 视觉端按收到的 `ec_to_vision.mode` 门控：mode 0 时不检测、不发 assist，
+  但仍保持 `vision_to_ec` 心跳（`valid=0`）以维持电控的在线判定；mode 1 只做检测 + 辅助；
+  mode 2 才同时把视觉目标角交给云台使用。
+- 电控云台判定：`vision_link_online = (Get_Status() == ENABLE)` 只管判活；
+  `vision_takeover = vision_link_online && (Gimbal_Vision_Work_Mode == 2U)` 才接管云台角
+  （坐标系切到相对域、视觉目标角分支、位置环反馈域等）。从 AUTO 切到 ASSIST/OFF 或链路
+  掉线时，世界系目标角从当前实际角重新起步并清位置环积分（`s_prev_frame_vision` 过渡），
+  回到手动路径不跳变。
 
 ### 看链路质量
 
@@ -289,7 +339,7 @@ Manifold.Get_Tx_Skipped_Count();        // 上一帧分片没发完、整帧被�
   是否 DLC 总是 8、ID 是否 0x310）；
 - `Get_Crc_Error_Count()` 非 0 → 拼齐了但内容不对（极少见，CAN 自身有 CRC；多半是拼帧错位或发送端把两帧交叉分片了）；
 - `Get_Length_Mismatch_Count()` 非 0 → 两边 protocol.yaml 没同步；
-- `Get_Tx_Skipped_Count()` 一直涨 → CAN1 太挤，20 ms 内连 7 片都推不完（降视觉发送频率或查总线负载）。
+- `Get_Tx_Skipped_Count()` 一直涨 → CAN1 太挤，20 ms 内连 6 片都推不完（降视觉发送频率或查总线负载）。
 
 ### 要一组自洽的数据，用快照
 
@@ -308,36 +358,46 @@ Manifold.Get_Vision_Snapshot(&v);   // 35 字节，短临界区里整体拷贝
 
 ## 五、协议缺口（新版协议里没有、但旧协议有的东西）
 
-中科大原协议有、新协议没有的字段，现在**没地方放**。列在这里，别到时候
-在代码里翻半天找不到：
+| 缺的东西 | 旧协议 | 现在的情况 |
+|---|---|---|
+| **我方阵营（敌方颜色）** | `Enemy_Color` | 视觉端从 `rm_config.yaml` 的 `aimer.ours` 读，比赛中切换阵营要改配置重启；`Set_Enemy_Color()` 保留但值不发送 |
+| **自瞄优先级（装甲/机关）** | `Aiming_Priority` | 能量机关那条线没法从 C 板切；`Set_Aiming_Priority()` 保留但值不发送 |
+| 云台角速度前馈 | `Omega_FeedForward` | `omega_deg_s` 是**目标**角速度，不是云台自己的角速度；前馈由 C 板自己算（编码器差分） |
+| 算法置信度 | `Confidence_Level` | 视觉侧没发，可以不加 |
+| 相机平动速度 | — | 已在协议里：`cam_vx/vy/vz`（VER 7，原 `chassis_vx/vy/vz` 改名，含义不变） |
+| 底盘角速度 / 摩擦轮角速度 | — | VER 5 删 `chassis_yaw_rate_deg_s`、VER 6 删 `friction_omega_rad_s`：视觉不用，电控也不再发 |
+| 弹速 | `v0` | 电控用 `Set_Bullet_Speed()` 填裁判系统 0x0207 弹丸初速；未接/未就绪填 0，视觉回默认 22 m/s |
 
-| 缺的东西 | 旧协议 | 现在的影响 | 建议 |
+### 五.1 `cam_vx/vy/vz` 等字段怎么填
+
+| 字段 | 单位 | 从哪来 | 坐标系 / 说明 |
 |---|---|---|---|
-| ~~相机平动速度~~ | ~~`Velocity_X` / `Velocity_Y`~~ | ✅ **已补**：`ec_to_vision` 的 `chassis_vx/vy/vz`（VER 3），视觉端做瞄准自运动补偿 | 用 `Set_Chassis_Velocity_X/Y/Z()` 填 |
-| ~~底盘自转角速度~~ | 旧协议里**没有** | ✅ **已补**：`ec_to_vision` 的 `chassis_yaw_rate_deg_s`（VER 3） | 用 `Set_Chassis_Yaw_Rate()` 填 |
-| ~~弹速~~ | ~~`v0`（电控直接给）~~ | ✅ **改了**：现在电控发摩擦轮**实测角速度** `friction_omega_rad_s`，v0 由视觉端换算 | 用 `Set_Friction_Omega()` 填 |
-| **我方阵营（敌方颜色）** | `Enemy_Color` | 视觉端从 `rm_config.yaml` 的 `aimer.ours` 读死，比赛中途切换阵营要改配置重启 | 在 `ec_to_vision` 加 `enemy_color`，或者接受"配置里定死" |
-| **自瞄优先级（装甲/机关）** | `Aiming_Priority` | 能量机关那条线没法从 C 板切 | 可以借用 `ec_to_vision.mode`（0/1/2），但语义不完全一致 |
-| **云台角速度前馈** | `Omega_FeedForward` | 新协议的 `omega_deg_s` 是**目标**角速度，不是云台自己的角速度 | 前馈可以由 C 板自己算（云台编码器差分），不需要传 |
-| **算法置信度** | `Confidence_Level` | 视觉侧没发 | 不重要，可以不加 |
+| `v0` | 米/秒 | 裁判系统 0x0207 `Referee.Get_Shot_Speed()` | 0 或 ≤1.0 = 无有效弹速 |
+| `dial_ready` | — | `Booster.Get_Booster_Control_Type() != DISABLE` | 1 = 发射机构使能 |
+| `mode` | — | `Gimbal_Vision_Work_Mode`（`ita_gimbal_control.cpp`），`Manifold.Set_Mode()` 上报 | 自瞄三模式：0=OFF/MANUAL，1=ASSIST，2=AUTO；上电默认 2；X 键短按 2→1→0→2，仅视觉链路在线时有效；掉线期间状态保留、云台等效 0（手动） |
+| `shoot_count` | — | `Booster.Get_Feeder_Total_Shots()` 低 16 位 | 65535 回绕 |
+| `gun_yaw_deg` / `gun_pitch_deg` | 度 | `Gimbal.Get_Now_Yaw_Angle()` / `Get_Now_Pitch_Angle()` | 编码器相对底盘角，弧度×180/π |
+| `cam_vx` | 米/秒 | 底盘平动/自转 + 云台 yaw/pitch 关节角速度在刚体杆臂上产生的切向速度，旋到相机系 | **相机系**，x = 向右 |
+| `cam_vy` | 米/秒 | 同上（pitch 转动、杆臂和车体速度都会有分量） | **相机系**，y = 竖直**向下**（OpenCV 约定，不是左右） |
+| `cam_vz` | 米/秒 | 同上 | **相机系**，z = 向前 |
 
-### 五.1 那三个相机速度字段该怎么填
+`cam_vx/vy/vz` 是**相机光心**的绝对平动速度在相机系的投影，不是“只有底盘速度”。
+`ita_vision_control.cpp` 的 `Manifold_Data_Update()` 按刚体运动学算（车体系 +X 右 / +Y 前 / +Z 上）：
 
-| 字段 | 单位 | 从哪来 | 坐标系 |
-|---|---|---|---|
-| `chassis_vx` | 米/秒 | 底盘轮速 | **相机系**，x = 向右 |
-| `chassis_vy` | 米/秒 | 底盘轮速 | **相机系**，y = 竖直**向下**（OpenCV 约定，不是左右） |
-| `chassis_vz` | 米/秒 | 底盘轮速 | **相机系**，z = 向前 |
-| `chassis_yaw_rate_deg_s` | 度/秒 | 底盘陀螺仪（BMI088）直接给 | 绕竖直轴，正方向与云台 yaw 一致 |
-| `friction_omega_rad_s` | 弧度/秒 | 摩擦轮**实测**角速度（C620 编码器） | 绕摩擦轮轴 |
+```
+r0      = (yaw_axis_x, yaw_axis_y, 0)                 底盘中心 → yaw 轴参考点
+p_local = (0, 0, pitch_axis_z) + Rx(pitch)·(camera_x, camera_y, camera_z)
+v_cam(车体系) = v_car + (0,0,−ψ̇_c)×r0
+                + Rz(−ψ_rel)·[ (θ̇, 0, −(ψ̇_c+ψ̇_rel)) × p_local ]
+再乘相机姿态旋转（与视觉 assist.cpp 的 world_to_cam 同一套）得到 cam_vx/vy/vz
+```
 
-相机系的平动速度**必须已经旋到相机系**：电控那边按云台 yaw 旋转过，
-视觉直接拿去算补偿，**不要再转一次**。
-
-`ita_vision_control.cpp` 的 `Manifold_Data_Update()` 里已经接好了，
-其中横移方向的符号（`lat` 左正还是右正）取决于底盘轮子的安装方向，
-**上台架对一下**：机器人往左平移时 `lat` 应该是正的。
-符号搞反了补偿会变成加倍打偏，比不补偿还糟。
+`ψ̇_c` 是底盘自转（`Chassis.Get_Now_AHRS_Omega()`，右/顺时针为正），`ψ̇_rel` 和 `θ̇` 是云台相对底盘的 yaw / 抬头为正的 pitch 角速度（`Gimbal.Get_Now_Yaw_Omega()` / `Get_Now_Pitch_Omega()`）。
+杆臂参数在 `USER_Files/params.yaml` 的 `camera_lever:` 段（单位米，默认全 0 = 相机与旋转中心重合，此时 pitch=0 下退化为旧公式）：
+`yaw_axis_x/y`（底盘中心 → yaw 轴水平偏移）、`pitch_axis_z`（yaw 轴参考点 → pitch 轴高度）、`camera_x/y/z`（pitch 轴中心 → 相机光心，pitch 水平零位、yaw 局部系 x右 y前 z上）。
+**上台架前先用卷尺量这 6 个值填进 params.yaml 再重新编译**；默认 0 只能保证“相机在旋转中心”的理想情况。
+模型忽略了底盘俯仰/侧倾角速度（只取世界竖直轴自转）和底盘竖直速度。
+相机系的平动速度**必须已经旋到相机系**：电控已经旋过，视觉直接拿去算补偿，**不要再转一次**。
 
 ### 五.2 为什么"相机速度"是视觉需要的东西
 
@@ -355,13 +415,9 @@ Manifold.Get_Vision_Snapshot(&v);   // 35 字节，短临界区里整体拷贝
 **为什么只能电控给**：视觉只有相机，没有轮速、没有里程计。相机装在云台上，
 云台编码器测的是**相对底盘**的角，底盘自己转了它读 0。
 
-**和视觉端配置的关系**：Jetson 那边 `rm_config.yaml` 的 `chassis:` 段现在
-只是"用不用它"的开关 + 兜底值（默认 0 = 当作"相机不动"）。真值走这条协议。
-自运动补偿本身还有一个总开关 `chassis.self_motion_compensation`，
-**默认关** —— 等台架上验过符号和量级再开。
-
-> 这些缺口**不影响第一步跑通链路**。等视觉那侧的反陀螺真的要上时再补。
-> 补的时候就是"改 yaml → 生成 → 编译"三步，不用动 C 板代码。
+**和视觉端配置的关系**：Jetson 那边 `rm_config.yaml` 的 `camera_motion:` 段是
+"用不用它"的开关 + 兜底值（默认 0 = 当作"相机不动"）。真值走这条协议。
+自运动补偿总开关 `camera_motion.self_motion_compensation` **默认关** —— 等台架验过符号和量级再开。
 
 ---
 
@@ -400,27 +456,27 @@ Manifold.Get_Vision_Snapshot(&v);   // 35 字节，短临界区里整体拷贝
 
 ## 七、验证方法
 
-**A5 协议层跨端一致性**（原 UART 时代的对撞自检，仍然适用；需要装了视觉框架的机器）：
+**A5 协议层 + CAN 分片跨端一致性**（推荐，需要装了视觉框架的机器）：
 
-- **PC 侧**：`视觉框架/tools/proto.py`（直接读 protocol.yaml）
-- **C 板侧**：本目录生成的 `dvc_manifold_proto.h` + 手写的 `dvc_manifold.cpp`
+- **PC 侧**：`视觉框架/pc/protocol/proto.py` + `pc/protocol/bridge_selftest/run.py`（直接读 protocol.yaml）
+- **C 板侧**：本目录生成的 `dvc_manifold_proto.h` + 手写的 `dvc_manifold.cpp`（真实代码在宿主端编译运行）
 
 ```powershell
 cd E:\robomaster\视觉框架
-python tools\bridge_selftest\run.py
+python pc\protocol\bridge_selftest\run.py --cboard E:\robomaster\C\Infantry_v2
 ```
 
-**CAN 分片层**（本机可跑，验证分片/补零/丢片/CRC 恢复）：
+它生成 CAN 分片测试流喂给 `Class_Manifold::CAN_RxCpltCallback()`，检查：CRC16 标准值 0x29B1；
+三帧长度/片数（cmd1 42→6、cmd2 39→6、cmd3 61→9）；最后一帧补 0；丢中间片/乱序/假帧头/非法 LEN/
+DLC≠8/非 0x310 ID；坏 CRC；短载荷长度不符；cmd1 判活（cmd3 不保活）；发送节流 50 Hz；
+0x311 分片序号连续；邮箱忙时跳过与恢复；并把电控发出的 VER 7 整帧与 PC 侧按 protocol.yaml
+编出来的字节逐字节比对；`assist_to_ec` VER 3 的 `will_hit` 也通过 `Get_Assist_Will_Hit()` 核对。
+2026-12-29 本机实测 53 项全部一致。
 
-```powershell
-$env:PATH = "C:\Users\ReJoiCe\AppData\Local\Python\bin;" + $env:PATH
-cd D:\DKU\Robomaster\RM_Electronic_Debugging\agent_tools
-python manifold_can.py --selftest
-```
+视觉端接收/分片单元测试（Jetson 上或 WSL 里用 g++ 编译 `rm_transport_test`），
+覆盖 48 项：CRC、schema、组帧拆帧、重同步、CAN 分片/重组/丢片恢复等。
 
-它会检查：CRC16 标准值 0x29B1、三帧长度/片数（42→6、47→7、60→9）、最后一帧补零、
-cmd1/cmd3 交替、丢中间片、完整帧后的多余分片、假帧头、CRC 错、短帧 DLC≠8 —— 全部按固件
-`Class_Manifold::CAN_RxCpltCallback` 的同一套状态机跑一遍。
-
-> 以上都只是主机侧/编译期验证。**CAN1 实机链路还没上板跑过**（等机械装好后用
-> `Get_Rx_Frame_Count()` / `Get_Can_Frag_Error_Count()` / `Get_Tx_Skipped_Count()` 实测）。
+> 以上是主机侧/编译期验证。电控 STM32 工程已用 arm-none-eabi-gcc 编译链接通过（build/Debug），
+> **CAN1 实机链路还没上板跑过**（等机械装好后用 `Get_Rx_Frame_Count()` /
+> `Get_Can_Frag_Error_Count()` / `Get_Tx_Frame_Count()` / `Get_Tx_Skipped_Count()` 实测，
+> 并在 Jetson 上用 `candump can0` 看 0x310/0x311）。

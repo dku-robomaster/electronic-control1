@@ -566,8 +566,10 @@ void Class_Referee::Init(UART_HandleTypeDef *huart, uint8_t __Frame_Header)
     Referee_Status = Referee_Status_DISABLE;
     Robot_Status_Ready = Referee_Data_Status_DISABLE;
     Power_Heat_Ready = Referee_Data_Status_DISABLE;
+    Robot_Booster_Ready = Referee_Data_Status_DISABLE;
     Robot_Status_Last_Tick = 0U;
     Power_Heat_Last_Tick = 0U;
+    Robot_Booster_Last_Tick = 0U;
 }
 
 void Class_Referee::UART_RxCpltCallback(uint8_t *Rx_Data, uint16_t Length)
@@ -702,7 +704,12 @@ void Class_Referee::Dispatch(uint16_t Command_ID, const uint8_t *Data, uint16_t 
         if (Data_Length == sizeof(Robot_Damage)) memcpy(&Robot_Damage, Data, sizeof(Robot_Damage));
         break;
     case Referee_Command_ID_ROBOT_BOOSTER:
-        if (Data_Length == sizeof(Robot_Booster)) memcpy(&Robot_Booster, Data, sizeof(Robot_Booster));
+        if (Data_Length == sizeof(Robot_Booster))
+        {
+            memcpy(&Robot_Booster, Data, sizeof(Robot_Booster));
+            Robot_Booster_Ready = Referee_Data_Status_ENABLE;
+            Robot_Booster_Last_Tick = HAL_GetTick();
+        }
         break;
     case Referee_Command_ID_ROBOT_REMAINING_AMMO:
         if (Data_Length == sizeof(Robot_Remaining_Ammo)) memcpy(&Robot_Remaining_Ammo, Data, sizeof(Robot_Remaining_Ammo));
@@ -737,6 +744,7 @@ void Class_Referee::TIM_1000ms_Alive_PeriodElapsedCallback()
         Referee_Status = Referee_Status_DISABLE;
         Robot_Status_Ready = Referee_Data_Status_DISABLE;
         Power_Heat_Ready = Referee_Data_Status_DISABLE;
+        Robot_Booster_Ready = Referee_Data_Status_DISABLE;
         return;
     }
     if (Valid_Frame_Count == Pre_Valid_Frame_Count)

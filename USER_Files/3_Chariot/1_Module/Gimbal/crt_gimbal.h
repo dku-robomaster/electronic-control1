@@ -75,6 +75,12 @@ public:
 
     inline float Get_Now_Pitch_Angle();
 
+    // 云台关节相对底盘的角速度, rad/s（相机刚体运动学用）。
+    // yaw 顺时针/向右为正，与 Get_Now_Yaw_Angle() 同向；
+    // pitch 抬头为正，与 Get_Now_Pitch_Angle() 同向。
+    inline float Get_Now_Yaw_Omega();
+    inline float Get_Now_Pitch_Omega();
+
     // 世界系实际角度：yaw = 电机角 + 底盘偏航角；pitch = 软件俯仰角 + 底盘俯仰角。
     inline float Get_Now_Yaw_World_Angle();
     inline float Get_Now_Pitch_World_Angle();
@@ -237,6 +243,25 @@ inline float Class_Gimbal::Get_Yaw_Position_Error()
 inline float Class_Gimbal::Get_Now_Pitch_Angle()
 {
     return (Now_Pitch_Angle);
+}
+
+/**
+ * @brief 云台相对底盘的 yaw 角速度, rad/s（向右/顺时针为正）
+ */
+inline float Class_Gimbal::Get_Now_Yaw_Omega()
+{
+    return (Motor_Yaw.Get_Speed_Feedback());
+}
+
+/**
+ * @brief 云台俯仰角速度, rad/s（抬头为正）
+ *
+ * Now_Pitch_Angle = -Motor_Pitch.Get_Now_Angle_Filtered() - offset，
+ * 编码器速度反馈与电机角同号，所以取负才是抬头为正。
+ */
+inline float Class_Gimbal::Get_Now_Pitch_Omega()
+{
+    return (-Motor_Pitch.Get_Speed_Feedback());
 }
 
 /**

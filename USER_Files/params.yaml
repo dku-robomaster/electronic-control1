@@ -1198,3 +1198,32 @@ interaction:
   restrict_disable_buffer_energy: 55
   # 自瞄时底盘跟随的前馈系数
   autoaiming_chassis_omega_feedforward: 0.016
+
+# ═══════════════════════════════════════════════════════════════════════════
+# 相机安装杆臂（刚体运动学，单位 m）
+# ec_to_vision 的 cam_vx/vy/vz 是相机光心相对惯性系的速度旋到相机系。
+# 相机通过刚体杆装在云台旋转中心上，除车体平动外，还要算云台 yaw/pitch 转动
+# 和底盘自转在杆臂上产生的切向速度（ita_vision_control.cpp 的 Manifold_Data_Update）。
+#
+# 坐标约定：车体系 +X = 车右、+Y = 车头、+Z = 向上，原点 = 轮速解算对应的底盘中心。
+#   yaw_axis_x / yaw_axis_y：云台 yaw 轴（竖直）相对底盘中心在车体系下的水平偏移；
+#   pitch_axis_z：pitch 轴中心相对 yaw 轴参考点的高度（沿 +Z）；
+#   camera_x / camera_y / camera_z：相机光心相对 pitch 轴中心的位置，在
+#     “pitch 水平零位、yaw 转正后的云台系”下（x 右 / y 前 / z 上）。
+# 量法：卷尺量 yaw 轴中心相对底盘中心的 x/y 偏移、pitch 轴中心比 yaw 参考点高多少、
+# 相机光心比 pitch 轴中心偏右/偏前/高多少。默认全 0 = 相机与旋转中心重合，只剩
+# 平动和 yaw 转动项（pitch = 0 时与旧公式等价）。
+# ⚠ 改了这些值要重新编译（params.yaml → params_generated.h）。
+camera_lever:
+  # 底盘中心 → yaw 轴的水平偏移，车体系 x（向右为正），m
+  yaw_axis_x: 0.0
+  # 底盘中心 → yaw 轴的水平偏移，车体系 y（向前为正），m
+  yaw_axis_y: 0.0
+  # yaw 轴参考点 → pitch 轴中心的高度（向上为正），m
+  pitch_axis_z: 0.0
+  # pitch 轴中心 → 相机光心的 x 偏移（yaw 局部系，向右为正），m
+  camera_x: 0.0
+  # pitch 轴中心 → 相机光心的 y 偏移（pitch 水平零位的前向），m
+  camera_y: 0.0
+  # pitch 轴中心 → 相机光心的 z 偏移（pitch 水平零位的向上），m
+  camera_z: 0.0

@@ -357,6 +357,14 @@ namespace Params
     constexpr int interaction_restrict_enable_buffer_energy = 20;  // 缓冲能量低于它才允许重新开超容, J
     constexpr int interaction_restrict_disable_buffer_energy = 55;  // 缓冲能量高于它就断开超容, J
     constexpr float interaction_autoaiming_chassis_omega_feedforward = 0.016f;  // 自瞄时底盘跟随的前馈系数
+
+    // ── camera_lever ──
+    constexpr float camera_lever_yaw_axis_x = 0.0f;  // 底盘中心 → yaw 轴的水平偏移，车体系 x（向右为正），m
+    constexpr float camera_lever_yaw_axis_y = 0.0f;  // 底盘中心 → yaw 轴的水平偏移，车体系 y（向前为正），m
+    constexpr float camera_lever_pitch_axis_z = 0.0f;  // yaw 轴参考点 → pitch 轴中心的高度（向上为正），m
+    constexpr float camera_lever_camera_x = 0.0f;  // pitch 轴中心 → 相机光心的 x 偏移（yaw 局部系，向右为正），m
+    constexpr float camera_lever_camera_y = 0.0f;  // pitch 轴中心 → 相机光心的 y 偏移（pitch 水平零位的前向），m
+    constexpr float camera_lever_camera_z = 0.0f;  // pitch 轴中心 → 相机光心的 z 偏移（pitch 水平零位的向上），m
 }
 
 #endif
