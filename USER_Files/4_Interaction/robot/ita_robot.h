@@ -165,7 +165,7 @@ protected:
 
     // 自瞄模式是否使能
     bool Manifold_Autoaiming_Status = false;
-    // 自瞄己方颜色
+    // 我方阵营（自瞄己方颜色）：0=红方 1=蓝方，上电默认红方；Y 键短按红↔蓝切换
     Enum_Manifold_Enemy_Color Manifold_Self_Color = Manifold_Enemy_Color_RED;
     // 自瞄优先级
     Enum_Manifold_Aiming_Priority Manifold_Aiming_Priority = Manifold_Aiming_Priority_ARMOR;
@@ -206,9 +206,9 @@ protected:
 
 public:
     /**
-     * @brief 视觉链路数据更新：把电控自己知道的状态填给视觉（ec_to_vision VER 7）
+     * @brief 视觉链路数据更新：把电控自己知道的状态填给视觉（ec_to_vision VER 8）
      *
-     * 填的字段（32 字节载荷，CAN 0x311 分片 6 片）：
+     * 填的字段（33 字节载荷 / 整帧 40 字节，CAN 0x311 分片 6 片）：
      *   · v0           ← 裁判系统 0x0207 弹丸初速（未接/未就绪填 0，视觉回默认）
      *   · dial_ready   ← 发射机构使能状态（非 DISABLE 即 1）
      *   · mode         ← 电控自瞄三模式状态（0=OFF/MANUAL，1=ASSIST，2=AUTO；上电默认 2）
@@ -217,6 +217,7 @@ public:
      *   · cam_vx/vy/vz ← 相机光心速度旋到相机系（底盘平动 + 底盘自转 +
      *                     云台 yaw/pitch 关节角速度在刚体杆臂上的切向速度；
      *                     杆臂参数在 params.yaml 的 camera_lever 段）
+     *   · self_color   ← 我方阵营（0=红方 1=蓝方；手柄 Y 键短按切换，默认红方）
      * ts_ms 由 Manifold 发帧时填。
      *
      * ⚠ main.cpp 的主循环要调它，所以必须放在 public 区。

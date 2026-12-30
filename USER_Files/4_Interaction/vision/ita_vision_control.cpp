@@ -31,11 +31,11 @@ void Class_Robot::Manifold_Control()
 
 
 /**
- * @brief 向视觉回填电控状态（ec_to_vision VER 7，32 字节载荷 / 39 字节整帧）
+ * @brief 向视觉回填电控状态（ec_to_vision VER 8，33 字节载荷 / 40 字节整帧）
  *
- * 字段表（dvc_manifold_proto.h，protocol.yaml 的 VER 7）：
+ * 字段表（dvc_manifold_proto.h，protocol.yaml 的 VER 8）：
  *   v0 / dial_ready / mode / shoot_count / gun_yaw_deg / gun_pitch_deg / ts_ms /
- *   cam_vx / cam_vy / cam_vz
+ *   cam_vx / cam_vy / cam_vz / self_color（末尾 u8，偏移 +32，0=红方 1=蓝方）
  * ts_ms 由 Class_Manifold 发帧时填，这里不写。
  *
  * 裁判系统接上之后：v0 直接取 Referee 的 0x0207 实时弹丸初速；
@@ -144,4 +144,9 @@ void Class_Robot::Manifold_Data_Update()
     Manifold.Set_Cam_Velocity_X(cam_vx);
     Manifold.Set_Cam_Velocity_Y(cam_vy);
     Manifold.Set_Cam_Velocity_Z(cam_vz);
+
+    // ⑦ 我方阵营（ec_to_vision.self_color，VER 8 新增，偏移 +32）：0=红方 1=蓝方。
+    //    上电默认红方，手柄 Y 键短按红↔蓝切换 Manifold_Self_Color（DR16 在线即可）。
+    //    视觉只处理敌方 = 与 self_color 相反颜色的目标。
+    Manifold.Set_Self_Color(static_cast<uint8_t>(Manifold_Self_Color));
 }

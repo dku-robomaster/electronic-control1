@@ -55,7 +55,8 @@
  *  bit1    手柄左摇杆    "S"（向下推）
  *  bit2    手柄左摇杆    "A"（向左推）   ← 注意：这不是手柄 A 键！
  *  bit3    手柄左摇杆    "D"（向右推）
- *  bit4    【手柄 Y】    底盘跟随开关
+ *  bit4    【手柄 Y】    我方红蓝阵营切换（短按红↔蓝，上电默认红；DR16 在线即可。
+ *                        上位机 dr16_bridge.py 把 Y 按住写进 bit4，固件取按下沿）
  *  bit12   【手柄 X】    自瞄三模式切换键（短按 2=AUTO → 1=ASSIST → 0=OFF → 2；
  *                        仅视觉链路在线时有效，实际实现见 ita_gimbal_control.cpp）
  *
@@ -282,7 +283,10 @@ public:
     inline Enum_DR16_Key_Status Get_Pad_Button_X();
 
     /**
-     * @brief 手柄 Y 键（键盘位 bit4）
+     * @brief 手柄 Y 键（键盘位 bit4，即协议里的 SHIFT 位）：我方红蓝阵营切换
+     *
+     * @note 上位机 dr16_bridge.py 把 Y 按住映射到 bit4（DR16_KEY_SHIFT），
+     *       按下恒为 1；固件 ita_robot.cpp 的 Status_Control() 取按下沿短按切换。
      */
     inline Enum_DR16_Key_Status Get_Pad_Button_Y();
 
@@ -659,7 +663,9 @@ inline Enum_DR16_Key_Status Class_DR16::Get_Pad_Button_X()
 /**
  * @brief 手柄 Y 键（键盘位 bit4，即协议里的 SHIFT 位）
  *
- * @note 采集端把手柄 Y 映射到 bit4。固件里用这一位做底盘跟随开关。
+ * @note 采集端把手柄 Y 映射到 bit4（DR16_KEY_SHIFT），按住=1。
+ *       固件里这一位用于我方红蓝阵营切换：按下沿 + 先见松开保护，短按切一次，
+ *       长按只算一次，上电默认红方（见 ita_robot.cpp 的 Status_Control()）。
  */
 inline Enum_DR16_Key_Status Class_DR16::Get_Pad_Button_Y()
 {

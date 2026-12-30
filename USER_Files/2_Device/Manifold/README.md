@@ -26,7 +26,7 @@
 | 命令字 | 帧名 | 方向 | 频率 | 固定区 | 整帧（A5） | CAN 分片数 |
 |---|---|---|---|---|---|---|
 | 1 | `vision_to_ec` | Jetson → C 板 | 50 Hz | 35 B | 42 B | 6 片 |
-| 2 | `ec_to_vision` | C 板 → Jetson | 50 Hz | 32 B | 39 B | 6 片 |
+| 2 | `ec_to_vision` | C 板 → Jetson | 50 Hz | 33 B | 40 B | 6 片 |
 | 3 | `assist_to_ec` | Jetson → C 板 | 25 Hz | 54 B | 61 B | 9 片 |
 
 ### 1. A5 帧格式（不变）
@@ -68,7 +68,7 @@ Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
 | ... | ... | ... |
 | 第 6 片 | 0x05 | payload[30..34] + CRC 2 字节 = 7 字节 |
 
-- cmd2（39 B = 5×7 + 4）：第 6 片 Data[0]=0x05，Data[1..4] 有效，Data[5..7] 补 0。
+- cmd2（40 B = 5×7 + 5）：第 6 片 Data[0]=0x05，Data[1..5] 有效，Data[6..7] 补 0。
 - cmd3（61 B = 8×7 + 5）：第 9 片 Data[0]=0x08，Data[1..5] 有效，Data[6..7] 补 0。
 - 两个方向的 ID 不同，同一方向上 cmd1 与 cmd3 共用 0x310：**发送端必须一帧发完再发下一帧**，
   接收端按 `idx==0` 识别新帧起点。
@@ -88,7 +88,7 @@ Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
 
 **发送端行为**（C 板 → Jetson，`0x311`）：
 
-- 每 `Tx_Interval_Ms`（默认 20 ms = 50 Hz）编一帧 cmd2（39 B，VER 7），分 6 片发。
+- 每 `Tx_Interval_Ms`（默认 20 ms = 50 Hz）编一帧 cmd2（40 B，VER 8），分 6 片发。
 - 每次主循环迭代推一片，**只在 CAN1 三个发送邮箱全空时才入队** —— 邮箱要留给
   `0x1FF`（发射机构）和 `0x2FE`（云台 Pitch）两个电机命令帧，视觉分片不能占着邮箱把它们挡掉。
 - 到下一个发送时刻还没发完（总线太挤）→ 丢掉剩余分片、`Tx_Skipped_Count++`，这一拍发新的帧
@@ -268,7 +268,7 @@ if (Manifold.Get_Assist_Valid())
 
 这一路**目前只解析、不转发**。转发到官方图传 0x0310 是下一步的事。
 
-### 填电控发给视觉的数据（cmd 2，VER 7）
+### 填电控发给视觉的数据（cmd 2，VER 8）
 
 ```cpp
 Manifold.Set_Bullet_Speed(v0);                   // 裁判系统 0x0207 弹丸初速；未接/未就绪填 0
@@ -280,6 +280,7 @@ Manifold.Set_Gun_Pitch(Gimbal.Get_Now_Pitch_Angle() * 180.0f / PI);  // 度，�
 Manifold.Set_Cam_Velocity_X(vx);                 // 相机系，向右为正，米/秒
 Manifold.Set_Cam_Velocity_Y(vy);                 // 相机系，竖直向下为正
 Manifold.Set_Cam_Velocity_Z(vz);                 // 相机系，向前为正
+Manifold.Set_Self_Color(static_cast<uint8_t>(Manifold_Self_Color));  // VER 8：我方阵营 0=红 1=蓝
 ```
 
 上面这些 `robot.Manifold_Data_Update()` 里都接好了（ita_vision_control.cpp），不用重复写。
@@ -319,6 +320,28 @@ Manifold.Set_Cam_Velocity_Z(vz);                 // 相机系，向前为正
   （坐标系切到相对域、视觉目标角分支、位置环反馈域等）。从 AUTO 切到 ASSIST/OFF 或链路
   掉线时，世界系目标角从当前实际角重新起步并清位置环积分（`s_prev_frame_vision` 过渡），
   回到手动路径不跳变。
+
+### 我方阵营（Y 键）与 `ec_to_vision.self_color`
+
+`ec_to_vision` VER 8 在末尾新增 `self_color`（u8，固定区偏移 +32，固定区 33 B / 整帧 40 B / 6 片）：
+**0 = 红方（上电默认），1 = 蓝方**，含义是 C 板当前我方阵营。视觉只处理敌方 = 与
+`self_color` 相反颜色的目标（0=红我只打蓝，1=蓝我只打红）。
+
+- 状态：`Class_Robot::Manifold_Self_Color`（`ita_robot.h`，类型 `Enum_Manifold_Enemy_Color`，
+  上电默认 `Manifold_Enemy_Color_RED = 0`；枚举值正好与协议 0/1 一致）。
+- 切换键：手柄 **Y**（`DR16.Get_Pad_Button_Y()` = `Get_Keyboard_Key_Shift()`，键盘位 bit4 /
+  `DR16_KEY_SHIFT`；上位机 `dr16_bridge.py` 把 Y 按住写进 bit4，按住=1）。
+  在 `ita_robot.cpp::Status_Control()`（1 ms 周期）里做**按下沿 + 先见松开保护**：
+  上电时按住或长按只算一次，必须先见到松开、再见到按下才切下一次；每短按一次红↔蓝。
+- **只要求 DR16 在线**（`DR16.Get_Status() == DR16_Status_ENABLE`；离线分支直接 return，
+  状态不变、沿检测停滞），**不要求视觉链路在线**。Y 与 X 键的视觉三模式互不影响，
+  X 仍只在视觉链路在线时有效。
+- 上报：`ita_vision_control.cpp::Manifold_Data_Update()` 每拍调用
+  `Manifold.Set_Self_Color(static_cast<uint8_t>(Manifold_Self_Color))` 写入 `Ec_Data.self_color`，
+  `TIM_10ms_Send_PeriodElapsedCallback()` 用 `sizeof(Ec_Data)=33` 和 `RM_VER_EC_TO_VISION=8`
+  编 40 B 整帧，自动带上新字段（无需改分片层）。
+- 旧接口 `Set_Enemy_Color()` / `Get_Enemy_Color()` 只是本地 `Enemy_Color` 存值，不影响
+  `self_color`；新代码请用 `Set_Self_Color()` / `Get_Self_Color()`。
 
 ### 看链路质量
 
@@ -360,7 +383,7 @@ Manifold.Get_Vision_Snapshot(&v);   // 35 字节，短临界区里整体拷贝
 
 | 缺的东西 | 旧协议 | 现在的情况 |
 |---|---|---|
-| **我方阵营（敌方颜色）** | `Enemy_Color` | 视觉端从 `rm_config.yaml` 的 `aimer.ours` 读，比赛中切换阵营要改配置重启；`Set_Enemy_Color()` 保留但值不发送 |
+| **我方阵营** | `Enemy_Color` | ✅ VER 8 已补：`ec_to_vision.self_color`（u8，偏移 +32，0=红方 1=蓝方）。上电默认红方，手柄 Y 键短按红↔蓝切换（DR16 在线即可），`Manifold.Set_Self_Color()` 每拍上报；视觉只处理敌方=相反颜色。旧 `Set_Enemy_Color()` 仍只存本地值、不影响上报 |
 | **自瞄优先级（装甲/机关）** | `Aiming_Priority` | 能量机关那条线没法从 C 板切；`Set_Aiming_Priority()` 保留但值不发送 |
 | 云台角速度前馈 | `Omega_FeedForward` | `omega_deg_s` 是**目标**角速度，不是云台自己的角速度；前馈由 C 板自己算（编码器差分） |
 | 算法置信度 | `Confidence_Level` | 视觉侧没发，可以不加 |
@@ -375,6 +398,7 @@ Manifold.Get_Vision_Snapshot(&v);   // 35 字节，短临界区里整体拷贝
 | `v0` | 米/秒 | 裁判系统 0x0207 `Referee.Get_Shot_Speed()` | 0 或 ≤1.0 = 无有效弹速 |
 | `dial_ready` | — | `Booster.Get_Booster_Control_Type() != DISABLE` | 1 = 发射机构使能 |
 | `mode` | — | `Gimbal_Vision_Work_Mode`（`ita_gimbal_control.cpp`），`Manifold.Set_Mode()` 上报 | 自瞄三模式：0=OFF/MANUAL，1=ASSIST，2=AUTO；上电默认 2；X 键短按 2→1→0→2，仅视觉链路在线时有效；掉线期间状态保留、云台等效 0（手动） |
+| `self_color` | — | `Manifold_Self_Color`（`ita_robot.h`，默认 `RED=0`），Y 键短按红↔蓝切换，`Manifold.Set_Self_Color()` 上报 | VER 8（偏移 +32）：0=红方，1=蓝方；只要求 DR16 在线，不依赖视觉链路；视觉只处理敌方=相反颜色 |
 | `shoot_count` | — | `Booster.Get_Feeder_Total_Shots()` 低 16 位 | 65535 回绕 |
 | `gun_yaw_deg` / `gun_pitch_deg` | 度 | `Gimbal.Get_Now_Yaw_Angle()` / `Get_Now_Pitch_Angle()` | 编码器相对底盘角，弧度×180/π |
 | `cam_vx` | 米/秒 | 底盘平动/自转 + 云台 yaw/pitch 关节角速度在刚体杆臂上产生的切向速度，旋到相机系 | **相机系**，x = 向右 |
@@ -467,14 +491,14 @@ python pc\protocol\bridge_selftest\run.py --cboard E:\robomaster\C\Infantry_v2
 ```
 
 它生成 CAN 分片测试流喂给 `Class_Manifold::CAN_RxCpltCallback()`，检查：CRC16 标准值 0x29B1；
-三帧长度/片数（cmd1 42→6、cmd2 39→6、cmd3 61→9）；最后一帧补 0；丢中间片/乱序/假帧头/非法 LEN/
+三帧长度/片数（cmd1 42→6、cmd2 40→6、cmd3 61→9）；最后一帧补 0；丢中间片/乱序/假帧头/非法 LEN/
 DLC≠8/非 0x310 ID；坏 CRC；短载荷长度不符；cmd1 判活（cmd3 不保活）；发送节流 50 Hz；
-0x311 分片序号连续；邮箱忙时跳过与恢复；并把电控发出的 VER 7 整帧与 PC 侧按 protocol.yaml
+0x311 分片序号连续；邮箱忙时跳过与恢复；`self_color` 默认 0 / 写入 1 读回；并把电控发出的 VER 8 整帧与 PC 侧按 protocol.yaml
 编出来的字节逐字节比对；`assist_to_ec` VER 3 的 `will_hit` 也通过 `Get_Assist_Will_Hit()` 核对。
-2026-12-29 本机实测 53 项全部一致。
+2026-12-30 本机实测 55 项全部一致。
 
 视觉端接收/分片单元测试（Jetson 上或 WSL 里用 g++ 编译 `rm_transport_test`），
-覆盖 48 项：CRC、schema、组帧拆帧、重同步、CAN 分片/重组/丢片恢复等。
+覆盖 58 项：CRC、schema、组帧拆帧、重同步、CAN 分片/重组/丢片恢复、`self_color`（VER 8）编解码与分片位置、旧 32 B 载荷缺字段降级 0 等。
 
 > 以上是主机侧/编译期验证。电控 STM32 工程已用 arm-none-eabi-gcc 编译链接通过（build/Debug），
 > **CAN1 实机链路还没上板跑过**（等机械装好后用 `Get_Rx_Frame_Count()` /

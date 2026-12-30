@@ -328,6 +328,35 @@ void Class_Robot::Status_Control()
     {
         return;
     }
+    // 手柄 Y 键（键盘位 bit4 / DR16_KEY_SHIFT，上位机按住写 1）：我方阵营红↔蓝切换。
+    // 上电默认红方（Manifold_Self_Color = Manifold_Enemy_Color_RED = 0）。
+    // 与 X 键同一套按下沿检测 + 先见松开保护：上电时按住或长按只算一次，
+    // 必须先见到松开、再见到按下才切下一个。只要求 DR16 在线（离线在上面已 return），
+    // 不要求视觉链路在线。实际值由 Manifold_Data_Update() 写入 ec_to_vision.self_color。
+    const uint8_t self_color_key_state = DR16.Get_Pad_Button_Y();
+    const bool self_color_key_now =
+        (self_color_key_state == DR16_Key_Status_TRIG_FREE_PRESSED) ||
+        (self_color_key_state == DR16_Key_Status_PRESSED);
+    static bool self_color_key_previous = false;
+    static bool self_color_key_release_seen = false;
+    if (!self_color_key_now)
+    {
+        self_color_key_release_seen = true;
+    }
+    else if (!self_color_key_previous && self_color_key_release_seen)
+    {
+        self_color_key_release_seen = false;
+        if (Manifold_Self_Color == Manifold_Enemy_Color_RED)
+        {
+            Manifold_Self_Color = Manifold_Enemy_Color_BLUE;
+        }
+        else
+        {
+            Manifold_Self_Color = Manifold_Enemy_Color_RED;
+        }
+    }
+    self_color_key_previous = self_color_key_now;
+
     // 小陀螺（旋转）模式：顺时针/逆时针由 CW/CCW 输入决定。
     if (DR16.Get_CCW() == 1)
     {

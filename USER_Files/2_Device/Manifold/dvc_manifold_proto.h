@@ -163,7 +163,7 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_VisionToEc, fire_ready) == 34,
 /*   +16  distance           f32  m       到目标板心的水平距离。无目标时为 0（电控据此判断"有没有东西可打"） */
 /*   +20  omega_deg_s        f32  deg/s   目标绕竖直轴的角速度估计（EKF 出的）。电控可以用它判"是不是小陀螺"， 决定要不要进反陀螺射击 */
 /*   +24  valid              u8   -       1 = 有有效目标（上面几个数都能用）；0 = 无目标（角度全为 0）。 ⚠ 电控侧也要自己校验，不要无条件相信这个标志 */
-/*   +25  mode               u8   -       视觉建议的档位 0=MANUAL 1=ASSIST 2=AUTO。 这只是建议，实际档位由电控/操作手决定（按键接在 C 板上） */
+/*   +25  mode               u8   -       回显 C 板当前实际档位（取自 ec_to_vision.mode）：2=AUTO 1=ASSIST 0=OFF。 档位由 C 板决定（X 键循环 2→1→0→2，上电默认 2），视觉不裁决； 当前模式 0（OFF）时视觉只发 valid=0 的安全心跳（distance=0、omega=0、target_id=255、fire_ready=0、flags=0、角速度 0，yaw/pitch 填最近回传的真实云台角或 0），不发 assist_to_ec */
 /*   +26  target_id          u8   -       目标板编号 1~7，255 = 无目标。 ⚠ 是敌方那一组的序号，不是模型原始 class_id */
 /*   +27  flags              u8   -       状态位（bit0 最低位）： bit0 = 目标为灰板（阵亡机器人，打了不掉血） bit1 = 疑似小陀螺（转速超阈） bit2 = 相机自运动未补偿（没 IMU，底盘动时数据可能不准） 目前只有 bit0 可能置位，其余恒 0（功能未接） */
 /*   +28  seq                u16  -       帧序号，每帧 +1，65535 回绕。电控可以用它算丢包率 */
@@ -172,11 +172,11 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_VisionToEc, fire_ready) == 34,
 
 /* ═════════════════════════════════════════════════════════════════
  *  帧 ec_to_vision：C 板 → 视觉：弹速/热量/拨弹/档位/真实云台角
- *  方向：C 板 → Jetson    命令字：2    版本：7    固定区：32 字节    整帧：39 字节
+ *  方向：C 板 → Jetson    命令字：2    版本：8    固定区：33 字节    整帧：40 字节
  * ═════════════════════════════════════════════════════════════════ */
 #define RM_CMD_EC_TO_VISION       2u
-#define RM_VER_EC_TO_VISION       7u
-#define RM_LEN_EC_TO_VISION       32u
+#define RM_VER_EC_TO_VISION       8u
+#define RM_LEN_EC_TO_VISION       33u
 
 /* 字段表：X(字段名, 类型) —— 结构体、长度、校验全从这里长出来 */
 #define RM_FIELDS_EC_TO_VISION(X) \
@@ -189,7 +189,8 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_VisionToEc, fire_ready) == 34,
     X(ts_ms,               RM_T_U32) \
     X(cam_vx,              RM_T_F32) \
     X(cam_vy,              RM_T_F32) \
-    X(cam_vz,              RM_T_F32)
+    X(cam_vz,              RM_T_F32) \
+    X(self_color,          RM_T_U8 )
 
 /* 结构体：packed 是必须的 —— 协议载荷没有对齐填充 */
 #define RM_E2V_MEMBER(name, type)   type name;
@@ -222,11 +223,13 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, cam_vy) == 24,
               "ec_to_vision.cam_vy 必须在偏移 24" );
 RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, cam_vz) == 28,
               "ec_to_vision.cam_vz 必须在偏移 28" );
+RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, self_color) == 32,
+              "ec_to_vision.self_color 必须在偏移 32" );
 
 /* 字段偏移（对照协议文档用） */
 /*   +0   v0                 f32  m/s     裁判系统 0x0207 实时射击数据里的弹丸初速度（m/s），由 C 板转发。视觉收到后自动覆盖配置里的 ballistics.v0；填 0 或 ≤1.0 表示没有有效弹速（裁判系统掉线/还没收到），视觉回到默认 22 m/s */
 /*   +4   dial_ready         u8   -       1 = 拨弹机构就绪（有弹、没卡弹）；0 = 不能开火。目前只收不用 */
-/*   +5   mode               u8   -       C 板当前实际档位 0=MANUAL 1=ASSIST 2=AUTO。 视觉会把它放进调试帧，方便复盘"当时是不是自动档" */
+/*   +5   mode               u8   -       C 板当前实际档位 2=AUTO（默认，视觉云台接管+检测+瞄准辅助） 1=ASSIST（只检测+辅助，云台角由 C 板忽略，电控手动云台） 0=OFF（不输出目标、不发 assist_to_ec，只按 tx_hz 发 valid=0 心跳，电控手动云台）。 X 键在 C 板循环 2→1→0→2，视觉掉线等效 0 且 X 无效；视觉按它门控 io 输出，并回显到 vision_to_ec.mode / debug_frame.mode */
 /*   +6   shoot_count        u16  -       累计发射数。用来对账"视觉建议开了几枪" vs "实际打了几发" */
 /*   +8   gun_yaw_deg        f32  deg     云台真实偏航角（编码器读数）。 标定相机→枪口外参最关键的数据：让云台转到几个已知角度， 对比视觉算出的角度，差值就是外参误差 */
 /*   +12  gun_pitch_deg      f32  deg     云台真实俯仰角。同上 */
@@ -234,6 +237,7 @@ RM_STATIC_ASSERT(offsetof(Struct_RM_EcToVision, cam_vz) == 28,
 /*   +20  cam_vx             f32  m/s     相机/枪口安装点的实际平动速度在**相机系**的 x 分量（米/秒，向右为正）。电控按底盘和云台运动合成并旋到相机系，不是单独的底盘速度；视觉直接用，不要再转一次 */
 /*   +24  cam_vy             f32  m/s     相机/枪口安装点的实际平动速度在**相机系**的 y 分量（米/秒，向下为正）。相机系的 y 是**竖直向下**，不是左右 */
 /*   +28  cam_vz             f32  m/s     相机/枪口安装点的实际平动速度在**相机系**的 z 分量（米/秒，向前为正）。⚠ 前进方向的这一项最容易漏 —— 斜着打的时候它才是主要误差来源 */
+/*   +32  self_color         u8   -       C 板当前我方阵营：0=红方（上电默认） 1=蓝方。手柄 Y 键短按红↔蓝切换（DR16 在线即可，不依赖视觉链路）；视觉只处理敌方=与 self_color 相反颜色的目标 */
 
 /* ═════════════════════════════════════════════════════════════════
  *  帧 assist_to_ec：视觉 → C 板：给操作手的提示数据（标记坐标 + 数字）

@@ -2,7 +2,7 @@
  * @file dvc_manifold.h
  * @author yssickjgd (1345578933@qq.com)   原始 Manifold 驱动
  * @brief 视觉链路桥接：Jetson ↔ C 板
- * @version 2.3
+ * @version 2.4
  * @date 2023-08-29 0.1 23赛季定稿
  * @date 2024-01-18 1.1 新协议
  * @date 2024-07-11 1.2 新协议
@@ -10,6 +10,7 @@
  * @date 2026-12-24 2.1 传输层从 UART 换到 CAN1（A5 帧按 7 字节分片）
  * @date 2026-12-29 2.2 同步协议 VER 7：ec_to_vision 改为 32 字节 / 整帧 39 字节 / 6 片
  * @date 2026-12-29 2.3 assist_to_ec 升 VER 3：末尾加 will_hit（整帧 61 字节 / 9 片）
+ * @date 2026-12-30 2.4 同步协议 VER 8：ec_to_vision 末尾加 self_color（33 字节 / 整帧 40 字节 / 6 片）
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
@@ -22,12 +23,12 @@
  *    A5 帧本身的格式（SOF/CMD/VER/LEN/PAYLOAD/CRC16，见 dvc_manifold_proto.h）
  *    **一个字节都没变**，还是协议唯一真相。变的只是把它装进 CAN：
  *
- *    CAN 经典数据帧一帧只有 8 字节，装不下 42~60 字节的 A5 帧，所以分片：
+ *    CAN 经典数据帧一帧只有 8 字节，装不下 42~61 字节的 A5 帧，所以分片：
  *      标准数据帧，11 位 ID，DLC = 8，1 Mbps（和 CAN1 上电机一致）
  *
  *      ID 0x310  Jetson → C 板   cmd 1 vision_to_ec（整帧 42 B → 6 片）
  *                                cmd 3 assist_to_ec（整帧 61 B → 9 片）
- *      ID 0x311  C 板 → Jetson   cmd 2 ec_to_vision（整帧 39 B → 6 片）
+ *      ID 0x311  C 板 → Jetson   cmd 2 ec_to_vision（整帧 40 B → 6 片）
  *
  *      Data[0]    = 分片序号 idx（每个 A5 帧都从 0 开始，逐片 +1）
  *      Data[1..7] = A5 帧字节流的第 7*idx .. 7*idx+6 字节
@@ -47,6 +48,17 @@
  *
  * 3) **上层接口没变**：Get_Vision_* / Set_* 全部保持原样；
  *    ita_robot.cpp 只改 Init 参数（&huart6 → &hcan1）。
+ */
+
+/**
+ * @brief 2.4 相对 2.3 的变化（2026-12-30，protocol.yaml meta v8）
+ *
+ * ec_to_vision 升到 VER 8，末尾追加 self_color（u8，偏移 +32）：
+ *   0 = 红方（上电默认），1 = 蓝方，含义是 C 板当前我方阵营。
+ *   固定区 32 B → 33 B，整帧 39 B → 40 B，CAN 分片仍是 6 片
+ *   （40 = 5×7 + 5，最后一帧 Data[1..5] 有效、Data[6..7] 补 0）。
+ *   由 ita_robot.cpp 的手柄 Y 键短按红↔蓝切换 Manifold_Self_Color，
+ *   Manifold_Data_Update() 每拍调 Set_Self_Color() 写入，TIM_10ms_Send 编帧自动带上。
  */
 
 /**
@@ -168,10 +180,12 @@ enum Enum_Manifold_Status
 };
 
 /**
- * @brief 视觉Manifold自家颜色
+ * @brief 我方阵营（历史名 Enemy_Color；0=红方 1=蓝方，与 ec_to_vision.self_color 数值一致）
  *
- * @deprecated 新协议里没有这个字段了（视觉端从 rm_config.yaml 的 aimer.ours 拿）。
- *             Set_Enemy_Color() 仍然保留，值会存下来，但**不会被发出去**。
+ * VER 8 起我方阵营重新上报：Manifold_Self_Color 默认 Manifold_Enemy_Color_RED(0)，
+ * 手柄 Y 键短按在红↔蓝之间切换，Manifold_Data_Update() 调 Set_Self_Color() 写入
+ * Ec_Data.self_color 并随 cmd 2 发出，视觉只处理敌方=相反颜色的目标。
+ * ⚠ Set_Enemy_Color()/Get_Enemy_Color() 是旧接口的本地存值，不影响 self_color。
  */
 enum Enum_Manifold_Enemy_Color : uint8_t
 {
@@ -659,6 +673,19 @@ public:
      */
     inline void Set_Cam_Velocity_Z(float __vz);
 
+    /**
+     * @brief 设定我方阵营（ec_to_vision.self_color，VER 8 新增，u8，偏移 +32）
+     *
+     * 0 = 红方（上电默认），1 = 蓝方。由 Y 键短按切换 Manifold_Self_Color，
+     * Manifold_Data_Update() 每拍写入，TIM_10ms_Send 编 40 B 整帧时自动带上。
+     */
+    inline void Set_Self_Color(uint8_t __self_color);
+
+    /**
+     * @brief 获取当前写入的我方阵营（0=红方 1=蓝方）
+     */
+    inline uint8_t Get_Self_Color();
+
     /* ───────────────────────────────────────────────────────────────────
      *  VER 7 已删除字段的旧接口（@deprecated，只存值、不发送）
      * ─────────────────────────────────────────────────────────────────── */
@@ -786,7 +813,8 @@ public:
     /**
      * @brief 获取敌方颜色
      *
-     * @deprecated 新协议没这个字段，返回的是 Set_Enemy_Color() 存下来的值。
+     * @deprecated 旧接口本地存值，返回 Set_Enemy_Color() 存下来的值，不上报；
+     *             我方阵营请用 Get_Self_Color()。
      */
     inline Enum_Manifold_Enemy_Color Get_Enemy_Color();
 
@@ -817,7 +845,8 @@ public:
     /**
      * @brief 设定敌方颜色
      *
-     * @deprecated 新协议没这个字段（视觉端从配置读），值不会发出去。
+     * @deprecated 旧接口，只存本地 Enemy_Color，不影响 ec_to_vision.self_color；
+     *             我方阵营请用 Set_Self_Color()。
      */
     inline void Set_Enemy_Color(Enum_Manifold_Enemy_Color __Enemy_Color);
 
@@ -909,9 +938,9 @@ protected:
     uint32_t Pre_Vision_Frame_Count = 0;
 
     // ── 发送 ──
-    // 电控 → 视觉（cmd 2）
+    // 电控 → 视觉（cmd 2）。VER 8 起含 self_color（0=红 1=蓝）；Init 清零默认红方
     Struct_RM_EcToVision Ec_Data;
-    // 等待分片发送的 A5 整帧（ec_to_vision VER7 整帧 5+32+2=39 字节，缓冲留 64）
+    // 等待分片发送的 A5 整帧（ec_to_vision VER8 整帧 5+33+2=40 字节，缓冲留 64）
     uint8_t Can_Tx_Buffer[64];
     uint16_t Can_Tx_Length = 0;    // 整帧字节数
     uint16_t Can_Tx_Sent = 0;      // 已经发出去的字节数
@@ -927,7 +956,7 @@ protected:
     // ── 配置 ──
     // 视觉输出模式（位置环 / 速度环）
     Enum_Manifold_Output_Mode Output_Mode = Manifold_Output_Mode_POSITION;
-    // 旧接口保留的设置
+    // 旧接口保留的设置（Enemy_Color 只是旧接口本地存值，不上报；上报用 Ec_Data.self_color）
     Enum_Manifold_Enemy_Color Enemy_Color = Manifold_Enemy_Color_RED;
     Enum_Manifold_Aiming_Priority Aiming_Priority = Manifold_Aiming_Priority_ARMOR;
     float Velocity_X = 0.0f;
@@ -1485,6 +1514,22 @@ inline void Class_Manifold::Set_Cam_Velocity_Z(float __vz)
 }
 
 /**
+ * @brief 设定我方阵营（ec_to_vision.self_color，VER 8：0=红方 1=蓝方）
+ */
+inline void Class_Manifold::Set_Self_Color(uint8_t __self_color)
+{
+    Ec_Data.self_color = __self_color;
+}
+
+/**
+ * @brief 获取当前写入的我方阵营（0=红方 1=蓝方）
+ */
+inline uint8_t Class_Manifold::Get_Self_Color()
+{
+    return (Ec_Data.self_color);
+}
+
+/**
  * @brief 旧名兼容：等价于 Set_Cam_Velocity_X()（VER 7 起字段改名 cam_vx）
  *
  * @deprecated 请改用 Set_Cam_Velocity_X()
@@ -1635,7 +1680,7 @@ inline float Class_Manifold::Get_Target_Gimbal_Pitch()
 /**
  * @brief 获取敌方颜色
  *
- * @deprecated 返回 Set_Enemy_Color() 存下来的值
+ * @deprecated 旧接口本地存值；不读取 ec_to_vision.self_color，请用 Get_Self_Color()
  */
 inline Enum_Manifold_Enemy_Color Class_Manifold::Get_Enemy_Color()
 {
@@ -1675,7 +1720,7 @@ inline void Class_Manifold::Set_Velocity_Y(float __Velocity_Y)
 /**
  * @brief 设定敌方颜色
  *
- * @deprecated 值不会发出去
+ * @deprecated 只存本地 Enemy_Color，不影响 Ec_Data.self_color；请用 Set_Self_Color()
  */
 inline void Class_Manifold::Set_Enemy_Color(Enum_Manifold_Enemy_Color __Enemy_Color)
 {

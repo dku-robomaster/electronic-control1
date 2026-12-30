@@ -2,7 +2,7 @@
  * @file dvc_manifold.cpp
  * @author yssickjgd (1345578933@qq.com)
  * @brief 视觉链路桥接：Jetson ↔ C 板（CAN1 分片传输）
- * @version 2.3
+ * @version 2.4
  * @date 2023-08-29 0.1 23赛季定稿
  * @date 2024-01-18 1.1 新协议
  * @date 2024-07-11 1.2 新协议
@@ -10,6 +10,7 @@
  * @date 2026-12-24 2.1 传输层从 UART 换到 CAN1（A5 帧按 7 字节分片）
  * @date 2026-12-29 2.2 同步 protocol.yaml VER 7（ec_to_vision 32 B 载荷 / 39 B 整帧 / 6 片）
  * @date 2026-12-29 2.3 assist_to_ec VER 3（末尾加 will_hit，54 B 载荷 / 61 B 整帧 / 9 片）
+ * @date 2026-12-30 2.4 同步 protocol.yaml VER 8（ec_to_vision 末尾加 self_color：33 B 载荷 / 40 B 整帧 / 6 片）
  *
  * @copyright USTC-RoboWalker (c) 2023-2024
  *
@@ -27,6 +28,10 @@
 
 /* Private function declarations ---------------------------------------------*/
 
+static_assert(RM_VER_EC_TO_VISION == 8U, "dvc_manifold.cpp 的注释/缓冲按 ec_to_vision VER 8 维护");
+static_assert(RM_LEN_EC_TO_VISION == 33U, "ec_to_vision VER 8 固定区应为 33 字节（含末尾 self_color）");
+static_assert(RM_PROTO_HEADER_SIZE + RM_LEN_EC_TO_VISION + RM_PROTO_CRC_SIZE == 40U,
+              "ec_to_vision VER 8 整帧应为 5+33+2=40 字节");
 static_assert(RM_PROTO_HEADER_SIZE + RM_LEN_EC_TO_VISION + RM_PROTO_CRC_SIZE <= 64U,
               "Can_Tx_Buffer 放不下 ec_to_vision 整帧");
 
@@ -382,7 +387,8 @@ void Class_Manifold::Can_Tx_Pump()
  *         · 还没到发送时刻 → 继续把上一帧剩下的分片推完（Can_Tx_Pump）
  *         · 到发送时刻 → 若上一帧还没发完（总线太挤）就丢掉剩余分片、计
  *           Tx_Skipped_Count，这一拍发新编的帧；旧数据对视觉没有意义，不攒着补发
- *       一帧 39 字节（VER 7）= 6 片；邮箱全空时一片约 100~120 us（1 Mbps），
+ *       一帧 40 字节（VER 8）= 6 片（5×7+5，最后一片 5 字节有效、2 字节补 0）；
+ *       邮箱全空时一片约 100~120 us（1 Mbps），
  *       正常情况下不到 1 ms 就发完，远小于 20 ms 周期。
  */
 void Class_Manifold::TIM_10ms_Send_PeriodElapsedCallback()
@@ -432,6 +438,8 @@ void Class_Manifold::TIM_10ms_Send_PeriodElapsedCallback()
     // 时间戳由 C 板自己填
     Ec_Data.ts_ms = now;
 
+    // VER 8：Ec_Data 末尾的 self_color 由 Set_Self_Color() 每拍写入，
+    // 这里用 sizeof(Ec_Data)=33 与 RM_VER_EC_TO_VISION=8 自动带进 40 B 整帧。
     const uint16_t length = rm_proto_encode(RM_CMD_EC_TO_VISION,
                                             RM_VER_EC_TO_VISION,
                                             (const uint8_t *)&Ec_Data,
