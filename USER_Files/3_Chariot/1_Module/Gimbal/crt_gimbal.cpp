@@ -16,6 +16,7 @@
 /* 头文件包含 ---- */
 
 #include "crt_gimbal.h"
+#include "Gimbal_Motor/crt_gimbal_bench_id.h"
 
 // 俯仰轴重力前馈的实际下发值, A。
 volatile float Gimbal_Pitch_Gravity_FF = 0.0f;
@@ -80,9 +81,14 @@ void Class_Gimbal::Init()
                                      Params::motor_gm6020_power_k2[1],
                                      Params::motor_gm6020_power_a[1]);
 
-    // 惯量前馈（参数在 params.yaml，gain=0 时关闭）
+    // 惯量前馈 + ESO（默认关闭；机械装好实测参数后再在 params.yaml 打开）
     Motor_Yaw.Init_Assist();
     Motor_Pitch.Init_Assist();
+
+#if LAUNCHER_BENCH
+    // 台架模式：两轴始终位控（上电归位后锁住位置）。
+    Gimbal_Control_Type = Gimbal_Control_Type_ANGLE;
+#endif
 }
 
 /**
@@ -107,6 +113,25 @@ void Class_Gimbal::TIM_1ms_Resolution_PeriodElapsedCallback()
  */
 void Class_Gimbal::TIM_1ms_Control_PeriodElapsedCallback()
 {
+#if GIMBAL_TRACE_ENABLE
+    // 台架辨识：先推进状态机（本拍可能刚切进 ARM/RUN/STOP），
+    // 随后电机层按台架状态决定是直出电流还是走正常串级控制。
+    Struct_Bench_ID_Input bench_in;
+    bench_in.Angle_Rad[0] = Motor_Yaw.Get_Now_Angle();
+    bench_in.Angle_Rad[1] = Motor_Pitch.Get_Now_Angle();
+    bench_in.I_Fb_A[0] = Motor_Yaw.Get_Now_Current();
+    bench_in.I_Fb_A[1] = Motor_Pitch.Get_Now_Current();
+    bench_in.Esc_Omega[0] = Motor_Yaw.Get_Now_Omega();
+    bench_in.Esc_Omega[1] = Motor_Pitch.Get_Now_Omega();
+    bench_in.Online[0] = ((Motor_Yaw.Get_Status() == Motor_DJI_Status_ENABLE) &&
+                          (Motor_Yaw.Get_Encoder_Ready() != 0U)) ? 1U : 0U;
+    bench_in.Online[1] = ((Motor_Pitch.Get_Status() == Motor_DJI_Status_ENABLE) &&
+                          (Motor_Pitch.Get_Encoder_Ready() != 0U)) ? 1U : 0U;
+    bench_in.Rx_Count[0] = CAN1_Yaw_Rx_Count + CAN2_Yaw_Rx_Count;
+    bench_in.Rx_Count[1] = CAN1_Pitch_Rx_Count + CAN2_Pitch_Rx_Count;
+    Bench_ID_Tick(&bench_in);
+#endif
+
     Output();
 
     Motor_Yaw.TIM_Calculate_PeriodElapsedCallback();
@@ -187,6 +212,78 @@ void Class_Gimbal::Self_Resolution()
     // 用带限角度：墙的回拉、窗口判定、重力前馈都必须看干净信号，
     // 否则原始角度上的噪声会被回拉增益放大成假的速度需求。
     Now_Pitch_Angle = -Motor_Pitch.Get_Now_Angle_Filtered() - Pitch_Angle_Offset;
+
+    // ── 云台头 DM-IMU-L1（只读陀螺）1 kHz 解算 ─────────────────────
+    // 物理投影（假设模块安装 X 前 / Y 左 / Z 上，随俯仰头绕 Y 轴转 θ，抬头为正）：
+    //   世界竖直轴在 IMU 体系 = (sinθ, 0, cosθ)
+    //   => 世界 yaw 角速度 ω_yaw = gx*sinθ + gz*cosθ（再按 imu_yaw_sign 对齐电机方向）
+    //   => 抬头为正的 pitch 角速度 ω_pitch = -gy（再按 imu_pitch_sign 校准）
+    // 速度环工作在电机/相对底盘域：减去 Posture 的底盘角速度；
+    // pitch 电机编码器域与软件抬头域反号，故取负。
+    // 控制接入由 gimbal_imu_speed_feedback_mask 控制（默认 0 = 只读）；
+    // 另需 imu_fresh、comp_ok 与 pitch 零点已锁存（θ 有物理意义）才允许接入控制。
+    {
+        if (IMU != nullptr)
+        {
+            IMU->TIM_1ms_Update();
+        }
+        const uint8_t imu_fresh = (IMU != nullptr) ? IMU->Get_Valid() : 0U;
+        if (imu_fresh != 0U)
+        {
+            IMU_Gyro_X = IMU->Get_Rate_X();
+            IMU_Gyro_Y = IMU->Get_Rate_Y();
+            IMU_Gyro_Z = IMU->Get_Rate_Z();
+        }
+        else
+        {
+            IMU_Gyro_X = 0.0f;
+            IMU_Gyro_Y = 0.0f;
+            IMU_Gyro_Z = 0.0f;
+        }
+
+        const uint8_t world_ready =
+            ((Posture != nullptr) && (Posture->Get_World_Ready() != 0U)) ? 1U : 0U;
+        const float chassis_pitch =
+            (world_ready != 0U) ? Posture->Get_Chassis_Pitch_Angle() : 0.0f;
+        const float pitch_world = Now_Pitch_Angle + chassis_pitch;
+        const float s = arm_sin_f32(pitch_world);
+        const float c = arm_cos_f32(pitch_world);
+
+        IMU_Yaw_Rate = GIMBAL_TEST_IMU_YAW_SIGN * (IMU_Gyro_X * s + IMU_Gyro_Z * c);
+        IMU_Pitch_Rate = GIMBAL_TEST_IMU_PITCH_SIGN * (-IMU_Gyro_Y);
+
+        const uint8_t comp_en = (GIMBAL_TEST_IMU_CHASSIS_RATE_COMP_ENABLE != 0U) ? 1U : 0U;
+        const uint8_t comp_ok = ((comp_en == 0U) || (world_ready != 0U)) ? 1U : 0U;
+        const float chassis_yaw_rate =
+            ((comp_en != 0U) && (world_ready != 0U)) ? Posture->Get_Chassis_Yaw_Rate() : 0.0f;
+        const float chassis_pitch_rate =
+            ((comp_en != 0U) && (world_ready != 0U)) ? Posture->Get_Chassis_Pitch_Rate() : 0.0f;
+
+        if (imu_fresh != 0U)
+        {
+            IMU_Yaw_Rate_Rel = IMU_Yaw_Rate - chassis_yaw_rate;
+            IMU_Pitch_Rate_Rel = -(IMU_Pitch_Rate - chassis_pitch_rate);
+        }
+        else
+        {
+            // 陀螺离线时相对角速度输出 0：不把 -底盘角速度 当成“陀螺相对角速度”
+            // 显示在遥测里；控制侧本来也由 assist=0 挡住。
+            IMU_Yaw_Rate_Rel = 0.0f;
+            IMU_Pitch_Rate_Rel = 0.0f;
+        }
+
+        const uint32_t mask = GIMBAL_TEST_IMU_SPEED_FEEDBACK_MASK;
+        // pitch 零点未锁存时 Now_Pitch_Angle 没有物理意义（投影角 θ 不可信），
+        // 此时即使陀螺在线也只读、不允许接入控制；锁存后下一拍自动允许。
+        const uint8_t pitch_angle_ok = Pitch_Angle_Offset_Locked ? 1U : 0U;
+        const uint8_t use_ok =
+            ((imu_fresh != 0U) && (comp_ok != 0U) && (pitch_angle_ok != 0U)) ? 1U : 0U;
+        IMU_Yaw_Assist = ((use_ok != 0U) && ((mask & 1U) != 0U)) ? 1U : 0U;
+        IMU_Pitch_Assist = ((use_ok != 0U) && ((mask & 2U) != 0U)) ? 1U : 0U;
+        IMU_Active_Flags = (uint8_t)(((imu_fresh != 0U) ? 1U : 0U) |
+                                     ((IMU_Yaw_Assist != 0U) ? 2U : 0U) |
+                                     ((IMU_Pitch_Assist != 0U) ? 4U : 0U));
+    }
 
     if (pitch_latched_now)
     {
@@ -300,6 +397,13 @@ static void Gimbal_Pitch_Apply_Wall_Speed_Limit(
             v_up = v;
         }
     }
+    else
+    {
+        // 2027-01-01 P0：已越过上沿则禁止继续向外（抬头）加速。
+        // 旧实现 d<=0 时保持 MAX_OMEGA_TOTAL(19.5)，越界瞬间反而放开速度上限，
+        // 满杆顶墙会冲到 0.60~0.63 rad 并激起 4~5 Hz 来回振。
+        v_up = 0.0f;
+    }
     const float d_dn = sw_now - GIMBAL_TEST_PITCH_OP_MIN_ANGLE;
     if (d_dn > 0.0f)
     {
@@ -308,6 +412,11 @@ static void Gimbal_Pitch_Apply_Wall_Speed_Limit(
         {
             v_dn = v;
         }
+    }
+    else
+    {
+        // 已越过下沿则禁止继续向外（低头）加速。
+        v_dn = 0.0f;
     }
 
     // 电机编码器域：正 = 低头、负 = 抬头（与俯仰角取反）
@@ -369,11 +478,279 @@ static float Gimbal_Pitch_Limit_Feedforward(float ff_sw, float sw_now,
     return ff_sw;
 }
 
+#if LAUNCHER_BENCH
+/**
+ * @brief 台架模式输出：上电 yaw 回车头、pitch 回水平，随后锁住两轴位置
+ *
+ * 台架在测试发射机构时云台也一起上电，要求两轴像整机松开摇杆一样锁住位置：
+ *   - yaw：用 yaw_heading_raw 车头基准（Posture，仅需编码器）把目标角
+ *     斜坡到最近的车头等价角，到位后目标角冻结；
+ *   - pitch：用 pitch_abs_home_raw 零点把目标角斜坡到水平角，到位后冻结；
+ *   - 两轴都用整机同一套串级位置/速度控制与重力前馈。
+ */
+static float Gimbal_Wrap_Near(float reference, float angle)
+{
+    constexpr float kPi = 3.14159265358979323846f;
+    constexpr float kTwoPi = 6.28318530717958647692f;
+    float d = fmodf(angle - reference, kTwoPi);
+    if (d > kPi) { d -= kTwoPi; }
+    else if (d < -kPi) { d += kTwoPi; }
+    return reference + d;
+}
+
+void Class_Gimbal::Bench_Hold_Output()
+{
+    static bool yaw_ramp_started = false;
+    static bool yaw_ramp_active = false;
+    static uint16_t yaw_ramp_ticks = 0U;
+    static float yaw_goal = 0.0f;
+
+    static bool pitch_ramp_started = false;
+    static bool pitch_ramp_active = false;
+    static uint16_t pitch_ramp_ticks = 0U;
+
+    Gimbal_Control_Type = Gimbal_Control_Type_ANGLE;
+
+    // ── yaw：上电回车头，到位后位置锁定 ──────────────────────────
+    float yaw_ff = 0.0f;
+    const bool yaw_heading_ready =
+        (Posture != nullptr) && (Posture->Get_Heading_Ready() != 0U);
+    if (!yaw_heading_ready)
+    {
+        // 车头基准未建立（编码器未就绪）：目标锁当前角，防止甩动。
+        yaw_ramp_started = false;
+        yaw_ramp_active = false;
+        yaw_ramp_ticks = 0U;
+        Target_Yaw_Angle = Now_Yaw_Angle;
+    }
+    else
+    {
+        if (!yaw_ramp_started)
+        {
+            yaw_ramp_started = true;
+            yaw_ramp_active = true;
+            yaw_ramp_ticks = 0U;
+            Target_Yaw_Angle = Now_Yaw_Angle;
+            yaw_goal = Gimbal_Wrap_Near(Now_Yaw_Angle, Posture->Get_Heading_Position());
+            Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+            Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
+        }
+        if (yaw_ramp_active)
+        {
+            const float d = yaw_goal - Target_Yaw_Angle;
+            const float ad = Math_Abs(d);
+            if (ad <= GIMBAL_TEST_YAW_HOME_BAND)
+            {
+                Target_Yaw_Angle = yaw_goal;
+                yaw_ramp_active = false;
+            }
+            else
+            {
+                float rate = GIMBAL_TEST_YAW_HOME_RAMP_RATE;
+                if (ad < GIMBAL_TEST_YAW_HOME_SLOW_BAND)
+                {
+                    rate *= (ad / GIMBAL_TEST_YAW_HOME_SLOW_BAND);
+                }
+                float step = rate * 0.001f;
+                if (step > ad) { step = ad; }
+                const float signed_step = (d > 0.0f) ? step : -step;
+                Target_Yaw_Angle += signed_step;
+                yaw_ff = signed_step / 0.001f;
+                if (++yaw_ramp_ticks > 8000U)
+                {
+                    Target_Yaw_Angle = yaw_goal;
+                    yaw_ramp_active = false;
+                    yaw_ff = 0.0f;
+                }
+            }
+        }
+        else
+        {
+            // 到位后目标角冻结：等价于整机松开摇杆后的锁角。
+            Target_Yaw_Angle = yaw_goal;
+        }
+    }
+    Target_Yaw_Omega = yaw_ramp_active ? yaw_ff : 0.0f;
+    Motor_Yaw.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+    Motor_Yaw.Set_Target_Angle(Target_Yaw_Angle);
+    Motor_Yaw.Set_Feedforward_Omega(Target_Yaw_Omega);
+    Motor_Yaw.Set_Inertia_Ref_Omega(0.0f);
+    Motor_Yaw.Set_Feedforward_Current(0.0f);
+    Motor_Yaw.Set_ESO_Active(0U);
+
+    // ── pitch：上电回水平，到位后位置锁定 ───────────────────────
+    float pitch_ff = 0.0f;
+    if (!Pitch_Angle_Offset_Locked)
+    {
+        // 零点未锁存前目标锁当前角，避免基准锁上瞬间位置阶跃。
+        pitch_ramp_started = false;
+        pitch_ramp_active = false;
+        pitch_ramp_ticks = 0U;
+        Target_Pitch_Angle = Now_Pitch_Angle;
+        Target_Pitch_Omega = 0.0f;
+        Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+        Motor_Pitch.Set_Target_Angle(-(Target_Pitch_Angle + Pitch_Angle_Offset));
+        Motor_Pitch.Set_Target_Omega(0.0f);
+        Motor_Pitch.Set_Feedforward_Omega(0.0f);
+        Motor_Pitch.Set_Inertia_Ref_Omega(0.0f);
+        Motor_Pitch.Set_Feedforward_Current(0.0f);
+        Motor_Pitch.Set_ESO_Active(0U);
+        Gimbal_Pitch_Gravity_FF = 0.0f;
+        Gimbal_Pitch_Stall_Flag = 0U;
+        return;
+    }
+
+    // 零点锁存后：从当前实际角起步，斜坡走向水平目标。
+    if (!pitch_ramp_started)
+    {
+        pitch_ramp_started = true;
+        pitch_ramp_active = true;
+        pitch_ramp_ticks = 0U;
+        Target_Pitch_Angle = Now_Pitch_Angle;
+        Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
+        Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+    }
+
+    if (pitch_ramp_active)
+    {
+        const float goal = GIMBAL_TEST_PITCH_HOME_ANGLE;
+        const float d = goal - Target_Pitch_Angle;
+        const float ad = Math_Abs(d);
+        if (ad <= GIMBAL_TEST_PITCH_HOME_BAND)
+        {
+            Target_Pitch_Angle = goal;
+            pitch_ramp_active = false;
+        }
+        else
+        {
+            float rate = GIMBAL_TEST_PITCH_HOME_RAMP_RATE;
+            if (ad < GIMBAL_TEST_PITCH_HOME_SLOW_BAND)
+            {
+                rate *= (ad / GIMBAL_TEST_PITCH_HOME_SLOW_BAND);
+            }
+            float step = rate * 0.001f;
+            if (step > ad) { step = ad; }
+            const float signed_step = (d > 0.0f) ? step : -step;
+            Target_Pitch_Angle += signed_step;
+            pitch_ff = signed_step / 0.001f;
+            if (++pitch_ramp_ticks > 5000U)
+            {
+                Target_Pitch_Angle = goal;
+                pitch_ramp_active = false;
+                pitch_ff = 0.0f;
+            }
+        }
+    }
+    else
+    {
+        // 到位后目标角冻结：等价于整机松开摇杆后的锁角。
+        Target_Pitch_Angle = GIMBAL_TEST_PITCH_HOME_ANGLE;
+    }
+
+    Target_Pitch_Omega = 0.0f;
+    Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+    Motor_Pitch.Set_Target_Angle(-(Target_Pitch_Angle + Pitch_Angle_Offset));
+    Motor_Pitch.Set_Target_Omega(0.0f);
+    // 电机编码器域正方向与软件俯仰角相反，斜坡速率前馈取反。
+    Motor_Pitch.Set_Feedforward_Omega(-pitch_ff);
+    Motor_Pitch.Set_ESO_Active(0U);
+    // 操作窗口速度限幅（沿用整机同一套墙的限速）。
+    Gimbal_Pitch_Apply_Wall_Speed_Limit(Motor_Pitch, Now_Pitch_Angle);
+
+    // 重力前馈：与整机同一公式。
+    float gravity_ff = GIMBAL_TEST_PITCH_GRAVITY_FF_SIGN * GIMBAL_TEST_PITCH_GRAVITY_FF *
+                       arm_sin_f32(Now_Pitch_Angle + GIMBAL_TEST_PITCH_GRAVITY_FF_ANGLE_OFFSET);
+    Math_Constrain(&gravity_ff, -GIMBAL_TEST_PITCH_GRAVITY_FF_MAX,
+                   GIMBAL_TEST_PITCH_GRAVITY_FF_MAX);
+    Motor_Pitch.Set_Feedforward_Current(gravity_ff);
+    Gimbal_Pitch_Gravity_FF = gravity_ff;
+    Gimbal_Pitch_Stall_Flag = Motor_Pitch.Get_Stuck_Flag();
+}
+#endif
+
 /**
  * @brief 输出到电机
  */
 void Class_Gimbal::Output()
 {
+#if LAUNCHER_BENCH
+    Bench_Hold_Output();
+#else /* !LAUNCHER_BENCH */
+#if GIMBAL_TRACE_ENABLE
+    if (Bench_ID_Hold() ||
+        (Bench_ID_Driven(BENCH_ID_AXIS_YAW) && Bench_ID_Driven(BENCH_ID_AXIS_PITCH)))
+    {
+        // 台架接管期间关掉 ESO/惯量前馈。
+        Motor_Yaw.Set_ESO_Active(0U);
+        Motor_Pitch.Set_ESO_Active(0U);
+        // 台架辨识接管两轴（含 HOLD）：交互层已把目标锁到当前角并清零积分；
+        // 这里再把云台层的回正/重力前馈/堵转状态清掉，两轴目标对齐实际角，
+        // 避免台架结束切回正常控制时目标跳变。
+        pitch_home_armed = false;
+        pitch_home_just_end = false;
+        pitch_home_ticks = 0U;
+        pitch_home_cooldown = 0U;
+        pitch_home_target = Now_Pitch_Angle;
+        pitch_home_goal = Now_Pitch_Angle;
+
+        Gimbal_Pitch_Stall_Flag = 0U;
+        Gimbal_Pitch_Gravity_FF = 0.0f;
+        Gimbal_Pitch_Home_Ramp_Active = 0U;
+        Pitch_Home_Ramp_Rate = 0.0f;
+
+        Target_Yaw_Angle = Now_Yaw_Angle;
+        Target_Pitch_Angle = Now_Pitch_Angle;
+        Target_Yaw_Omega = 0.0f;
+        Target_Pitch_Omega = 0.0f;
+        Gimbal_Control_Type = Gimbal_Control_Type_ANGLE;
+
+        Motor_Yaw.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+        Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+        Motor_Yaw.Set_Target_Angle(Now_Yaw_Angle);
+        Motor_Pitch.Set_Target_Angle(-(Now_Pitch_Angle + Pitch_Angle_Offset));
+        Motor_Yaw.Set_Target_Omega(0.0f);
+        Motor_Pitch.Set_Target_Omega(0.0f);
+        Motor_Yaw.Set_Feedforward_Omega(0.0f);
+        Motor_Pitch.Set_Feedforward_Omega(0.0f);
+        Motor_Yaw.Set_Inertia_Ref_Omega(0.0f);
+        Motor_Yaw.Set_Feedforward_Current(0.0f);
+        Motor_Pitch.Set_Inertia_Ref_Omega(0.0f);
+        Motor_Pitch.Set_Feedforward_Current(0.0f);
+        Motor_Yaw.Set_Target_Current(0.0f);
+        Motor_Pitch.Set_Target_Current(0.0f);
+        Motor_Yaw.Set_External_Speed_Feedback(0.0f, 0U, 0.0f);
+        Motor_Pitch.Set_External_Speed_Feedback(0.0f, 0U, 0.0f);
+        IMU_Active_Flags = (uint8_t)(IMU_Active_Flags & 1U);
+
+        Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+        Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
+        Motor_Yaw.PID_Current.Set_Integral_Error(0.0f);
+        Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
+        Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+        Motor_Pitch.PID_Current.Set_Integral_Error(0.0f);
+        return;
+    }
+#endif
+
+#if GIMBAL_TRACE_ENABLE
+    // 单轴台架：被驱动轴由电机层直接输出 PRBS；另一轴正常位控保持（pitch 有重力
+    // 前馈），但屏蔽回正与墙回拉，避免保持目标被自动回正改掉。
+    const bool bench_single_axis =
+        (Bench_ID_Driven(BENCH_ID_AXIS_YAW) != Bench_ID_Driven(BENCH_ID_AXIS_PITCH));
+    if (bench_single_axis)
+    {
+        pitch_home_armed = false;
+        pitch_home_just_end = false;
+        pitch_home_ticks = 0U;
+        pitch_home_target = Now_Pitch_Angle;
+        pitch_home_goal = Now_Pitch_Angle;
+        Gimbal_Pitch_Home_Ramp_Active = 0U;
+        Pitch_Home_Ramp_Rate = 0.0f;
+    }
+#else
+    constexpr bool bench_single_axis = false;
+#endif
+
     // pitch 堵转标志：直接取电机层那一套判据（有需求 + 转子没动 + 电流硬顶
     // 持续够久），门槛与口径只在这里定义一次。
     Gimbal_Pitch_Stall_Flag = Motor_Pitch.Get_Stuck_Flag();
@@ -389,6 +766,13 @@ void Class_Gimbal::Output()
 
     if (Gimbal_Control_Type == Gimbal_Control_Type_DISABLE)
     {
+        // 失能/保持模式：陀螺反馈一律退回编码器，避免异常切换。
+        Motor_Yaw.Set_External_Speed_Feedback(0.0f, 0U, 0.0f);
+        Motor_Pitch.Set_External_Speed_Feedback(0.0f, 0U, 0.0f);
+        IMU_Active_Flags = (uint8_t)(IMU_Active_Flags & 1U);
+        // 失能时关掉 ESO/惯量前馈。
+        Motor_Yaw.Set_ESO_Active(0U);
+        Motor_Pitch.Set_ESO_Active(0U);
         // 失能时位置保持而不是"零电流自由滑行"。
         Motor_Yaw.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
         Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
@@ -433,12 +817,33 @@ void Class_Gimbal::Output()
     else if ((Gimbal_Control_Type == Gimbal_Control_Type_ANGLE) ||
              (Gimbal_Control_Type == Gimbal_Control_Type_OMEGA))
     {
+        // 闭环控制时允许 ESO/惯量前馈（两者是否真正生效仍取决于 params.yaml 开关）。
+        // 单轴台架时两轴都按台架处理，关掉。
+        const uint8_t assist_active = bench_single_axis ? 0U : 1U;
+        Motor_Yaw.Set_ESO_Active(assist_active);
+        Motor_Pitch.Set_ESO_Active(assist_active);
         // pitch 永远位控；yaw 按控制类型走位控或速控。
         const bool yaw_speed_only =
             (Gimbal_Control_Type == Gimbal_Control_Type_OMEGA);
         Motor_Yaw.Set_Control_Method(yaw_speed_only ? Motor_DJI_Control_Method_OMEGA
                                                     : Motor_DJI_Control_Method_ANGLE);
         Motor_Pitch.Set_Control_Method(Motor_DJI_Control_Method_ANGLE);
+
+        // ── 云台头陀螺 → 速度环反馈（新方案，默认 mask=0 不启用）──
+        // 单轴台架（assist_active=0）强制回退编码器；陀螺离线/BMI088 世界系无效时
+        // 由 IMU_*_Assist=0 自动回退编码器。
+        const uint8_t yaw_imu_en =
+            ((IMU_Yaw_Assist != 0U) && (assist_active != 0U)) ? 1U : 0U;
+        const uint8_t pitch_imu_en =
+            ((IMU_Pitch_Assist != 0U) && (assist_active != 0U)) ? 1U : 0U;
+        Motor_Yaw.Set_External_Speed_Feedback(
+            IMU_Yaw_Rate_Rel, yaw_imu_en, GIMBAL_TEST_IMU_SPEED_FEEDBACK_BLEND);
+        Motor_Pitch.Set_External_Speed_Feedback(
+            IMU_Pitch_Rate_Rel, pitch_imu_en, GIMBAL_TEST_IMU_SPEED_FEEDBACK_BLEND);
+        // 遥测状态位：bit0 数据新鲜；bit1/2 本拍实际接入对应轴速度环。
+        IMU_Active_Flags = (uint8_t)((IMU_Active_Flags & 1U) |
+                                     ((yaw_imu_en != 0U) ? 2U : 0U) |
+                                     ((pitch_imu_en != 0U) ? 4U : 0U));
 
         // ── 世界系锁角：目标角/前馈换算到电机域 ────────────────────
         // 世界系活跃时（IMU 在线且该轴目标按世界系解释）：
@@ -463,7 +868,8 @@ void Class_Gimbal::Output()
         // ⚠ 这里不能调 _Motor_Nearest_Transposition()。
         {
             // 水平零位没校准前俯仰角没有物理意义，一律不动目标。
-            if (Pitch_Angle_Offset_Locked)
+            // 单轴台架时另一轴按冻结目标保持，不走回正状态机。
+            if (Pitch_Angle_Offset_Locked && !bench_single_axis)
             {
                 if (pitch_home_just_end)
                 {
@@ -510,7 +916,7 @@ void Class_Gimbal::Output()
                     GIMBAL_TEST_PITCH_OP_MIN_ANGLE, GIMBAL_TEST_PITCH_OP_MAX_ANGLE))
                 // 归位斜坡期间墙的回拉不叠加：斜坡本身就在把云台拉回窗口内，
                 // 两项同向相加会把起步速度顶到斜坡速率的两三倍。
-                + ((Gimbal_Pitch_Home_Ramp_Active != 0U)
+                + (((Gimbal_Pitch_Home_Ramp_Active != 0U) || bench_single_axis)
                     ? 0.0f
                     : Gimbal_Pitch_Wall_Recovery(Now_Pitch_Angle,
                         GIMBAL_TEST_PITCH_OP_MIN_ANGLE, GIMBAL_TEST_PITCH_OP_MAX_ANGLE));
@@ -532,7 +938,7 @@ void Class_Gimbal::Output()
         // 环路稳定性，用来压住"底盘一动云台就跟着晃"。
         {
             float yaw_chassis_ff = 0.0f;
-            if ((yaw_world_active != 0U) &&
+            if ((yaw_world_active != 0U) && (assist_active != 0U) &&
                 (Posture != nullptr))
             {
                 float i_ff = -GIMBAL_TEST_YAW_INERTIA *
@@ -561,7 +967,7 @@ void Class_Gimbal::Output()
             // pitch 底盘角加速度惯性前馈：软件俯仰角 = 世界角 - 底盘俯仰角，
             // 电机编码器域再取反 ⇒ 编码器目标加速度 = +α_chassis，力矩 +J*α/kt。
             float pitch_chassis_ff = 0.0f;
-            if ((pitch_world_active != 0U) &&
+            if ((pitch_world_active != 0U) && (assist_active != 0U) &&
                 (Posture != nullptr))
             {
                 float i_ff = GIMBAL_TEST_PITCH_INERTIA *
@@ -579,6 +985,7 @@ void Class_Gimbal::Output()
             Gimbal_Pitch_Gravity_FF = gravity_ff;
         }
     }
+#endif /* !LAUNCHER_BENCH */
 }
 
 /************************ COPYRIGHT(C) USTC-ROBOWALKER **************************/

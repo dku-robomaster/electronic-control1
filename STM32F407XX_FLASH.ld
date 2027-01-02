@@ -149,15 +149,16 @@ SECTIONS
     . = ALIGN(4);
   } >FLASH
 
-  _siccmram = LOADADDR(.ccmram);
-
   /* CCM-RAM section
   *
   * IMPORTANT NOTE!
-  * If initialized variables will be placed in this section,
-  * the startup code needs to be modified to copy the init-values.
+  * Startup code does NOT copy init-values into CCMRAM, so this section is
+  * NOLOAD: uninitialized buffers (e.g. the gimbal bench 1 kHz capture buffer)
+  * live in CCMRAM without consuming a 36 KB zero-filled load image in FLASH.
+  * Any initialized variable placed in .ccmram must be initialized explicitly
+  * in code (do not rely on startup copy).
   */
-  .ccmram :
+  .ccmram (NOLOAD) :
   {
     . = ALIGN(4);
     _sccmram = .;       /* create a global symbol at ccmram start */
@@ -166,7 +167,7 @@ SECTIONS
 
     . = ALIGN(4);
     _eccmram = .;       /* create a global symbol at ccmram end */
-  } >CCMRAM AT> FLASH
+  } >CCMRAM
 
   /* used by the startup to initialize data */
   _sidata = LOADADDR(.data);

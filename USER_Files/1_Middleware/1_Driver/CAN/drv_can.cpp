@@ -12,6 +12,7 @@
 
 #include "drv_can.h"
 #include "4_Interaction/config/launcher_bench_config.h"
+#include "2_Device/AHRS/DM_IMU_L1/dvc_dm_imu_l1.h"
 
 /* 私有宏定义 -- */
 
@@ -737,7 +738,9 @@ void TIM_CAN_PeriodElapsedCallback()
     //   下一个命令周期只能跳过 —— 有效命令频率会掉到 250 Hz。
     // 台架版只初始化 CAN1，只回收 CAN1；正常版两条总线都回收。
 #if LAUNCHER_BENCH
+    // 台架版：CAN1（发射机构+Pitch）与 CAN2（Yaw）都回收邮箱。
     CAN_Tx_Mailbox_Poll(&hcan1, CAN_BUS_1);
+    CAN_Tx_Mailbox_Poll(&hcan2, CAN_BUS_2);
 #else
     CAN_Tx_Mailbox_Poll(&hcan1, CAN_BUS_1);
     CAN_Tx_Mailbox_Poll(&hcan2, CAN_BUS_2);
@@ -777,13 +780,17 @@ void TIM_CAN_PeriodElapsedCallback()
 
 #if LAUNCHER_BENCH
     // ── 台架版 CAN1：发射机构 0x1FF（拨盘 0x205 + 摩擦轮 0x206/0x207）──
-    // 台架只初始化发射机构，三台电机互换后都在 CAN1 上。
+    // 台架同时驱动云台 pitch（0x20A）与 yaw（0x209），命令帧都在 0x2FE：
+    //   CAN1: Pitch bytes 2~3 + 发射机构 0x1FF
+    //   CAN2: Yaw   bytes 0~1
+    // 两轴指令字节互相同步到两条总线，电调接错总线也能收到自己的那份。
     CAN1_Tx_Last_Attempt_Tick = HAL_GetTick();
     CAN_Send_Data(&hcan1, 0x1ff, CAN1_0x1ff_Tx_Data, 8);
+    CAN1_0x2fe_Tx_Data[0] = CAN2_0x2fe_Tx_Data[0];
+    CAN1_0x2fe_Tx_Data[1] = CAN2_0x2fe_Tx_Data[1];
+    CAN_Send_Data(&hcan1, 0x2fe, CAN1_0x2fe_Tx_Data, 8);
 
-    // ── CAN1 看门狗：发得出但上不去总线 ⇒ 外设状态卡死 ⇒ 自愈 ──────
-    // 判据：最近一次【尝试发送】在 300 ms 以内（说明还在发），
-    //       但最近一次【成功上总线】在 300 ms 以外（说明一帧都没成）。
+    // ── CAN1 看门狗 ──────────────────────────────────────────────
     {
         static uint32_t last_watchdog_tick = 0U;
         const uint32_t now = HAL_GetTick();
@@ -794,6 +801,27 @@ void TIM_CAN_PeriodElapsedCallback()
                 (now - CAN1_Tx_HW_Last_Tick) > 300U)
             {
                 CAN_Recover_Bus(&hcan1, CAN_BUS_1);
+            }
+        }
+    }
+
+    // ── 台架版 CAN2：云台 Yaw 0x2FE（GM6020 0x209，2023 电流驱动，bytes 0~1）──
+    CAN2_Tx_Last_Attempt_Tick = HAL_GetTick();
+    CAN2_0x2fe_Tx_Data[2] = CAN1_0x2fe_Tx_Data[2];
+    CAN2_0x2fe_Tx_Data[3] = CAN1_0x2fe_Tx_Data[3];
+    CAN_Send_Data(&hcan2, 0x2fe, CAN2_0x2fe_Tx_Data, 8);
+
+    // ── CAN2 看门狗：与 CAN1 对称 ────────────────────────────────
+    {
+        static uint32_t last_watchdog_tick = 0U;
+        const uint32_t now = HAL_GetTick();
+        if ((now - last_watchdog_tick) >= 100U)
+        {
+            last_watchdog_tick = now;
+            if ((now - CAN2_Tx_Last_Attempt_Tick) < 300U &&
+                (now - CAN2_Tx_HW_Last_Tick) > 300U)
+            {
+                CAN_Recover_Bus(&hcan2, CAN_BUS_2);
             }
         }
     }
@@ -884,6 +912,16 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
         if (HAL_CAN_GetRxMessage(hcan, CAN_FILTER_FIFO0, &CAN1_Manage_Object.Rx_Buffer.Header, CAN1_Manage_Object.Rx_Buffer.Data) == HAL_OK)
         {
             const uint32_t tick = HAL_GetTick();
+            // 云台头 DM-IMU-L1 角速度帧（0x2C，主动上报 500 Hz）：只读解码，不参与发电
+            if (CAN1_Manage_Object.Rx_Buffer.Header.StdId == DM_IMU_L1_CAN_MST_ID)
+            {
+                DM_IMU_L1.CAN_Rx_ISR(
+                    (uint32_t)CAN1_Manage_Object.Rx_Buffer.Header.StdId,
+                    (uint8_t)((CAN1_Manage_Object.Rx_Buffer.Header.IDE == CAN_ID_STD) ? 0U : 1U),
+                    (uint8_t)((CAN1_Manage_Object.Rx_Buffer.Header.RTR == CAN_RTR_DATA) ? 0U : 1U),
+                    (uint8_t)CAN1_Manage_Object.Rx_Buffer.Header.DLC,
+                    CAN1_Manage_Object.Rx_Buffer.Data, tick);
+            }
             if (CAN1_Manage_Object.Rx_Buffer.Header.StdId == 0x209U)
             {
                 ++CAN1_Yaw_Rx_Count;
@@ -936,6 +974,16 @@ void HAL_CAN_RxFifo0MsgPendingCallback(CAN_HandleTypeDef *hcan)
                                  &CAN2_Manage_Object.Rx_Buffer.Header,
                                  CAN2_Manage_Object.Rx_Buffer.Data) == HAL_OK)
         {
+            // DM-IMU-L1 若改接到 CAN2，也在这里只读解码（当前实际接 CAN1）
+            if (CAN2_Manage_Object.Rx_Buffer.Header.StdId == DM_IMU_L1_CAN_MST_ID)
+            {
+                DM_IMU_L1.CAN_Rx_ISR(
+                    (uint32_t)CAN2_Manage_Object.Rx_Buffer.Header.StdId,
+                    (uint8_t)((CAN2_Manage_Object.Rx_Buffer.Header.IDE == CAN_ID_STD) ? 0U : 1U),
+                    (uint8_t)((CAN2_Manage_Object.Rx_Buffer.Header.RTR == CAN_RTR_DATA) ? 0U : 1U),
+                    (uint8_t)CAN2_Manage_Object.Rx_Buffer.Header.DLC,
+                    CAN2_Manage_Object.Rx_Buffer.Data, HAL_GetTick());
+            }
             // DLC 必须是 8：电调反馈固定 8 字节，短帧说明这一帧不完整
             if (CAN2_Manage_Object.Rx_Buffer.Header.DLC == 8U)
             {

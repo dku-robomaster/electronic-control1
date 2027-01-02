@@ -42,6 +42,15 @@
                 "BOOSTER_HEAT_ENABLE": "OFF",
                 "GIMBAL_TRACE_ENABLE": "OFF"
             }
+        },
+        {
+            "name": "Calib",
+            "inherits": "default",
+            "cacheVariables": {
+                "CMAKE_BUILD_TYPE": "Debug",
+                "GIMBAL_CALIB_MODE": "ON",
+                "GIMBAL_TRACE_ENABLE": "OFF"
+            }
         }
     ],
     "buildPresets": [
@@ -60,6 +69,10 @@
         {
             "name": "Bench",
             "configurePreset": "Bench"
+        },
+        {
+            "name": "Calib",
+            "configurePreset": "Calib"
         }
     ]
 }

@@ -26,6 +26,7 @@
 #include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
 #include "3_Chariot/1_Module/Chassis/crt_chassis.h"
 #include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_trace.h"
+#include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_bench_id.h"
 #include "4_Interaction/robot/ita_robot.h"
 #include "1_Middleware/1_Driver/UART/drv_uart.h"
 extern volatile uint8_t DR16_Launcher_RB;
@@ -152,7 +153,6 @@ constexpr uint32_t kSramEndAddress = 0x20020000UL;
         : "memory");
     __builtin_unreachable();
 }
-
 
 /* USER CODE END PV */
 
@@ -285,7 +285,10 @@ void CAN_Chassis_Yaw_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 
 #if LAUNCHER_BENCH
 /**
- * @brief 台架版 CAN1 接收回调 —— 只接发射机构三台电机（0x205 / 0x206 / 0x207）
+ * @brief 台架版 CAN1/CAN2 接收回调 —— 发射机构三台电机（0x205 / 0x206 / 0x207）
+ *        + 云台两轴（0x209 Yaw / 0x20A Pitch）
+ * @note CAN1 = 发射机构 + Pitch，CAN2 = Yaw（与整机一致）；Yaw/Pitch 反馈两条
+ *       总线都收，电调接错总线也能解析。
  */
 void CAN_Launcher_Bench_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 {
@@ -306,6 +309,16 @@ void CAN_Launcher_Bench_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
             robot.Booster.Motor_Friction_Right.CAN_RxCpltCallback(Rx_Buffer->Data);
         }
         break;
+        case (0x209):
+        {
+            robot.Gimbal.Motor_Yaw.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
+        case (0x20A):
+        {
+            robot.Gimbal.Motor_Pitch.CAN_RxCpltCallback(Rx_Buffer->Data);
+        }
+        break;
         default:
             break;
     }
@@ -313,10 +326,9 @@ void CAN_Launcher_Bench_Call_Back(Struct_CAN_Rx_Buffer *Rx_Buffer)
 #endif
 
 /**
- * @brief USART1 接收回调 —— DR16 遥控器 （DMA 空闲中断）
- * @note DR16 实例由 Class_Robot 持有 (robot.DR16), 其 Init() 在 robot.Init()
- *
- * 内部完成，把 UART_Manage_Object 指向 &UART1_Manage_Object.
+ * @brief DR16 遥控器接收回调（USART1，DMA 空闲中断）
+ * @note DR16 实例由 Class_Robot 持有 (robot.DR16), 其 Init(&huart1) 在 robot.Init()
+ * 内部完成，把 UART_Manage_Object 指向 &UART1_Manage_Object。
  * 此处直接把 DMA 收下来的 buffer 喂给 robot.DR16,
  */
 void UART_DR16_Call_Back(uint8_t *Buffer, uint16_t Length)
@@ -361,15 +373,17 @@ int main(void)
   MX_GPIO_Init();
   MX_DMA_Init();
 #if LAUNCHER_BENCH
-  // 台架版：只开 CAN1（发射机构）和 USART1（COM5，DR16 链路）。
+  // 台架版：CAN1 = 发射机构 + 云台 Pitch，CAN2 = 云台 Yaw；USART1 走 DR16 链路。
   MX_CAN1_Init();
+  MX_CAN2_Init();
   MX_USART1_UART_Init();
   MX_TIM2_Init();
 #else
   MX_CAN1_Init();
   MX_CAN2_Init();
-  MX_USART1_UART_Init();
+  // DR16 手柄 / 遥测：USART1（huart1，程序里的 1 / 硬件 UART2）；
   // Manifold 视觉链路 2026-12-24 起改走 CAN1（分片 0x310/0x311），USART6 不再初始化。
+  MX_USART1_UART_Init();
   MX_TIM2_Init();
   MX_SPI1_Init();
 #endif
@@ -377,19 +391,24 @@ int main(void)
 #if LAUNCHER_BENCH
   robot.Init();
   CAN_Init(&hcan1, CAN_Launcher_Bench_Call_Back);
+  CAN_Init(&hcan2, CAN_Launcher_Bench_Call_Back);
   UART_Init(&huart1, UART_DR16_Call_Back, 64);
 #else
   robot.Init();
-  // CAN1 = 发射机构（0x205~0x207）+ 云台 Pitch（0x20A）；CAN2 = 底盘 4 轮（0x201~0x204）+ 云台 Yaw（0x209）。
+  // 2026-12-23 CAN1/CAN2 互换：
+  //   CAN1 = 发射机构（0x205~0x207）+ 云台 Pitch（0x20A）
+  //          + Manifold 视觉分片（0x310/0x311，2026-12-24 新增）
+  //   CAN2 = 底盘 4 轮（0x201~0x204）+ 云台 Yaw（0x209）
   CAN_Init(&hcan1, CAN_Booster_Pitch_Call_Back);
   CAN_Init(&hcan2, CAN_Chassis_Yaw_Call_Back);
-  // DR16 手柄/遥测走 USART1（PB7 RX / PA9 TX，64 字节缓冲）；
+  // DR16 手柄/遥测走 USART1（PB7 RX / PA9 TX，64 字节缓冲）。
   // Manifold 视觉链路走 CAN1，不再有 UART 初始化/回调。
   UART_Init(&huart1, UART_DR16_Call_Back, 64);
 #endif
 
 #if GIMBAL_TRACE_ENABLE
   Gimbal_Trace_Init();
+  Bench_ID_Init();
 #endif
   // TIM2 is configured for 1 kHz. The callback owns all robot/gimbal periodic tasks.
   TIM_Init(&htim2, Robot_TIM2_PeriodElapsedCallback);
@@ -417,7 +436,7 @@ int main(void)
       }
 
 #if LAUNCHER_BENCH
-      // 台架遥测：与正常版同一条 USART1（COM5）DR16 遥测通道
+      // 台架遥测：与正常版同一条 USART1 DR16 遥测通道
       {
         constexpr uint32_t kBenchTelemetryPeriodMs = 25U;
         static uint32_t last_bench_telemetry_tick = 0U;
@@ -465,17 +484,35 @@ int main(void)
 #else
       // 回传画图数据给上位机（USART1 的发送方向 PA9 -> dr16_bridge.py 的画图窗口）
       {
-        // 诊断缓冲导出走同一条 USART1，导出期间让出串口。
+        extern volatile uint8_t DR16_Launcher_RT;
+        extern volatile uint8_t Gimbal_Vision_Driving;
+        extern volatile uint8_t Gimbal_Debug_Input_Ok;
+        extern volatile uint8_t Gimbal_Debug_Motors_Ok;
+
+        extern volatile uint8_t Gimbal_Debug_Control_Type;
+        // yaw 回车头状态
+        extern volatile uint8_t Gimbal_Yaw_Home_State;
+        // 云台归位状态
+        extern volatile uint8_t Gimbal_Pitch_Home_State;
+
+        // 诊断缓冲 / 台架辨识导出走同一条 USART1：任一导出或台架采集进行时
+        // 暂停整车遥测，且两个 service 互斥，避免同一条串口被两路分片交叉。
 #if GIMBAL_TRACE_ENABLE
-        const bool trace_dumping = Gimbal_Trace_Service();
+        const bool bench_busy = Bench_ID_Busy();
+        const bool bench_dumping = Bench_ID_Service();
+        const bool trace_dumping =
+            (!bench_busy && !bench_dumping) ? Gimbal_Trace_Service() : false;
 #else
+        const bool bench_busy = false;
+        const bool bench_dumping = false;
         const bool trace_dumping = false;
 #endif
 
       // 发送周期 150 ms。
         constexpr uint32_t kTelemetryPeriodMs = 150U;
         static uint32_t last_telemetry_tick = 0;
-        if (!trace_dumping && (HAL_GetTick() - last_telemetry_tick >= kTelemetryPeriodMs))
+        if (!trace_dumping && !bench_busy && !bench_dumping &&
+            (HAL_GetTick() - last_telemetry_tick >= kTelemetryPeriodMs))
         {
           last_telemetry_tick = HAL_GetTick();
           // 回传 9 个电机的当前转速 (mrad/s) + 底盘 IMU 的 Yaw 角 (deg)。

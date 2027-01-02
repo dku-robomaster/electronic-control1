@@ -12,6 +12,12 @@
 #include <stdint.h>
 #include "params_generated.h"
 
+// 云台手转标定模式（独立构建 preset：Calib，CMake 传 GIMBAL_CALIB_MODE=1）。
+// 默认 0：正常控制固件。标定构建只保留云台解算/遥测，两轴零力矩、全车执行器零输出。
+#ifndef GIMBAL_CALIB_MODE
+#define GIMBAL_CALIB_MODE 0
+#endif
+
 // 云台控制器与电机驱动两个编译单元共用本文件。
 #define GIMBAL_MECHANISM_READY 1U
 
@@ -163,6 +169,36 @@
 #define GIMBAL_TEST_PITCH_SPEED_NOTCH_HZ (Params::gimbal_pitch_speed_notch_hz)
 // pitch 速度反馈陷波器品质因数。
 #define GIMBAL_TEST_PITCH_SPEED_NOTCH_Q (Params::gimbal_pitch_speed_notch_q)
+// v15：pitch 第二级速度反馈陷波器（0 = 关闭；机械更换后按实测模态重新填）。
+#define GIMBAL_TEST_PITCH_SPEED_NOTCH2_HZ (Params::gimbal_pitch_speed_notch2_hz)
+#define GIMBAL_TEST_PITCH_SPEED_NOTCH2_Q (Params::gimbal_pitch_speed_notch2_q)
+// v20：pitch 第三级速度反馈陷波器（串联在前两级之后，0 = 关闭）。
+// 低延迟反馈下 42 Hz 结构模态会进入环路；第三级对准该模态，
+// 与 21 Hz / 11.7 Hz 两级一起把 10~70 Hz 的环路增益压住。
+#define GIMBAL_TEST_PITCH_SPEED_NOTCH3_HZ (Params::gimbal_pitch_speed_notch3_hz)
+#define GIMBAL_TEST_PITCH_SPEED_NOTCH3_Q (Params::gimbal_pitch_speed_notch3_q)
+// v20：pitch 位置环纠偏输出（Target_Omega）陷波器（0 = 关闭）。
+// pitch 位置反馈不过速度反馈陷波；提高 K 并缩短角度滤波后，11.5 Hz 模态在
+// 位置→速度指令路径上的环路增益会超过 1，必须单独在角度输出路径衰减。
+#define GIMBAL_TEST_PITCH_ANGLE_OUT_NOTCH_HZ (Params::gimbal_pitch_angle_out_notch_hz)
+#define GIMBAL_TEST_PITCH_ANGLE_OUT_NOTCH_Q (Params::gimbal_pitch_angle_out_notch_q)
+// v15：yaw 速度反馈陷波器（0 = 关闭；中心频率/品质因数随机械装配调整）。
+#define GIMBAL_TEST_YAW_SPEED_NOTCH_HZ (Params::gimbal_yaw_speed_notch_hz)
+#define GIMBAL_TEST_YAW_SPEED_NOTCH_Q (Params::gimbal_yaw_speed_notch_q)
+// v16：yaw 第二级速度反馈陷波器（串联在第一级之后，0 = 关闭）。
+// v15 实车 trace 读到两个转子侧模态簇（38.5~40.8 Hz 与 55~67 Hz），单个 46 Hz 陷波
+// 对两簇分别只压约 4 dB / 1 dB，故改为 41 Hz + 62 Hz 两级并联覆盖。
+#define GIMBAL_TEST_YAW_SPEED_NOTCH2_HZ (Params::gimbal_yaw_speed_notch2_hz)
+#define GIMBAL_TEST_YAW_SPEED_NOTCH2_Q (Params::gimbal_yaw_speed_notch2_q)
+// v20：yaw 第三级速度反馈陷波器（串联在前两级之后，0 = 关闭）。
+// 覆盖 65 Hz 转子侧模态，并与 33 Hz / 46.5 Hz 两级形成 25~80 Hz 连续宽覆盖。
+#define GIMBAL_TEST_YAW_SPEED_NOTCH3_HZ (Params::gimbal_yaw_speed_notch3_hz)
+#define GIMBAL_TEST_YAW_SPEED_NOTCH3_Q (Params::gimbal_yaw_speed_notch3_q)
+// v17：yaw 位置环纠偏输出（Target_Omega，两级低通之后）的陷波器（0 = 关闭）。
+// 位置环用真实编码器角反馈，不经速度反馈陷波；刚度提高后结构模态在位置→电流
+// 路径上的环路增益会抬高，这里只衰减模态频段，避免位置环自己激起 30~60 Hz 振荡。
+#define GIMBAL_TEST_YAW_ANGLE_OUT_NOTCH_HZ (Params::gimbal_yaw_angle_out_notch_hz)
+#define GIMBAL_TEST_YAW_ANGLE_OUT_NOTCH_Q (Params::gimbal_yaw_angle_out_notch_q)
 // 零目标反向制动的最高介入速度, rad/s：超过它就不再介入。
 #define GIMBAL_TEST_ZERO_BRAKE_MAX_OMEGA (Params::gimbal_zero_brake_max_omega)
 
@@ -219,6 +255,10 @@
 #define GIMBAL_TEST_ANGLE_I_REST_DEADBAND (Params::gimbal_angle_i_rest_deadband)
 #define GIMBAL_TEST_ANGLE_I_REST_SPEED (Params::gimbal_angle_i_rest_speed)
 #define GIMBAL_TEST_ANGLE_I_REST_DECAY (Params::gimbal_angle_i_rest_decay)
+// 位置积分反向泄放速率, rad/s per s（两轴共用；0 = 关闭）
+#define GIMBAL_TEST_ANGLE_I_REVERSE_BLEED_RATE (Params::gimbal_angle_i_reverse_bleed_rate)
+// 位置积分反向泄放的最小反向误差门限, rad（两轴共用）
+#define GIMBAL_TEST_ANGLE_I_REVERSE_BLEED_MIN_ERR (Params::gimbal_angle_i_reverse_bleed_min_err)
 // 归位/复位整定用的积分增益：位置误差还没进带内时用它，快一倍。
 #define GIMBAL_TEST_ANGLE_KI_BOOST (Params::gimbal_angle_ki_boost)
 // 归位整段用的位置环比例增益, rad/s per rad。
@@ -279,6 +319,8 @@
 #define GIMBAL_TEST_DELIVERY_CHECK_TICKS ((uint32_t)Params::gimbal_delivery_check_ticks)
 // 交付失效的快速门限，控制拍(1 kHz)。20 ms。
 #define GIMBAL_TEST_DELIVERY_FAST_TICKS ((uint32_t)Params::gimbal_delivery_fast_ticks)
+// pitch 交付失效锁存后的自动重试冷却拍数, 1 ms 一拍。
+#define GIMBAL_TEST_PITCH_DELIVERY_RETRY_TICKS ((uint32_t)Params::gimbal_pitch_delivery_retry_ticks)
 
 // 编码器线数与单线弧度。
 #define GIMBAL_TEST_ENCODER_LINES_PER_REV ((uint32_t)Params::gimbal_encoder_lines_per_rev)
@@ -335,8 +377,11 @@ static_assert((int)(GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA * 0.010f /
 #define GIMBAL_TEST_SPEED_I_REVERSE_FREEZE (Params::gimbal_speed_i_reverse_freeze)  // rad/s
 
 /**
- * 惯量前馈：参考角加速度前馈（J*alpha_ref/kt），只依赖参考量、不改闭环稳定性。
- * 参数在 params.yaml；把 *_inertia_ff_gain 改为 0 即关闭。
+ * 最优方案：惯量前馈 + 扩张状态观测器（ESO）
+ * 2026-12-26 起按"保守档"启用：惯量前馈 gain=1.0（限幅 yaw 0.3 / pitch 0.2 A）、
+ * ESO enable=1（yaw 15 / pitch 20 rad/s、gain 0.5、补偿限幅 0.25 N·m）。
+ * 参数全在 params.yaml；把 *_inertia_ff_gain / *_eso_enable 改回 0 即回退到未启用行为。
+ * J 尚未带载辨识（台架入口 X+START+Q/E，见 gimbal_sim/BENCH_6020.md）。
  */
 // GM6020 力矩常数, N·m/A
 #define GIMBAL_TEST_MOTOR_KT (Params::gimbal_motor_kt)
@@ -351,5 +396,36 @@ static_assert((int)(GIMBAL_TEST_BREAKAWAY_MOVING_OMEGA * 0.010f /
 #define GIMBAL_TEST_PITCH_INERTIA_FF_MAX (Params::gimbal_pitch_inertia_ff_max)
 // 参考角加速度低通时间常数, s
 #define GIMBAL_TEST_INERTIA_FF_FILTER_TAU (Params::gimbal_inertia_ff_filter_tau)
+// ESO 开关（1 = 开）
+#define GIMBAL_TEST_YAW_ESO_ENABLE (Params::gimbal_yaw_eso_enable)
+#define GIMBAL_TEST_PITCH_ESO_ENABLE (Params::gimbal_pitch_eso_enable)
+// ESO 观测带宽, rad/s
+#define GIMBAL_TEST_YAW_ESO_BANDWIDTH (Params::gimbal_yaw_eso_bandwidth)
+#define GIMBAL_TEST_PITCH_ESO_BANDWIDTH (Params::gimbal_pitch_eso_bandwidth)
+// ESO 补偿比例 / 扰动限幅 (N·m) / 补偿限幅 (N·m) / 补偿斜率 (N·m/s) / 摩擦平滑速度 (rad/s)
+#define GIMBAL_TEST_ESO_GAIN (Params::gimbal_eso_gain)
+#define GIMBAL_TEST_ESO_DISTURB_LIMIT (Params::gimbal_eso_disturb_limit)
+#define GIMBAL_TEST_ESO_COMP_LIMIT (Params::gimbal_eso_comp_limit)
+#define GIMBAL_TEST_ESO_COMP_SLEW (Params::gimbal_eso_comp_slew)
+#define GIMBAL_TEST_ESO_FRICTION_VC (Params::gimbal_eso_friction_vc)
+
+// ── 云台头 DM-IMU-L1（CAN1 0x2C，角速度 500 Hz）新方案参数 ──────────
+// 速度环反馈接入掩码：bit0=yaw，bit1=pitch，0=只读不改控制（默认）。
+#define GIMBAL_TEST_IMU_SPEED_FEEDBACK_MASK ((uint32_t)Params::gimbal_imu_speed_feedback_mask)
+// 陀螺反馈与编码器反馈的混合比例：0=纯编码器，1=纯陀螺。
+#define GIMBAL_TEST_IMU_SPEED_FEEDBACK_BLEND (Params::gimbal_imu_speed_feedback_blend)
+// 混合比例变化率, 1/s（接入/退出时平滑过渡）。
+#define GIMBAL_TEST_IMU_BLEND_RAMP_RATE (Params::gimbal_imu_blend_ramp_rate)
+// 陀螺角速度一阶低通时间常数, s。
+#define GIMBAL_TEST_IMU_RATE_LPF_TAU (Params::gimbal_imu_rate_lpf_tau)
+// 陀螺帧超时判据, ms。
+#define GIMBAL_TEST_IMU_TIMEOUT_MS ((uint32_t)Params::gimbal_imu_timeout_ms)
+// 陀螺量程, dps。
+#define GIMBAL_TEST_IMU_GYRO_FS_DPS (Params::gimbal_imu_gyro_fs_dps)
+// 投影符号校准（+1/-1）。
+#define GIMBAL_TEST_IMU_YAW_SIGN (Params::gimbal_imu_yaw_sign)
+#define GIMBAL_TEST_IMU_PITCH_SIGN (Params::gimbal_imu_pitch_sign)
+// 相对角速度是否扣除底盘角速度（1=扣，需 BMI088 世界系有效；0=不扣，仅静止台架）。
+#define GIMBAL_TEST_IMU_CHASSIS_RATE_COMP_ENABLE ((uint32_t)Params::gimbal_imu_chassis_rate_comp_enable)
 
 #endif

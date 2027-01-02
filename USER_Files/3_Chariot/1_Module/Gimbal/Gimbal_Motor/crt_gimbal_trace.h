@@ -38,7 +38,19 @@
 #define GIMBAL_TRACE_CH_I_CMD       10U  // 速度环输出电流, A
 #define GIMBAL_TRACE_CH_I_FB        11U  // 电调反馈电流, A
 #define GIMBAL_TRACE_CH_OMEGA_ESC   12U  // 电调回传转速, rad/s
-#define GIMBAL_TRACE_CHANNEL_NUM    13U
+/* 2027-01-01：pitch 轴 6 路，与 yaw 同拍写在同一行（导出顺序即下标顺序） */
+#define GIMBAL_TRACE_CH_PITCH_TARGET    13U  // pitch 目标角（电机域）, rad
+#define GIMBAL_TRACE_CH_PITCH_NOW       14U  // pitch 实际角（电机域）, rad
+#define GIMBAL_TRACE_CH_PITCH_SPEED_FB  15U  // pitch 速度反馈（环内用值）, rad/s
+#define GIMBAL_TRACE_CH_PITCH_SPEED_TGT 16U  // pitch 总速度目标（含前馈/限幅）, rad/s
+#define GIMBAL_TRACE_CH_PITCH_I_CMD     17U  // pitch 总电流指令（含重力/摩擦前馈）, A
+#define GIMBAL_TRACE_CH_PITCH_I_FB      18U  // pitch 电调反馈电流, A
+/* 2027-01-02：云台头 DM-IMU-L1 新方案 4 路（导出顺序即下标顺序） */
+#define GIMBAL_TRACE_CH_IMU_YAW_REL     19U  // 陀螺 yaw 相对角速度（电机域，送速度环的值）, rad/s
+#define GIMBAL_TRACE_CH_IMU_PITCH_REL   20U  // 陀螺 pitch 相对角速度（电机域，送速度环的值）, rad/s
+#define GIMBAL_TRACE_CH_YAW_FB_USED     21U  // yaw 速度环实际反馈（编码器/陀螺混合后）, rad/s
+#define GIMBAL_TRACE_CH_PITCH_FB_USED   22U  // pitch 速度环实际反馈（编码器/陀螺混合后）, rad/s
+#define GIMBAL_TRACE_CHANNEL_NUM        23U
 
 /* 缓冲深度：1024 拍 = 1.024 s @ 1 kHz */
 #define GIMBAL_TRACE_DEPTH          1024U
@@ -54,7 +66,16 @@ void Gimbal_Trace_Init(void);
 void Gimbal_Trace_Push(float enc_raw, float omega_raw3, float omega_slow,
                        float omega_lsq, float omega_fb, float yaw_target,
                        float yaw_now, float pos_err, float pos_out,
-                       float i_cmd, float i_fb, float omega_esc);
+                       float i_cmd, float i_fb, float omega_esc,
+                       float imu_yaw_rel, float yaw_fb_used);
+
+/**
+ * @brief 1 kHz 写入 pitch 轴 6 路到刚写入的同一拍（紧随 yaw Push 调用）
+ */
+void Gimbal_Trace_Push_Pitch(float pitch_target, float pitch_now,
+                             float pitch_speed_fb, float pitch_speed_tgt,
+                             float pitch_i_cmd, float pitch_i_fb,
+                             float imu_pitch_rel, float pitch_fb_used);
 
 /**
  * @brief 振荡检测器每完成一个统计窗口调用一次
@@ -62,6 +83,14 @@ void Gimbal_Trace_Push(float enc_raw, float omega_raw3, float omega_slow,
  * @param detected 该窗口是否检出振荡
  */
 void Gimbal_Trace_Report_Oscillation(bool detected);
+
+/**
+ * @brief 手动请求冻结当前缓冲并导出（调试用，不影响控制）
+ *
+ * RECORDING 且已攒够样本 -> 立即冻结导出过去 1.024 s 的波形；
+ * COOLDOWN -> 重新武装并清空缓冲（再按一次即可冻结）。
+ */
+void Gimbal_Trace_Request_Dump(void);
 
 /**
  * @brief 主循环调用：正在导出时发一片数据

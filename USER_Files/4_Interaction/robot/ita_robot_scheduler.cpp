@@ -30,6 +30,13 @@ void Robot_TIM2_PeriodElapsedCallback(void)
         return;
     }
 
+#if GIMBAL_CALIB_MODE
+    // 云台手转标定模式：1 ms 回调里已把 CAN 指令缓冲清零，这里只补发零指令；
+    // 不跑 2 ms 底盘控制、不跑 100 ms 存活状态机，避免任何执行器被驱动。
+    TIM_CAN_PeriodElapsedCallback();
+    return;
+#endif
+
     // Chassis feedback/control is intentionally updated every 2 ms, before TX.
     if (++divider_2ms >= 2U)
     {

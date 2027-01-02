@@ -497,6 +497,7 @@ void Class_DR16::Send_Telemetry(const float *values, uint8_t num)
         num = DR16_TELEMETRY_MAX_CHANNEL;
     }
 
+    // 一行最坏 ≈ 通道数 × 13 字节（103 路约 1.34 kB，2 M 波特阻塞约 6.7 ms，150 ms 一次）。
     // 这里**故意不用** UART_Manage_Object 和 DMA 发送。
     // 原因有两个，都是实测踩过的：
     //   ① UART_Manage_Object->UART_Handler 依赖 DR16.Init() 先于 UART_Init() 的调用顺序，

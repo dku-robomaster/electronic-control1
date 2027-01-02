@@ -42,6 +42,7 @@ file(GLOB APP_SRCS_CONFIGURE_DEPENDS
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/Motor/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/Referee/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/AHRS/AHRS_BMI088/*.cpp
+    ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/2_Device/AHRS/DM_IMU_L1/*.cpp
     # Serialplot 已并入 USART1（跟手柄回传共用），模块删掉，这里不再编译
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/3_Chariot/1_Module/Booster/*.cpp
     ${CMAKE_CURRENT_SOURCE_DIR}/../../USER_Files/3_Chariot/1_Module/Booster/Booster_Motor/*.cpp
@@ -150,15 +151,16 @@ endif()
 # ---------------------------------------------------------------------------
 # 发射机构台架固件开关
 #
-#   cmake --preset Bench   → 只初始化发射机构（CAN1 三台电机，2026-12-23 与 CAN2 互换后）+ USART1（COM5）DR16 链路
-#   无底盘、无云台、无 IMU、无视觉；热量机制强制关闭。
+#   cmake --preset Bench   → 发射机构（CAN1 三台电机）+ 云台两轴（CAN2 yaw 回车头 / CAN1 pitch 回水平，到位后锁角）
+#                            + USART1（COM5）DR16 链路
+#   无底盘、无 IMU、无视觉；热量机制强制关闭。
 # ---------------------------------------------------------------------------
 if(LAUNCHER_BENCH STREQUAL "ON")
     if(BOOSTER_HEAT_ENABLE STREQUAL "ON")
         message(FATAL_ERROR "台架版不做热量：BOOSTER_HEAT_ENABLE 不能同时为 ON")
     endif()
     target_compile_definitions(stm32cubemx INTERFACE LAUNCHER_BENCH=1)
-    message(STATUS ">>> 发射机构台架固件：仅发射机构，无云台/底盘，无热量 <<<")
+    message(STATUS ">>> 发射机构台架固件：发射机构 + 云台两轴归位锁角，无底盘/IMU/视觉，无热量 <<<")
 endif()
 
 # ---------------------------------------------------------------------------
@@ -184,6 +186,30 @@ if(GIMBAL_TRACE_ENABLE STREQUAL "ON")
 elseif(GIMBAL_TRACE_ENABLE STREQUAL "OFF")
     target_compile_definitions(stm32cubemx INTERFACE GIMBAL_TRACE_ENABLE=0)
     message(STATUS ">>> 云台诊断 trace：已关闭（比赛版）<<<")
+endif()
+
+# ---------------------------------------------------------------------------
+# 云台手转标定模式（独立构建 preset：Calib）
+#
+#   cmake --preset Calib → 生成 build/Calib/multi_pid_motor.elf
+#
+# 标定固件只做两件事：
+#   1) 云台两轴零力矩（每 1 ms 把全车 CAN 指令缓冲清零，不跑任何闭环/前馈/回正），
+#      可以手转 yaw/pitch；
+#   2) 遥测实时上报两轴单圈绝对编码器读数（104 yawEncRaw / 105 pitchEncRaw rad，
+#      106 yawEncDeg / 107 pitchEncDeg deg），用于记录 params.yaml 的
+#      yaw_heading_raw / pitch_abs_home_raw。
+# 标定固件不驱动底盘和发射机构；注意 pitch 断电/零力矩后会因重力下坠，
+# 上电和手转前先托住枪头。
+# ---------------------------------------------------------------------------
+if(GIMBAL_CALIB_MODE STREQUAL "ON")
+    if(LAUNCHER_BENCH STREQUAL "ON")
+        message(FATAL_ERROR "GIMBAL_CALIB_MODE 不能与 LAUNCHER_BENCH 同时为 ON")
+    endif()
+    target_compile_definitions(stm32cubemx INTERFACE GIMBAL_CALIB_MODE=1)
+    message(STATUS ">>> 云台手转标定模式：已开启（两轴零力矩 + 原始编码器遥测）<<<")
+elseif(GIMBAL_CALIB_MODE STREQUAL "OFF")
+    target_compile_definitions(stm32cubemx INTERFACE GIMBAL_CALIB_MODE=0)
 endif()
 
 # 【参数生成】USER_Files/params.yaml  ->  USER_Files/params_generated.h

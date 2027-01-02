@@ -9,6 +9,7 @@
  * 独立的云台 IMU 融合通路保持关闭，云台相对角度与角速度由 GM6020 编码器提供。
  */
 #include "../robot/ita_robot.h"
+#include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_bench_id.h"
 #include <math.h>
 
 // 反向补偿（底盘偏航前馈）的武装状态。遥测 gyroArm 列直接打这个,
@@ -292,6 +293,128 @@ void Class_Robot::Gimbal_Control()
     static float s_vision_yaw_target = 0.0f;
     static float s_vision_pitch_target = 0.0f;
     static bool  s_prev_frame_vision = false;
+
+#if GIMBAL_TRACE_ENABLE
+    // 台架辨识接管：任一轴被台架驱动（HOLD 时两轴都算被驱动）。
+    // 被驱动轴：目标锁到当前角、积分清零（电机层直接输出 PRBS，闭环不发力）；
+    // 未被驱动的轴（单轴台架时）：进入台架的那一刻冻结保持目标，保留积分，
+    // 正常位置保持（pitch 有重力前馈顶住负载），并屏蔽摇杆/视觉/回正。
+    // 结束（FROZEN / IDLE）后下一拍恢复正常控制时目标不跳变。
+    {
+        const bool bench_driven_yaw = Bench_ID_Driven(BENCH_ID_AXIS_YAW);
+        const bool bench_driven_pitch = Bench_ID_Driven(BENCH_ID_AXIS_PITCH);
+        static bool s_bench_prev = false;
+        static float s_bench_hold_yaw = 0.0f;
+        static float s_bench_hold_pitch = 0.0f;
+        if (bench_driven_yaw || bench_driven_pitch)
+        {
+            const float now_yaw = Gimbal.Get_Now_Yaw_Angle();
+            const float now_pitch = Gimbal.Get_Now_Pitch_Angle();
+            if (!s_bench_prev)
+            {
+                // 进入台架边沿：冻结非驱动轴的保持目标
+                s_bench_hold_yaw = now_yaw;
+                s_bench_hold_pitch = now_pitch;
+            }
+            s_bench_prev = true;
+
+            // 台架目标角是相对底盘/电机域（当前实际角保持），必须关掉世界系换算。
+            Gimbal.Set_Yaw_World_Frame(0U);
+            Gimbal.Set_Pitch_World_Frame(0U);
+            s_prev_frame_vision = false;
+
+            ramped_yaw_omega = 0.0f;
+            ramped_pitch_omega = 0.0f;
+            yaw_stick_omega_filtered = 0.0f;
+
+            if (bench_driven_yaw)
+            {
+                s_yaw_target_abs = now_yaw;
+                Gimbal.Motor_Yaw.PID_Angle.Set_Integral_Error(0.0f);
+                Gimbal.Motor_Yaw.PID_Omega.Set_Integral_Error(0.0f);
+                Gimbal.Motor_Yaw.PID_Current.Set_Integral_Error(0.0f);
+            }
+            else
+            {
+                s_yaw_target_abs = s_bench_hold_yaw;
+            }
+            s_yaw_target_abs_init = true;
+            s_yaw_home_ramp = false;
+            s_yaw_home_goal = now_yaw;
+            s_yaw_home_ff_rate = 0.0f;
+            // 台架结束后不要因为"车头基准已建立但还没回位"突然触发回车头斜坡。
+            s_yaw_home_started = true;
+
+            if (bench_driven_pitch)
+            {
+                s_pitch_target_abs = now_pitch;
+                Gimbal.Motor_Pitch.PID_Angle.Set_Integral_Error(0.0f);
+                Gimbal.Motor_Pitch.PID_Omega.Set_Integral_Error(0.0f);
+                Gimbal.Motor_Pitch.PID_Current.Set_Integral_Error(0.0f);
+            }
+            else
+            {
+                s_pitch_target_abs = s_bench_hold_pitch;
+            }
+            // 非驱动轴按常规位置环增益保持（可能刚处在归位高增益状态）。
+            Gimbal.Motor_Pitch.PID_Angle.Set_K_P(GIMBAL_TEST_PITCH_ANGLE_KP);
+            Gimbal.Motor_Pitch.PID_Angle.Set_K_I(GIMBAL_TEST_PITCH_ANGLE_KI);
+            s_pitch_target_abs_init = (Gimbal.Get_Pitch_Level_Ready() != 0U);
+            s_pitch_home_ramp = false;
+            s_pitch_home_by_key = false;
+            s_pitch_home_key_previous = false;
+            s_pitch_home_key_release_seen = true;
+            s_pitch_level_boost = false;
+            s_pitch_home_seq = false;
+            s_pitch_home_seq_ticks = 0U;
+            s_pitch_home_ff_ticks = 0U;
+            s_pitch_home_tail_timeout_ticks = 0U;
+            Pitch_Set_K_I_Keep_Output(Gimbal.Motor_Pitch.PID_Omega,
+                                      GIMBAL_TEST_SPEED_KI);
+
+            mode_switch_previous = false;
+            mode_switch_release_seen = false;
+
+            s_had_target = false;
+            s_target_yaw_angle = s_yaw_target_abs;
+            s_target_pitch_angle = s_pitch_target_abs;
+            s_was_vision_mode = false;
+            s_yaw_stick_moving = false;
+            s_yaw_braking = false;
+            s_yaw_brake_ticks = 0U;
+
+            Gimbal.Set_Target_Yaw_Omega(0.0f);
+            Gimbal.Set_Target_Yaw_Inertia_Ref_Omega(0.0f);
+            Gimbal.Set_Target_Pitch_Omega(0.0f);
+            Gimbal.Set_Target_Yaw_Angle(s_yaw_target_abs);
+            Gimbal.Set_Target_Pitch_Angle(s_pitch_target_abs);
+            Gimbal.Set_Pitch_Home_Ramp_Active(0U);
+            Gimbal.Set_Pitch_Home_Ramp_Rate(0.0f);
+
+            Gimbal_Yaw_Home_State = 0U;
+            Gimbal_Pitch_Home_State = 0U;
+            Gimbal_Gyro_Compensation_Armed = 0U;
+            Gimbal_Gyro_Compensation_Value = 0.0f;
+            Gimbal_Yaw_Speed_Command = 0.0f;
+            Gimbal_Vision_Driving = 0U;
+            Gimbal_Debug_Control_Type = 4U;   // 4 = 台架辨识接管
+            Gimbal.Set_Gimbal_Control_Type(Gimbal_Control_Type_ANGLE);
+            return;
+        }
+        if (s_bench_prev)
+        {
+            // 台架结束：下一拍回正常手动路径，目标角切回世界系并从当前世界角起步。
+            s_bench_prev = false;
+            s_yaw_target_abs = Gimbal.Get_Now_Yaw_World_Angle();
+            s_yaw_target_abs_init = true;
+            s_pitch_target_abs = Gimbal.Get_Now_Pitch_World_Angle();
+            s_pitch_target_abs_init = (Gimbal.Get_Pitch_Level_Ready() != 0U);
+            s_target_yaw_angle = s_yaw_target_abs;
+            s_target_pitch_angle = s_pitch_target_abs;
+            s_prev_frame_vision = false;
+        }
+    }
+#endif
 
     // ── v13：世界系姿态可用性跳变（IMU 掉线/恢复）时重对齐目标角 ──────
     // 世界系锁定从关闭↔开启切换时，Gimbal 层对目标角的底盘偏移会从 0
@@ -614,6 +737,8 @@ void Class_Robot::Gimbal_Control()
     if (fabsf(right_y) <= DR16_Rocker_Dead_Zone) right_y = 0.0f;
 
     float yaw_stick_omega = -right_x * GIMBAL_TEST_YAW_MAX_OMEGA;
+    // 2027-01-02 实机按键测试：当前固件右摇杆上推会让云台头向下，与用户要求相反，故翻转输入符号：
+    // 右摇杆上推 → 目标抬头（软件 pitch 正方向，pitchAng 抬头为正）。
     float pitch_target_omega = -right_y * GIMBAL_TEST_PITCH_MAX_OMEGA;
     // 陀螺补偿量单独保存，在摇杆斜坡之后再叠加。
     float gyro_comp_omega = 0.0f;

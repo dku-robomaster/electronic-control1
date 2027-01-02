@@ -27,7 +27,7 @@ enum TraceState
 namespace
 {
 
-// 52 KB：13 路 × 1024 拍 × 4 字节。放普通 RAM（128 KB）。
+// 92 KB：23 路（yaw 13 + pitch 6 + 陀螺/混合反馈 4）× 1024 拍 × 4 字节。放普通 RAM（128 KB）。
 float s_buf[GIMBAL_TRACE_DEPTH][GIMBAL_TRACE_CHANNEL_NUM];
 
 volatile TraceState s_state = TRACE_RECORDING;
@@ -93,7 +93,8 @@ void Gimbal_Trace_Init(void)
 void Gimbal_Trace_Push(float enc_raw, float omega_raw3, float omega_slow,
                        float omega_lsq, float omega_fb, float yaw_target,
                        float yaw_now, float pos_err, float pos_out,
-                       float i_cmd, float i_fb, float omega_esc)
+                       float i_cmd, float i_fb, float omega_esc,
+                       float imu_yaw_rel, float yaw_fb_used)
 {
     if (s_state != TRACE_RECORDING)
     {
@@ -119,12 +120,49 @@ void Gimbal_Trace_Push(float enc_raw, float omega_raw3, float omega_slow,
     row[GIMBAL_TRACE_CH_I_CMD]      = i_cmd;
     row[GIMBAL_TRACE_CH_I_FB]       = i_fb;
     row[GIMBAL_TRACE_CH_OMEGA_ESC]  = omega_esc;
+    // pitch 通道由紧随其后的 pitch 回调 Gimbal_Trace_Push_Pitch 写进同一行；
+    // 若该拍 pitch 回调提前返回，写 0 而不是上一拍旧值。
+    row[GIMBAL_TRACE_CH_PITCH_TARGET]    = 0.0f;
+    row[GIMBAL_TRACE_CH_PITCH_NOW]       = 0.0f;
+    row[GIMBAL_TRACE_CH_PITCH_SPEED_FB]  = 0.0f;
+    row[GIMBAL_TRACE_CH_PITCH_SPEED_TGT] = 0.0f;
+    row[GIMBAL_TRACE_CH_PITCH_I_CMD]     = 0.0f;
+    row[GIMBAL_TRACE_CH_PITCH_I_FB]      = 0.0f;
+    // 陀螺/混合反馈 4 路：yaw 两路本函数写，pitch 两路由 Push_Pitch 回填；
+    // 若该拍 pitch 回调提前返回，保持 0 而不是旧值。
+    row[GIMBAL_TRACE_CH_IMU_YAW_REL]     = imu_yaw_rel;
+    row[GIMBAL_TRACE_CH_IMU_PITCH_REL]   = 0.0f;
+    row[GIMBAL_TRACE_CH_YAW_FB_USED]     = yaw_fb_used;
+    row[GIMBAL_TRACE_CH_PITCH_FB_USED]   = 0.0f;
 
     s_head = (uint16_t)((s_head + 1U) % GIMBAL_TRACE_DEPTH);
     if (s_count < GIMBAL_TRACE_DEPTH)
     {
         ++s_count;
     }
+}
+
+void Gimbal_Trace_Push_Pitch(float pitch_target, float pitch_now,
+                             float pitch_speed_fb, float pitch_speed_tgt,
+                             float pitch_i_cmd, float pitch_i_fb,
+                             float imu_pitch_rel, float pitch_fb_used)
+{
+    if (s_state != TRACE_RECORDING)
+    {
+        return;
+    }
+    // yaw 的 Push 刚把 s_head 前移一格，这里回填到同一行。
+    const uint16_t last =
+        (uint16_t)((s_head + GIMBAL_TRACE_DEPTH - 1U) % GIMBAL_TRACE_DEPTH);
+    float *row = s_buf[last];
+    row[GIMBAL_TRACE_CH_PITCH_TARGET]    = pitch_target;
+    row[GIMBAL_TRACE_CH_PITCH_NOW]       = pitch_now;
+    row[GIMBAL_TRACE_CH_PITCH_SPEED_FB]  = pitch_speed_fb;
+    row[GIMBAL_TRACE_CH_PITCH_SPEED_TGT] = pitch_speed_tgt;
+    row[GIMBAL_TRACE_CH_PITCH_I_CMD]     = pitch_i_cmd;
+    row[GIMBAL_TRACE_CH_PITCH_I_FB]      = pitch_i_fb;
+    row[GIMBAL_TRACE_CH_IMU_PITCH_REL]   = imu_pitch_rel;
+    row[GIMBAL_TRACE_CH_PITCH_FB_USED]   = pitch_fb_used;
 }
 
 void Gimbal_Trace_Report_Oscillation(bool detected)
@@ -154,6 +192,25 @@ void Gimbal_Trace_Report_Oscillation(bool detected)
 
     default:
         break;
+    }
+}
+
+void Gimbal_Trace_Request_Dump(void)
+{
+    if (s_state == TRACE_RECORDING)
+    {
+        if (s_count >= (GIMBAL_TRACE_DEPTH / 8U))
+        {
+            s_state = TRACE_FROZEN;
+        }
+    }
+    else if (s_state == TRACE_COOLDOWN)
+    {
+        // 导出刚结束：清空并重新武装，下一拍开始记录（再按一次冻结）。
+        s_state = TRACE_RECORDING;
+        s_quiet_windows = 0U;
+        s_head = 0U;
+        s_count = 0U;
     }
 }
 
@@ -215,6 +272,16 @@ bool Gimbal_Trace_Service(void)
         length = append_value(length, row[GIMBAL_TRACE_CH_I_CMD], 4U);
         length = append_value(length, row[GIMBAL_TRACE_CH_I_FB], 4U);
         length = append_value(length, row[GIMBAL_TRACE_CH_OMEGA_ESC], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_TARGET], 5U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_NOW], 5U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_SPEED_FB], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_SPEED_TGT], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_I_CMD], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_I_FB], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_IMU_YAW_REL], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_IMU_PITCH_REL], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_YAW_FB_USED], 4U);
+        length = append_value(length, row[GIMBAL_TRACE_CH_PITCH_FB_USED], 4U);
         s_line[length++] = '\r';
         s_line[length++] = '\n';
         DR16_Send_Raw((const uint8_t *)s_line, length);

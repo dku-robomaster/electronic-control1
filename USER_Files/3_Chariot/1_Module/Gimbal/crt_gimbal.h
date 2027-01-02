@@ -17,12 +17,14 @@
 #define CRT_GIMBAL_H
 
 #include "3_Chariot/1_Module/Gimbal/gimbal_test_config.h"
+#include "4_Interaction/config/launcher_bench_config.h"
 
 /* 头文件包含 ---- */
 
 #include "3_Chariot/1_Module/Gimbal/Gimbal_Motor/crt_gimbal_motor.h"
 #include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
 #include "3_Chariot/2_Posture/Posture/crt_posture.h"
+#include "2_Device/AHRS/DM_IMU_L1/dvc_dm_imu_l1.h"
 
 /* 外部变量 ------ */
 
@@ -67,6 +69,28 @@ public:
 
     // 绑定姿态感知模块（车头基准与底盘反向补偿）。
     void Set_Posture(Class_Posture *__Posture);
+
+    // 绑定云台头 DM-IMU-L1（只读陀螺）。Set_Posture 之后调用。
+    void Set_IMU(Class_DM_IMU_L1 *__IMU);
+
+    // ── 云台头 DM-IMU-L1 遥测/状态（1 kHz 解算缓存）──
+    // 滤波后传感器系角速度, rad/s（已扣偏置）
+    inline float Get_IMU_Gyro_X();
+    inline float Get_IMU_Gyro_Y();
+    inline float Get_IMU_Gyro_Z();
+    // 世界系角速度投影（符号已按参数校准）：
+    //   yaw：与云台 yaw 电机同向, rad/s；pitch：抬头为正, rad/s
+    inline float Get_IMU_Yaw_Rate();
+    inline float Get_IMU_Pitch_Rate();
+    // 扣除 Posture 底盘角速度后的相对角速度（电机域，速度环反馈用）, rad/s
+    inline float Get_IMU_Yaw_Rate_Rel();
+    inline float Get_IMU_Pitch_Rate_Rel();
+    // 状态位：bit0 陀螺数据新鲜, bit1 yaw 正在用陀螺反馈, bit2 pitch 正在用陀螺反馈
+    inline uint8_t Get_IMU_Active_Flags();
+    // 陀螺帧龄 ms（0xFFFF = 从未收到）与计数
+    inline uint16_t Get_IMU_Age_Ms();
+    inline uint32_t Get_IMU_Gyro_Count();
+    inline uint32_t Get_IMU_Bad_Count();
 
     inline float Get_Now_Yaw_Angle();
 
@@ -168,6 +192,20 @@ protected:
     // 姿态感知模块：车头基准与底盘反向补偿都在里面。
     Class_Posture *Posture = nullptr;
 
+    // 云台头 DM-IMU-L1（CAN 只读陀螺），为空时所有 IMU 相关量保持 0/无效。
+    Class_DM_IMU_L1 *IMU = nullptr;
+    // Self_Resolution 每拍缓存的 IMU 解算量
+    float IMU_Gyro_X = 0.0f;
+    float IMU_Gyro_Y = 0.0f;
+    float IMU_Gyro_Z = 0.0f;
+    float IMU_Yaw_Rate = 0.0f;
+    float IMU_Pitch_Rate = 0.0f;
+    float IMU_Yaw_Rate_Rel = 0.0f;
+    float IMU_Pitch_Rate_Rel = 0.0f;
+    uint8_t IMU_Yaw_Assist = 0U;
+    uint8_t IMU_Pitch_Assist = 0U;
+    uint8_t IMU_Active_Flags = 0U;
+
     // 内部变量
 
     // 读变量
@@ -208,6 +246,11 @@ protected:
     void Self_Resolution();
 
     void Output();
+
+#if LAUNCHER_BENCH
+    // 台架模式：上电 yaw 回车头 / pitch 回水平，随后两轴位置锁定。
+    void Bench_Hold_Output();
+#endif
 };
 
 /* 外部变量 ------ */
@@ -521,6 +564,36 @@ inline void Class_Gimbal::Set_Target_Yaw_Inertia_Ref_Omega(float __Target_Yaw_In
 inline void Class_Gimbal::Set_Target_Pitch_Omega(float __Target_Pitch_Omega)
 {
     Target_Pitch_Omega = __Target_Pitch_Omega;
+}
+
+/**
+ * @brief 绑定云台头 DM-IMU-L1
+ * @param __IMU 陀螺驱动单例
+ */
+inline void Class_Gimbal::Set_IMU(Class_DM_IMU_L1 *__IMU)
+{
+    IMU = __IMU;
+}
+
+inline float Class_Gimbal::Get_IMU_Gyro_X() { return IMU_Gyro_X; }
+inline float Class_Gimbal::Get_IMU_Gyro_Y() { return IMU_Gyro_Y; }
+inline float Class_Gimbal::Get_IMU_Gyro_Z() { return IMU_Gyro_Z; }
+inline float Class_Gimbal::Get_IMU_Yaw_Rate() { return IMU_Yaw_Rate; }
+inline float Class_Gimbal::Get_IMU_Pitch_Rate() { return IMU_Pitch_Rate; }
+inline float Class_Gimbal::Get_IMU_Yaw_Rate_Rel() { return IMU_Yaw_Rate_Rel; }
+inline float Class_Gimbal::Get_IMU_Pitch_Rate_Rel() { return IMU_Pitch_Rate_Rel; }
+inline uint8_t Class_Gimbal::Get_IMU_Active_Flags() { return IMU_Active_Flags; }
+inline uint16_t Class_Gimbal::Get_IMU_Age_Ms()
+{
+    return ((IMU != nullptr) ? IMU->Get_Age_Ms() : (uint16_t)DM_IMU_L1_AGE_INVALID);
+}
+inline uint32_t Class_Gimbal::Get_IMU_Gyro_Count()
+{
+    return ((IMU != nullptr) ? IMU->Get_Gyro_Count() : 0U);
+}
+inline uint32_t Class_Gimbal::Get_IMU_Bad_Count()
+{
+    return ((IMU != nullptr) ? IMU->Get_Bad_Count() : 0U);
 }
 
 #endif

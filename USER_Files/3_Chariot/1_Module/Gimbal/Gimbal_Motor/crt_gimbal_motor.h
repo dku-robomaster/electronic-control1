@@ -16,6 +16,7 @@
 #include "2_Device/AHRS/AHRS_BMI088/dvc_ahrs_bmi088.h"
 #include "2_Device/Motor/dvc_motor_dji.h"
 #include "1_Middleware/2_Algorithm/Filter/alg_filter.h"
+#include "crt_gimbal_observer.h"
 
 /* 宏定义 -------- */
 
@@ -54,6 +55,12 @@ public:
     // 读取速度环真正用的反馈（LSQ + 两级抑制低通）, rad/s。
     inline float Get_Speed_Feedback();
 
+    // 云台头陀螺外部速度环反馈（电机域, rad/s）、启用与混合比例目标（0=纯编码器,1=纯陀螺）。
+    inline void Set_External_Speed_Feedback(float omega, uint8_t enable, float blend_target);
+
+    // 本拍实际送入速度环的反馈（编码器/陀螺混合后）, rad/s。
+    inline float Get_Speed_Feedback_Used();
+
     // 读取云台故障位掩码，每轴独立。
     inline uint8_t Get_Gimbal_Fault();
 
@@ -63,8 +70,11 @@ public:
     // 读取本拍实际施加的电流前馈, A（带符号），每轴独立。
     inline float Get_Speed_Feedforward();
 
-    // 初始化惯量前馈状态（Init 时调用一次）
+    // 初始化惯量前馈 + ESO（Init 时调用一次）
     void Init_Assist();
+
+    // 云台层每拍设置：1 = 允许 ESO/惯量前馈工作；0 = 强制关并清状态。
+    inline void Set_ESO_Active(uint8_t active);
 
     // 云台层每拍设置：惯量前馈参考角速度（世界系指令，不含陀螺补偿）, rad/s
     inline void Set_Inertia_Ref_Omega(float omega);
@@ -72,7 +82,19 @@ public:
     // 本拍惯量前馈电流, A（电机原始坐标域，带符号）
     inline float Get_Inertia_FF_Current();
 
-    // 惯量前馈是否在更新（gain > 0 且校准完成下一拍起为 1）
+    // 本拍 ESO 扰动补偿电流, A（电机原始坐标域）
+    inline float Get_ESO_Comp_Current();
+
+    // ESO 估计扰动换算成等效电流, A（d / kt）
+    inline float Get_ESO_Disturb_Current();
+
+    // 云台层当前是否允许 ESO 工作（1 = 闭环且非台架）
+    inline uint8_t Get_ESO_Active();
+
+    // 参数是否启用 ESO（带宽 > 0 且增益 > 0 且开关打开）
+    inline bool Is_ESO_Enabled();
+
+    // 惯量前馈是否在更新（gain > 0 且 ESO 激活后下一拍起为 1）
     inline uint8_t Get_Inertia_Valid();
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
@@ -86,7 +108,11 @@ protected:
     // 常量
 
     // 内部变量
-    // 惯量前馈状态
+    // 最优方案：ESO 观测器 + 惯量前馈状态
+    Class_Gimbal_ESO ESO;
+    uint8_t ESO_Active = 0U;
+    float ESO_Last_Applied_Current = 0.0f;   // 上一拍实际下发的总电流（PID 坐标域）, A
+    float ESO_Last_Gravity_FF = 0.0f;        // 上一拍重力前馈电流（电机坐标域）, A
     float Inertia_Ref_Omega = 0.0f;          // 惯量前馈参考速度（世界系指令）, rad/s
     float Inertia_Ref_Omega_Prev = 0.0f;     // 上一拍参考速度, rad/s
     float Inertia_Alpha_Filtered = 0.0f;     // 低通后的参考角加速度, rad/s^2
@@ -126,11 +152,67 @@ protected:
     // 两级低通把 32~110 Hz 的环路增益压下来，同时保留几 Hz 以内的锁角带宽。
     float Speed_Fb_Control = 0.0f;
     float Speed_Fb_Control2 = 0.0f;
+    // v15：yaw 速度反馈陷波器（RBJ 二阶，1 kHz），参数见 yaw_speed_notch_hz/q。
+    // v14 实车在 41~46 Hz / 61.5 Hz 出现持续极限环（电流 ±2 A）；结构模态频率随
+    // 机械装配/松紧变化，换机械后只需改中心频率即可重新对准，不改代码。
+    // Speed_Fb_Control2 仍是未陷波量（trace/对照用），控制环用 Speed_Feedback_Control。
+    float Speed_Notch_B0 = 1.0f;
+    float Speed_Notch_B1 = 0.0f;
+    float Speed_Notch_B2 = 0.0f;
+    float Speed_Notch_A1 = 0.0f;
+    float Speed_Notch_A2 = 0.0f;
+    float Speed_Notch_X1 = 0.0f;
+    float Speed_Notch_X2 = 0.0f;
+    float Speed_Notch_Y1 = 0.0f;
+    float Speed_Notch_Y2 = 0.0f;
+    uint8_t Speed_Notch_Enable = 0U;
+    // v16：yaw 第二级速度反馈陷波器（串联在第一级之后，参数 yaw_speed_notch2_hz/q）。
+    float Speed_Notch2_B0 = 1.0f;
+    float Speed_Notch2_B1 = 0.0f;
+    float Speed_Notch2_B2 = 0.0f;
+    float Speed_Notch2_A1 = 0.0f;
+    float Speed_Notch2_A2 = 0.0f;
+    float Speed_Notch2_X1 = 0.0f;
+    float Speed_Notch2_X2 = 0.0f;
+    float Speed_Notch2_Y1 = 0.0f;
+    float Speed_Notch2_Y2 = 0.0f;
+    uint8_t Speed_Notch2_Enable = 0U;
+    // v20：yaw 第三级速度反馈陷波器（串联在前两级之后，参数 yaw_speed_notch3_hz/q）。
+    // 覆盖 27~34 Hz、45~48 Hz、65 Hz 三簇实测结构模态；反馈链用 Speed_Feedback_Control。
+    float Speed_Notch3_B0 = 1.0f;
+    float Speed_Notch3_B1 = 0.0f;
+    float Speed_Notch3_B2 = 0.0f;
+    float Speed_Notch3_A1 = 0.0f;
+    float Speed_Notch3_A2 = 0.0f;
+    float Speed_Notch3_X1 = 0.0f;
+    float Speed_Notch3_X2 = 0.0f;
+    float Speed_Notch3_Y1 = 0.0f;
+    float Speed_Notch3_Y2 = 0.0f;
+    uint8_t Speed_Notch3_Enable = 0U;
+    float Speed_Feedback_Control = 0.0f;
+    // ── 云台头陀螺外部速度反馈（云台层每拍设置）──
+    float External_Speed_Feedback = 0.0f;    // 陀螺相对角速度（电机域）, rad/s
+    uint8_t External_Speed_Enable = 0U;      // 1 = 允许接入
+    float External_Speed_Blend_Target = 0.0f;// 目标混合比例 0~1
+    float External_Speed_Blend = 0.0f;       // 斜坡后的当前混合比例
+    float Speed_Feedback_Used = 0.0f;        // 本拍实际送进速度环的反馈, rad/s
     // yaw 位置环输出（纠偏速度）两级串联一阶低通状态。
     // 27 Hz 结构模态在位置→电流路径上环路增益 ≈ 1.0，低通把该频段指令衰减并移相。
     float Pos_Out_Filter1 = 0.0f;
     float Pos_Out_Filter2 = 0.0f;
     uint8_t Pos_Out_Filter_Valid = 0U;
+    // v17：位置环纠偏输出陷波器（RBJ 二阶，1 kHz，串联在两级低通之后），
+    // 参数见 yaw_angle_out_notch_hz/q；f0<=0 或 Q<=0 时直通。
+    float Angle_Out_Notch_B0 = 1.0f;
+    float Angle_Out_Notch_B1 = 0.0f;
+    float Angle_Out_Notch_B2 = 0.0f;
+    float Angle_Out_Notch_A1 = 0.0f;
+    float Angle_Out_Notch_A2 = 0.0f;
+    float Angle_Out_Notch_X1 = 0.0f;
+    float Angle_Out_Notch_X2 = 0.0f;
+    float Angle_Out_Notch_Y1 = 0.0f;
+    float Angle_Out_Notch_Y2 = 0.0f;
+    uint8_t Angle_Out_Notch_Enable = 0U;
     // 位置环低速阻尼增量（rad/s）的低通输出（v14 yaw 锁死用）。
     float Angle_Damp_Filtered = 0.0f;
     // 交付失配判据的计数器与故障位掩码。
@@ -179,6 +261,12 @@ public:
     // 读取速度环真正用的反馈（最小二乘滑窗估计）, rad/s （与 Yaw 相同）。
     inline float Get_Speed_Feedback();
 
+    // 云台头陀螺外部速度环反馈（电机域, rad/s）、启用与混合比例目标（0=纯编码器,1=纯陀螺）。
+    inline void Set_External_Speed_Feedback(float omega, uint8_t enable, float blend_target);
+
+    // 本拍实际送入速度环的反馈（编码器/陀螺混合后）, rad/s。
+    inline float Get_Speed_Feedback_Used();
+
     // 读取带限后的角度测量, rad（位置环与云台层共用这一路）。
     inline float Get_Now_Angle_Filtered();
 
@@ -200,8 +288,11 @@ public:
     // 设置总速度目标的限幅（电机域, rad/s）。
     inline void Set_Speed_Limit(float min_omega, float max_omega, uint8_t enable);
 
-    // 初始化惯量前馈状态（Init 时调用一次）
+    // 初始化惯量前馈 + ESO（Init 时调用一次）
     void Init_Assist();
+
+    // 云台层每拍设置：1 = 允许 ESO/惯量前馈工作；0 = 强制关并清状态。
+    inline void Set_ESO_Active(uint8_t active);
 
     // 云台层每拍设置：惯量前馈参考角速度（摇杆/回正指令，不含限位回拉）, rad/s
     inline void Set_Inertia_Ref_Omega(float omega);
@@ -209,7 +300,19 @@ public:
     // 本拍惯量前馈电流, A（电机原始坐标域，带符号）
     inline float Get_Inertia_FF_Current();
 
-    // 惯量前馈是否在更新（gain > 0 且校准完成下一拍起为 1）
+    // 本拍 ESO 扰动补偿电流, A（电机原始坐标域）
+    inline float Get_ESO_Comp_Current();
+
+    // ESO 估计扰动换算成等效电流, A（d / kt）
+    inline float Get_ESO_Disturb_Current();
+
+    // 云台层当前是否允许 ESO 工作（1 = 闭环且非台架）
+    inline uint8_t Get_ESO_Active();
+
+    // 参数是否启用 ESO（带宽 > 0 且增益 > 0 且开关打开）
+    inline bool Is_ESO_Enabled();
+
+    // 惯量前馈是否在更新（gain > 0 且 ESO 激活后下一拍起为 1）
     inline uint8_t Get_Inertia_Valid();
 
     void TIM_100ms_Alive_PeriodElapsedCallback();
@@ -222,7 +325,11 @@ protected:
     // 常量
 
     // 内部变量
-    // 惯量前馈状态
+    // 最优方案：ESO 观测器 + 惯量前馈状态
+    Class_Gimbal_ESO ESO;
+    uint8_t ESO_Active = 0U;
+    float ESO_Last_Applied_Current = 0.0f;   // 上一拍实际下发的总电流（PID 坐标域）, A
+    float ESO_Last_Gravity_FF = 0.0f;        // 上一拍重力前馈电流（电机坐标域）, A
     float Inertia_Ref_Omega = 0.0f;          // 惯量前馈参考速度（摇杆/回正指令）, rad/s
     float Inertia_Ref_Omega_Prev = 0.0f;     // 上一拍参考速度, rad/s
     float Inertia_Alpha_Filtered = 0.0f;     // 低通后的参考角加速度, rad/s^2
@@ -259,7 +366,7 @@ protected:
     uint8_t Speed_Lsq_Valid = 0U;
     float Speed_Lsq = 0.0f;
     // v12b：速度反馈陷波器（RBJ 二阶，1 kHz），只压 pitch 20.5 Hz 结构模态。
-    // Speed_Lsq 仍是未陷波的原始估计（振荡检测/遥测用），控制环用 Speed_Feedback_Notched。
+    // Speed_Lsq 仍是未陷波的原始估计（ESO/振荡检测/遥测用），控制环用 Speed_Feedback_Notched。
     float Speed_Notch_B0 = 1.0f;
     float Speed_Notch_B1 = 0.0f;
     float Speed_Notch_B2 = 0.0f;
@@ -271,6 +378,51 @@ protected:
     float Speed_Notch_Y2 = 0.0f;
     uint8_t Speed_Notch_Enable = 0U;
     float Speed_Feedback_Notched = 0.0f;
+    // ── 云台头陀螺外部速度反馈（云台层每拍设置）──
+    float External_Speed_Feedback = 0.0f;    // 陀螺相对角速度（电机域）, rad/s
+    uint8_t External_Speed_Enable = 0U;      // 1 = 允许接入
+    float External_Speed_Blend_Target = 0.0f;// 目标混合比例 0~1
+    float External_Speed_Blend = 0.0f;       // 斜坡后的当前混合比例
+    float Speed_Feedback_Used = 0.0f;        // 本拍实际送进速度环的反馈, rad/s
+    // v15：pitch 第二级速度反馈陷波器（串联在第一级之后）。
+    // v14 实车机械轴被震松后，转子侧弹性模态频率从 20.5 Hz 附近下移到 ~9.4 Hz
+    // （由 6.5 Hz 遥测的角度/LSQ 速度幅值比与相位关系反推，混叠候选里只有 ~9.4 Hz
+    // 的转子振幅在物理上可能）；第一级 20.5 Hz 陷波对 9.4 Hz 只有 -0.6 dB，压不住。
+    // 两个中心频率都是参数，机械修好/更换后按 pitchOscHz 实测改这两个数即可。
+    float Speed_Notch2_B0 = 1.0f;
+    float Speed_Notch2_B1 = 0.0f;
+    float Speed_Notch2_B2 = 0.0f;
+    float Speed_Notch2_A1 = 0.0f;
+    float Speed_Notch2_A2 = 0.0f;
+    float Speed_Notch2_X1 = 0.0f;
+    float Speed_Notch2_X2 = 0.0f;
+    float Speed_Notch2_Y1 = 0.0f;
+    float Speed_Notch2_Y2 = 0.0f;
+    uint8_t Speed_Notch2_Enable = 0U;
+    // v20：pitch 第三级速度反馈陷波器（参数 pitch_speed_notch3_hz/q）。
+    float Speed_Notch3_B0 = 1.0f;
+    float Speed_Notch3_B1 = 0.0f;
+    float Speed_Notch3_B2 = 0.0f;
+    float Speed_Notch3_A1 = 0.0f;
+    float Speed_Notch3_A2 = 0.0f;
+    float Speed_Notch3_X1 = 0.0f;
+    float Speed_Notch3_X2 = 0.0f;
+    float Speed_Notch3_Y1 = 0.0f;
+    float Speed_Notch3_Y2 = 0.0f;
+    uint8_t Speed_Notch3_Enable = 0U;
+    // v20：pitch 位置环纠偏输出陷波器（f0<=0 或 Q<=0 时直通）。
+    // 角度测量二阶低通之后位置通道仍有较高增益；该陷波只衰减 11.5 Hz 模态频段。
+    float Angle_Out_Notch_B0 = 1.0f;
+    float Angle_Out_Notch_B1 = 0.0f;
+    float Angle_Out_Notch_B2 = 0.0f;
+    float Angle_Out_Notch_A1 = 0.0f;
+    float Angle_Out_Notch_A2 = 0.0f;
+    float Angle_Out_Notch_X1 = 0.0f;
+    float Angle_Out_Notch_X2 = 0.0f;
+    float Angle_Out_Notch_Y1 = 0.0f;
+    float Angle_Out_Notch_Y2 = 0.0f;
+    uint8_t Angle_Out_Notch_Enable = 0U;
+    uint8_t Angle_Out_Notch_Valid = 0U;
     // 角度测量带限：两阶一阶低通。高频噪声不许直接进位置环和速度估计。
     float Angle_Fb_Filtered = 0.0f;
     float Angle_Fb_Filtered_2nd = 0.0f;
@@ -404,7 +556,7 @@ inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Breakaway_Encoder_Omega()
  */
 inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Speed_Feedback()
 {
-    return (Speed_Fb_Control2);
+    return (Speed_Feedback_Control);
 }
 
 /**
@@ -417,8 +569,8 @@ inline uint8_t Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Gimbal_Fault()
 }
 
 /**
- * @brief 获取速度环真正用的反馈（快速速度估计）, rad/s
- * @return float 最小二乘滑窗估计再经陷波后的角速度, rad/s
+ * @brief 获取速度环真正用的反馈, rad/s
+ * @return float 最小二乘滑窗估计再经两级陷波后的角速度, rad/s
  */
 inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Speed_Feedback()
 {
@@ -475,6 +627,26 @@ inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Inertia_FF_Current()
     return (Inertia_FF_Current);
 }
 
+inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_ESO_Comp_Current()
+{
+    return (ESO.Get_Comp_Current_A());
+}
+
+inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_ESO_Disturb_Current()
+{
+    return (ESO.Get_Disturb_Current_A());
+}
+
+inline uint8_t Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_ESO_Active()
+{
+    return (ESO_Active);
+}
+
+inline bool Class_Gimbal_Yaw_Motor_DJI_GM6020::Is_ESO_Enabled()
+{
+    return (ESO.Is_Active());
+}
+
 inline uint8_t Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Inertia_Valid()
 {
     return (Inertia_Valid);
@@ -492,6 +664,26 @@ inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Speed_Feedforward()
 inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Inertia_FF_Current()
 {
     return (Inertia_FF_Current);
+}
+
+inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_ESO_Comp_Current()
+{
+    return (ESO.Get_Comp_Current_A());
+}
+
+inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_ESO_Disturb_Current()
+{
+    return (ESO.Get_Disturb_Current_A());
+}
+
+inline uint8_t Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_ESO_Active()
+{
+    return (ESO_Active);
+}
+
+inline bool Class_Gimbal_Pitch_Motor_DJI_GM6020::Is_ESO_Enabled()
+{
+    return (ESO.Is_Active());
 }
 
 inline uint8_t Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Inertia_Valid()
@@ -531,10 +723,62 @@ inline void Class_Gimbal_Yaw_Motor_DJI_GM6020::Set_Inertia_Ref_Omega(float omega
     Inertia_Ref_Omega = omega;
 }
 
+/// 云台层每拍设置 ESO/惯量前馈是否允许工作（0 = 关闭并清状态）。
+inline void Class_Gimbal_Yaw_Motor_DJI_GM6020::Set_ESO_Active(uint8_t active)
+{
+    ESO_Active = (active != 0U) ? 1U : 0U;
+    if (ESO_Active == 0U)
+    {
+        ESO.Reset();
+        Inertia_Valid = 0U;
+        Inertia_Alpha_Filtered = 0.0f;
+        Inertia_FF_Current = 0.0f;
+    }
+}
+
+/// 云台层每拍设置 ESO/惯量前馈是否允许工作（0 = 关闭并清状态）。
+inline void Class_Gimbal_Pitch_Motor_DJI_GM6020::Set_ESO_Active(uint8_t active)
+{
+    ESO_Active = (active != 0U) ? 1U : 0U;
+    if (ESO_Active == 0U)
+    {
+        ESO.Reset();
+        Inertia_Valid = 0U;
+        Inertia_Alpha_Filtered = 0.0f;
+        Inertia_FF_Current = 0.0f;
+    }
+}
+
 /// 云台层每拍设置 pitch 惯量前馈参考角速度（不含墙回拉）, rad/s。
 inline void Class_Gimbal_Pitch_Motor_DJI_GM6020::Set_Inertia_Ref_Omega(float omega)
 {
     Inertia_Ref_Omega = omega;
+}
+
+// ── 云台头陀螺外部速度反馈接口 ──
+/// 云台层每拍设置外部（陀螺）速度反馈：电机域相对角速度, rad/s；enable=1 才允许接入。
+inline void Class_Gimbal_Yaw_Motor_DJI_GM6020::Set_External_Speed_Feedback(float omega, uint8_t enable, float blend_target)
+{
+    External_Speed_Feedback = omega;
+    External_Speed_Enable = (enable != 0U) ? 1U : 0U;
+    External_Speed_Blend_Target = blend_target;
+}
+
+inline float Class_Gimbal_Yaw_Motor_DJI_GM6020::Get_Speed_Feedback_Used()
+{
+    return (Speed_Feedback_Used);
+}
+
+inline void Class_Gimbal_Pitch_Motor_DJI_GM6020::Set_External_Speed_Feedback(float omega, uint8_t enable, float blend_target)
+{
+    External_Speed_Feedback = omega;
+    External_Speed_Enable = (enable != 0U) ? 1U : 0U;
+    External_Speed_Blend_Target = blend_target;
+}
+
+inline float Class_Gimbal_Pitch_Motor_DJI_GM6020::Get_Speed_Feedback_Used()
+{
+    return (Speed_Feedback_Used);
 }
 
 #endif
